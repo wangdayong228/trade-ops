@@ -1,3 +1,5 @@
+import type { HedgeObserver } from '../monitoring/hedge-monitoring-types.js';
+import { observeAction, startAction,observeSyncAction } from '../monitoring/hedge-observation.js';
 import { diagnosticValue, type ErrorEvidence } from '../errors/error-evidence.js';
 import { projectErrorEvidence } from '../errors/trade-ops-error.js';
 import { Decimal } from 'decimal.js';
@@ -132,7 +134,8 @@ export class HedgeCoordinator {
     private readonly repository: StrategyRepository,
     private readonly reconciliation: ReconciliationRunner,
     tradeEvents: TradeEventSink = NOOP_TRADE_EVENT_SINK,
-    operationalLog?: OperationalLog
+    operationalLog?: OperationalLog,
+    private readonly observer?: HedgeObserver
   ) {
     this.tradeEvents = nonThrowingTradeEventSink(tradeEvents);
     this.operationalLog = nonThrowingOperationalLog(operationalLog);
@@ -143,7 +146,7 @@ export class HedgeCoordinator {
       return;
     }
     try {
-      await this.confirmAndExecuteOwned(strategyId);
+      await observeAction(this.observer,strategyId,'EXECUTION',null,()=>this.confirmAndExecuteOwned(strategyId));
     } finally {
       releaseStrategyOperation(strategyId);
     }
@@ -271,13 +274,13 @@ export class HedgeCoordinator {
           }];
     const preparedPlans = await Promise.all(plans.map(async ({ role, request }) => ({
       role,
-      request: await this.registry.get(role.startsWith('SPOT_') ? strategy.spotExchangeId : strategy.contractExchangeId).prepareOrder(request)
+      request: await observeAction(this.observer,strategy.id,'PREPARING',role,()=>this.registry.get(role.startsWith('SPOT_') ? strategy.spotExchangeId : strategy.contractExchangeId).prepareOrder(request))
     })));
-    const records = strategy.mode === 'CONCURRENT'
+    const records = observeSyncAction(this.observer,strategy.id,'PLANNING',null,()=>strategy.mode === 'CONCURRENT'
       ? this.repository.planOrdersAtomically(strategy.id, preparedPlans)
       : preparedPlans.map(({ role, request }) => (
           this.repository.planOrder(strategy.id, role, request)
-        ));
+        )));
     for (const record of records) {
       this.recordOrderEvent(
         'order_planned',
@@ -306,12 +309,12 @@ export class HedgeCoordinator {
         ? strategy.spotExchangeId
         : strategy.contractExchangeId
     );
-    const priceResult = await this.quantizedPrice(
+    const priceResult = await observeAction(this.observer,strategy.id,'GTC_PRICE',authorization.role,()=>this.quantizedPrice(
       gateway,
       strategy.symbol,
       kind,
       authorization.referencePrice
-    );
+    ), result=>result.kind==='invalid'?'WAITING':'SUCCEEDED',result=>result.kind==='invalid'?result.evidence:null);
     if (priceResult.kind === 'invalid') {
       this.operationalLog?.warn('hedge_submission_price_pending', {
         strategyId: strategy.id,
@@ -334,11 +337,11 @@ export class HedgeCoordinator {
       priceResult.value,
       marginMode
     );
-    const record = this.repository.planOrder(
+    const record = observeSyncAction(this.observer,strategy.id,'PLANNING_GTC',authorization.role,()=>this.repository.planOrder(
       strategy.id,
       authorization.role,
       request
-    );
+    ));
     this.recordOrderEvent(
       'order_planned',
       this.prepareExisting(strategy, record)
@@ -377,6 +380,8 @@ export class HedgeCoordinator {
     current?: Readonly<AccountSettings>,
     evidence?: ErrorEvidence
   ): void {
+    const finish=startAction(this.observer,strategy.id,'ACCOUNT_GUARD');
+    finish('WAITING',{reason,expected:this.safeAccountSettingsSummary(strategy.preflight.accountSettings),actual:current===undefined?'unavailable':this.safeAccountSettingsSummary(current),evidence});
     const key = `${strategy.id}:${reason}:${strategy.updatedAt}`;
     if (this.guardWarningKeys.has(key)) return;
     this.guardWarningKeys.add(key);
@@ -402,8 +407,8 @@ export class HedgeCoordinator {
   ): Promise<boolean> {
     let current: AccountSettings;
     try {
-      current = await this.registry.get(strategy.contractExchangeId)
-        .fetchAccountSettings(strategy.symbol);
+      current = await observeAction(this.observer,strategy.id,'ACCOUNT_SETTINGS',null,()=>this.registry.get(strategy.contractExchangeId)
+        .fetchAccountSettings(strategy.symbol));
     } catch (error) {
       this.warnSubmissionGuard(
         strategy,
@@ -426,6 +431,7 @@ export class HedgeCoordinator {
       );
       return false;
     }
+    const finish=startAction(this.observer,strategy.id,'ACCOUNT_GUARD');finish('SUCCEEDED');
     return true;
   }
 
@@ -481,7 +487,7 @@ export class HedgeCoordinator {
     this.recordOrderEvent('order_submit_started', prepared, null);
     let receipt: OrderSubmissionReceipt;
     try {
-      receipt = await prepared.gateway.createOrder(order.request);
+      receipt = await observeAction(this.observer,strategy.id,'SUBMITTING',order.role,()=>prepared.gateway.createOrder(order.request),()=> 'SUCCEEDED',receipt=>({receipt}));
     } catch (error) {
       if (error instanceof NoOrderSubmittedError) {
         const failureCode: OrderSubmissionFailureCode =

@@ -1356,7 +1356,7 @@ test('creates a fresh file database in WAL before installing v3 schema', (t) => 
   );
   assert.deepEqual(database.prepare(`
     SELECT singleton, version FROM strategy_schema_metadata
-  `).all(), [{ singleton: 1, version: 3 }]);
+  `).all(), [{ singleton: 1, version: 4 }]);
   assert.deepEqual(
     (database.prepare('PRAGMA table_info(strategies)').all() as Array<{
       name: string;
@@ -1605,7 +1605,7 @@ for (const fixture of [
 
     const repository = new SqliteStrategyRepository(database);
 
-    const expectedVersion = fixture.safeIntegers ? 3n : 3;
+    const expectedVersion = fixture.safeIntegers ? 4n : 4;
     assert.deepEqual(database.prepare(`
       SELECT singleton, version FROM strategy_schema_metadata
     `).get(), {
@@ -1909,7 +1909,7 @@ for (const inactiveCheck of [
     assert.equal(legacyFingerprint(database), before);
     assert.deepEqual(database.prepare(`
       SELECT singleton, version FROM strategy_schema_metadata
-    `).all(), [{ singleton: 1, version: 3 }]);
+    `).all(), [{ singleton: 1, version: 4 }]);
     assert.deepEqual(database.prepare(`
       SELECT submission_disposition, submission_failure_code
       FROM strategy_orders
@@ -2010,7 +2010,7 @@ test('rejects migrated v1 evidence trigger with a case-changed quoted literal', 
   assert.equal(legacyFingerprint(database), before);
   assert.deepEqual(database.prepare(`
     SELECT singleton, version FROM strategy_schema_metadata
-  `).all(), [{ singleton: 1, version: 3 }]);
+  `).all(), [{ singleton: 1, version: 4 }]);
   assert.deepEqual(database.prepare(`
     SELECT submission_disposition, submission_failure_code
     FROM strategy_orders
@@ -2088,7 +2088,7 @@ test('rejects migrated v1 schema with an expanded submission failure-code allowl
   assert.equal(legacyFingerprint(database), before);
   assert.deepEqual(database.prepare(`
     SELECT singleton, version FROM strategy_schema_metadata
-  `).all(), [{ singleton: 1, version: 3 }]);
+  `).all(), [{ singleton: 1, version: 4 }]);
   assert.deepEqual(database.prepare(`
     SELECT submission_disposition, submission_failure_code
     FROM strategy_orders
@@ -2283,7 +2283,7 @@ for (const generation of ['v2', 'v3', 'v1'] as const) {
       } else {
         assert.equal(
           strategySchemaVersion(database),
-          generation === 'v2' ? 2 : 3
+          generation === 'v2' ? 2 : 4
         );
       }
     });
@@ -3022,7 +3022,7 @@ test('constructs a v3 repository twice without changing migrated data', (t) => {
   assert.throws(() => second.listOrders('legacy-strategy'), /GTC requires terminal market evidence/);
   assert.deepEqual(database.prepare(`
     SELECT singleton, version FROM strategy_schema_metadata
-  `).all(), [{ singleton: 1, version: 3 }]);
+  `).all(), [{ singleton: 1, version: 4 }]);
   assert.deepEqual(database.prepare('PRAGMA foreign_key_check').all(), []);
 });
 

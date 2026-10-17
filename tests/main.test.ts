@@ -3014,3 +3014,27 @@ test('funding worker failure stays trade-isolated and remains the shutdown error
   assert.equal(signals.listenerCount('SIGINT'), 0);
   assert.equal(signals.listenerCount('SIGTERM'), 0);
 });
+test('monitoring composition exposes NOT_CONFIGURED notification health without external access', async (t) => {
+  const {runtimeStatusFixture}=await import('./support/runtime-status-fixture.js');
+  const fixture=runtimeStatusFixture();
+  t.after(fixture.close);
+  const started=await fixture.start();
+  assert.equal(fixture.composition.hedgeMonitoring.list().notifications.status,'NOT_CONFIGURED');
+  assert.equal(fixture.composition.runtimeStatus.snapshot().service.phase,'RUNNING');
+  await started.shutdown();
+});
+
+test('monitoring and notifications start before recovery and stop before database close, including partial startup failure',async()=>{
+  for(const fail of [false,true]){
+    const events:string[]=[];const f=runnableFixture(events);
+    const composition={...f.composition,
+      hedgeMonitoring:{start(){events.push('hedge.start');},async stop(){events.push('hedge.stop');}},
+      notificationDispatcher:{start(){events.push('notification.start');if(fail)throw new Error('synthetic notification startup failure');},async stop(){events.push('notification.stop');},health(){return {status:'NOT_CONFIGURED'};}}};
+    const running=startService(composition,{signalTarget:Object.assign(new EventEmitter(),{exitCode:undefined}),listen:async()=>{events.push('listen');}});
+    if(fail)await assert.rejects(running);else await (await running).shutdown();
+    assert.ok(events.indexOf('hedge.start')<events.indexOf('notification.start'));
+    if(!fail)assert.ok(events.indexOf('notification.start')<events.indexOf('monitor.start:5000'));
+    assert.ok(events.indexOf('notification.stop')<events.indexOf('database.close'));
+    assert.ok(events.indexOf('hedge.stop')<events.indexOf('database.close'));
+  }
+});

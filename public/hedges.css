@@ -1,0 +1,137 @@
+.hedge-page {
+  max-width: 1440px;
+}
+.summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 12px;
+}
+.metric {
+  padding: 16px;
+  background: #f3f5f8;
+  border-radius: 8px;
+  display: grid;
+  gap: 8px;
+}
+.metric strong {
+  font-size: 1.7rem;
+}
+.filters {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  align-items: end;
+}
+.filters label {
+  display: grid;
+  gap: 6px;
+}
+.table-scroll {
+  overflow: auto;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+th,
+td {
+  text-align: left;
+  vertical-align: top;
+  padding: 12px;
+  border-bottom: 1px solid #ddd;
+}
+small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.task-link {
+  background: transparent;
+  color: #234e8a;
+  text-align: left;
+  padding: 0;
+  border: 0;
+}
+.main-state {
+  font-size: 1.35rem;
+  font-weight: 700;
+}
+.good {
+  color: #146c43;
+}
+.leg-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 18px;
+}
+.leg,
+.notification {
+  border: 1px solid #dce0e5;
+  border-radius: 8px;
+  padding: 16px;
+}
+.order + .order {
+  border-top: 1px solid #dce0e5;
+  margin-top: 16px;
+}
+.stages {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.stages span {
+  padding: 7px 12px;
+  border-radius: 30px;
+  background: #edf0f5;
+}
+.alert {
+  padding: 14px;
+  margin: 10px 0;
+  border-left: 5px solid;
+}
+.critical {
+  border-color: #b42318;
+  background: #fff0ee;
+}
+.warning {
+  border-color: #b7791f;
+  background: #fff8e7;
+}
+details {
+  margin: 8px 0;
+}
+summary {
+  cursor: pointer;
+}
+pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 600px;
+  overflow: auto;
+  background: #f6f7f9;
+  padding: 12px;
+}
+#hedge-message {
+  color: #b42318;
+}
+#hedge-content[data-stale='true'] .good {
+  color: #625b56;
+}
+#hedge-content[data-stale='true'] {
+  border-top: 4px solid #b7791f;
+}
+#notification-health {
+  overflow-wrap: anywhere;
+}
+button[hidden] {
+  display: none;
+}
+.stages .stage-running {
+  background: #e3edff;
+  border: 1px solid #3973ba;
+}
+.stages .stage-complete {
+  background: #e8f4ec;
+}
+#hedge-content[data-stale='true'] .stage-complete {
+  background: #edf0f5;
+}

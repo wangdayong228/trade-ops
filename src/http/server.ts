@@ -1,6 +1,8 @@
 import { resolve } from 'node:path';
 import type { RuntimeStatus } from '../operations/runtime-status.js';
 import { registerStatusRoutes } from './status-routes.js';
+import { registerHedgeMonitoringRoutes } from './hedge-monitoring-routes.js';
+import type { HedgeMonitoring } from '../monitoring/hedge-monitoring.js';
 import { isNativeError, isProxy } from 'node:util/types';
 import staticPlugin from '@fastify/static';
 import { Decimal } from 'decimal.js';
@@ -65,6 +67,7 @@ import {
 export { LOGGER_REDACT_PATHS } from '../logging/logger.js';
 
 export interface BuildServerDependencies {
+  readonly monitoring?: HedgeMonitoring;
   readonly runtimeStatus?: RuntimeStatus;
   readonly registry: Pick<ExchangeRegistry, 'ids'>;
   readonly preflightService: Pick<PreflightService, 'run'>;
@@ -1414,6 +1417,7 @@ export function buildServer(
   });
 
   registerStatusRoutes(app, dependencies.runtimeStatus);
+  registerHedgeMonitoringRoutes(app, dependencies.monitoring);
 
   app.get('/api/exchanges', async () => ({
     exchanges: dependencies.registry.ids()

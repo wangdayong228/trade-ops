@@ -33,6 +33,7 @@ export function runtimeStatusFixture(options: { stopGate?: Promise<void>; listen
     },
     databaseFactory: () => database,
     gatewayFactory: (exchange) => new FakeExchangeGateway(exchange),
+    dingtalkFetch:async()=>{throw new Error('forbidden external DingTalk request from synthetic fixture');},
     fundingRateSourceFactory: () => sources,
     fundingRateRepositoryFactory: (db) => {
       repository = new SqliteFundingRateRepository(db);
@@ -61,6 +62,8 @@ export function runtimeStatusFixture(options: { stopGate?: Promise<void>; listen
       listen: async () => { await composition.server.ready(); await options.listenGate; }
     }),
     close: async () => {
+      await composition.hedgeMonitoring.stop();
+      await composition.notificationDispatcher.stop();
       await composition.monitor.stop();
       await composition.server.close();
       if (database.open) database.close();

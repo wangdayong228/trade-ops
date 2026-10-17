@@ -179,6 +179,11 @@ dd {
   overflow-wrap: anywhere;
 }
 
+#operator-message a {
+  display: block;
+  margin-top: 8px;
+}
+
 .message[data-kind="error"] {
   color: #a02d2d;
 }

@@ -1,3 +1,8 @@
+import { loadDingtalkConfig } from './config/dingtalk-config.js';
+import { DingtalkClient } from './notifications/dingtalk-client.js';
+import { NotificationDispatcher, type DispatcherOptions } from './notifications/notification-dispatcher.js';
+import { HedgeMonitoring } from './monitoring/hedge-monitoring.js';
+import { SqliteHedgeMonitoringRepository } from './storage/sqlite-hedge-monitoring-repository.js';
 import { mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -102,7 +107,15 @@ export type FundingRateSyncFactory = (
   options: FundingRateSyncServiceOptions
 ) => FundingRateSyncLifecycle;
 
+export interface NotificationLifecycle {
+  start():void;
+  stop():Promise<void>;
+  health():Record<string,unknown>;
+}
 export interface ComposeServiceOptions {
+  readonly hedgeMonitoringFactory?:(repository:SqliteStrategyRepository,store:SqliteHedgeMonitoringRepository,clock:()=>string)=>HedgeMonitoring;
+  readonly notificationDispatcherFactory?:(options:DispatcherOptions)=>NotificationLifecycle;
+  readonly dingtalkFetch?:typeof fetch;
   readonly env?: NodeJS.ProcessEnv;
   readonly gatewayFactory?: GatewayFactory;
   readonly databaseFactory?: DatabaseFactory;
@@ -121,6 +134,8 @@ export interface ComposeServiceOptions {
 }
 
 export interface ServiceComposition {
+  readonly hedgeMonitoring:HedgeMonitoring;
+  readonly notificationDispatcher:NotificationLifecycle;
   readonly runtimeStatus: RuntimeStatus;
   readonly config: RuntimeConfig;
   readonly database: Database.Database;
@@ -134,6 +149,8 @@ export interface ServiceComposition {
 }
 
 export interface RunnableComposition {
+  readonly hedgeMonitoring?:Pick<HedgeMonitoring,'start'|'stop'>;
+  readonly notificationDispatcher?:NotificationLifecycle;
   readonly runtimeStatus?: Pick<RuntimeStatus, 'setPhase'>;
   readonly config: {
     readonly host: '127.0.0.1' | '::1';
@@ -629,11 +646,34 @@ export function composeService(
       () => new PreflightService(registry, clock),
       componentContext('preflight-service', 'constructed')
     );
+    const monitoringStore=runStartupBoundary(()=>new SqliteHedgeMonitoringRepository(database,()=>clock().toISOString()),componentContext('hedge-monitoring-repository','constructed'));
+    const hedgeMonitoring=runStartupBoundary(()=>options.hedgeMonitoringFactory?.(repository,monitoringStore,()=>clock().toISOString())
+      ??new HedgeMonitoring(repository,monitoringStore,()=>clock().toISOString(),undefined,{secretProvider:()=>configuredSecretValues(env),
+        monotonicMs:()=>performance.now(),
+        atAllOnCritical:loadDingtalkConfig(env).status==='READY'&&env.TRADING_DINGTALK_AT_ALL_ON_CRITICAL==='true',
+        onFault:evidence=>operationalLog?.warn('hedge_monitoring_degraded',{evidence})}),componentContext('hedge-monitoring','constructed'));
+    const dingtalkConfig=loadDingtalkConfig(env);
+    const notificationDispatcher=runStartupBoundary(()=>{
+      const sender=new DingtalkClient({config:dingtalkConfig,fetch:options.dingtalkFetch??globalThis.fetch,nowMs:()=>clock().getTime(),secretProvider:()=>configuredSecretValues(env)});
+      const dispatcherOptions:DispatcherOptions={store:monitoringStore,sender,nowMs:()=>clock().getTime(),monotonicMs:()=>performance.now(),configured:dingtalkConfig.status,
+        configurationTag:sender.configurationTag()??'',secretProvider:()=>configuredSecretValues(env),
+        onFault:evidence=>operationalLog?.warn('hedge_notification_failed',{evidence:{type:'HedgeNotificationFailure',message:JSON.stringify(evidence)}}),
+        currentMonitoringTrusted:id=>{
+          if(hedgeMonitoring.health().status!=='READY')return false;
+          if(id===null)return true;
+          const snapshot=monitoringStore.snapshot(id),strategy=repository.getStrategy(id);
+          return snapshot?.coverage==='CURRENT'&&(!['EXECUTING','WAITING_HEDGE'].includes(strategy.state)||snapshot.lastCompleteCheckAt!==null&&clock().getTime()-Date.parse(snapshot.lastCompleteCheckAt)<=hedgeMonitoring.policy.checkStaleMs);
+        },
+        atAllOnCritical:dingtalkConfig.status==='READY'&&dingtalkConfig.atAllOnCritical};
+      return options.notificationDispatcherFactory?.(dispatcherOptions)??new NotificationDispatcher(dispatcherOptions);
+    },componentContext('notification-dispatcher','constructed'));
+    hedgeMonitoring.setNotificationHealthProvider(()=>({...notificationDispatcher.health(),...(dingtalkConfig.status==='READY'?{}:{reason:dingtalkConfig.reason})}));
     const confirmationService = runStartupBoundary(
       () => new ConfirmationService(
         repository,
         preflightService,
-        () => configuredSecretValues(env)
+        () => configuredSecretValues(env),
+        hedgeMonitoring.observe
       ),
       componentContext('confirmation-service', 'constructed')
     );
@@ -664,7 +704,8 @@ export function composeService(
         registry,
         repository,
         tradeEvents,
-        operationalLog
+        operationalLog,
+        hedgeMonitoring.observe
       ),
       componentContext('hedge-reconciliation', 'constructed')
     );
@@ -674,17 +715,19 @@ export function composeService(
         repository,
         reconciliation,
         tradeEvents,
-        operationalLog
+        operationalLog,
+        hedgeMonitoring.observe
       ),
       componentContext('hedge-coordinator', 'constructed')
     );
     const monitor = runStartupBoundary(
-      () => new OrderMonitor(repository, coordinator, operationalLog),
+      () => new OrderMonitor(repository, coordinator, operationalLog,hedgeMonitoring.observe),
       componentContext('order-monitor', 'constructed')
     );
     const server = runStartupBoundary(
       () => buildServer({
         runtimeStatus,
+        monitoring:hedgeMonitoring,
         registry,
         preflightService,
         confirmationService,
@@ -702,6 +745,8 @@ export function composeService(
       componentContext('http-server', 'constructed')
     );
     return {
+      hedgeMonitoring,
+      notificationDispatcher,
       runtimeStatus,
       config,
       database,
@@ -790,6 +835,10 @@ export async function startService<T extends RunnableComposition>(
     ): void => {
       failures.push(startupFailure(error, context));
     };
+    try {await composition.hedgeMonitoring?.stop();}
+    catch(error){rememberFailure(error,componentContext('hedge-monitoring','stopped'));}
+    try {await composition.notificationDispatcher?.stop();}
+    catch(error){rememberFailure(error,componentContext('notification-dispatcher','stopped'));}
     try {
       await composition.fundingRateSync.stop();
     } catch (error) {
@@ -859,6 +908,8 @@ export async function startService<T extends RunnableComposition>(
       signalTarget.on('SIGTERM', handleSignal);
     }, componentContext('signal-listeners', 'started'));
     operationalLog?.info('service_starting', runtimeFields);
+    runStartupBoundary(()=>composition.hedgeMonitoring?.start(),componentContext('hedge-monitoring','started'));
+    runStartupBoundary(()=>composition.notificationDispatcher?.start(),componentContext('notification-dispatcher','started'));
     runStartupBoundary(
       () => composition.monitor.start(MONITOR_INTERVAL_MS),
       componentContext('order-monitor', 'started')

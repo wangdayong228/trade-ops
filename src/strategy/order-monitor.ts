@@ -1,3 +1,5 @@
+import type { HedgeObserver } from '../monitoring/hedge-monitoring-types.js';
+import { observeAction, emitObservation, observationTime } from '../monitoring/hedge-observation.js';
 import { diagnosticValue } from '../errors/error-evidence.js';
 import {
   nonThrowingOperationalLog,
@@ -23,7 +25,8 @@ export class OrderMonitor {
   constructor(
     private readonly repository: StrategyRepository,
     private readonly executionContinuation: ExecutionContinuation,
-    operationalLog?: OperationalLog
+    operationalLog?: OperationalLog,
+    private readonly observer?: HedgeObserver
   ) {
     this.operationalLog = nonThrowingOperationalLog(operationalLog);
   }
@@ -108,6 +111,7 @@ export class OrderMonitor {
   }
 
   private async recoverOnce(): Promise<void> {
+    emitObservation(this.observer,{kind:'monitor_cycle',strategyId:null,phase:'started',occurredAt:observationTime(this.observer)});
     const strategies = this.repository.listRecoverable();
     for (const strategy of strategies) {
       try {
@@ -120,9 +124,10 @@ export class OrderMonitor {
         );
       }
     }
+    emitObservation(this.observer,{kind:'monitor_cycle',strategyId:null,phase:'finished',occurredAt:observationTime(this.observer)});
   }
 
   private async reconcileStrategyOwned(strategyId: string): Promise<void> {
-    await this.executionContinuation.confirmAndExecute(strategyId);
+    await observeAction(this.observer,strategyId,'RECOVERING',null,()=>this.executionContinuation.confirmAndExecute(strategyId));
   }
 }

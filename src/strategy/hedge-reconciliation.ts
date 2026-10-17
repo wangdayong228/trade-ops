@@ -1,3 +1,7 @@
+import { randomUUID } from 'node:crypto';
+import type { HedgeObserver, ReconciliationCheck, ReconciliationReport } from '../monitoring/hedge-monitoring-types.js';
+import { emitObservation, observationTime, startAction, observeAction } from '../monitoring/hedge-observation.js';
+import { evidenceRevision, orderQuantities } from '../monitoring/hedge-monitoring-projection.js';
 import { projectErrorEvidence } from '../errors/trade-ops-error.js';
 import { diagnosticValue, type ErrorEvidence } from '../errors/error-evidence.js';
 import { Decimal } from 'decimal.js';
@@ -553,17 +557,52 @@ export class HedgeReconciliation implements ReconciliationRunner {
     private readonly registry: ExchangeRegistry,
     private readonly repository: StrategyRepository,
     tradeEvents: TradeEventSink = NOOP_TRADE_EVENT_SINK,
-    operationalLog?: OperationalLog
+    operationalLog?: OperationalLog,
+    private readonly observer?: HedgeObserver
   ) {
     this.evidence = new HedgeOrderEvidenceCollector(
       registry,
       repository,
-      tradeEvents
+      tradeEvents,
+      observer
     );
     this.operationalLog = nonThrowingOperationalLog(operationalLog);
   }
 
   async run(strategyId: string): Promise<ReconciliationResult> {
+    if(this.observer===undefined) return this.runInternal(strategyId,[]);
+    const startedAt=observationTime(this.observer);
+    const checks:ReconciliationCheck[]=[];
+    const finish=startAction(this.observer,strategyId,'RECONCILING');
+    let result:ReconciliationResult|undefined;
+    try {
+      result=await this.runInternal(strategyId,checks);
+      return result;
+    } finally {
+      finish(result?.kind==='pending' || result===undefined?'WAITING':'SUCCEEDED');
+      if(result!==undefined) this.publishReport(strategyId,startedAt,checks,result);
+    }
+  }
+
+  private publishReport(strategyId:string, startedAt:string, checks:ReconciliationCheck[], result:ReconciliationResult):void {
+    try {
+      const strategy=this.repository.getStrategy(strategyId),orders=this.repository.listOrders(strategyId);
+      const complete=result.kind!=='pending' && result.kind!=='observed_state' && result.kind!=='awaiting_market_submission'
+        && checks.every(c=>c.status!=='FAILED'&&c.status!=='NOT_RUN');
+      const quantitiesVerified=complete||(result.kind==='pending'&&['MARKET_RULES_UNAVAILABLE','PRICE_QUANTIZATION_FAILED'].includes(result.reason)
+        &&orders.length>0&&orders.every(o=>['orderIdentity','snapshotPersistence','quantityConservation','orderStatus'].every(check=>checks.some(c=>c.role===o.role&&c.check===check&&(c.status==='PASSED'||c.status==='NOT_APPLICABLE')))));
+      checks.push({check:'residualExplanation',role:null,status:complete?'PASSED':'NOT_RUN',expected:'unique verified residual explanation',actual:result.kind,evidence:result});
+      checks.push({check:'stateWrite',role:null,status:result.kind==='written'?'PASSED':result.kind==='observed_state'?'NOT_RUN':result.kind==='pending'&&result.reason==='STATE_WRITE_CONFLICT'?'FAILED':'NOT_APPLICABLE',
+        expected:'this run committed the stated transition',actual:result.kind,evidence:result});
+      const report:ReconciliationReport={id:randomUUID(),strategyId,startedAt,completedAt:observationTime(this.observer),
+        strategyState:strategy.state,evidenceRevision:evidenceRevision(strategy,orders),checks,result,complete,quantitiesVerified,quantities:orderQuantities(orders,quantitiesVerified)};
+      emitObservation(this.observer,{kind:'reconciliation',strategyId,occurredAt:report.completedAt,report});
+    } catch(error) {
+      emitObservation(this.observer,{kind:'gap',strategyId,occurredAt:observationTime(this.observer),evidence:projectErrorEvidence(error)});
+    }
+  }
+
+  private async runInternal(strategyId: string, checks: ReconciliationCheck[]): Promise<ReconciliationResult> {
     const entered = this.repository.getStrategy(strategyId);
     if (terminalStrategyState(entered.state)) {
       const observed = { kind: 'observed_state', state: entered.state } as const;
@@ -574,6 +613,8 @@ export class HedgeReconciliation implements ReconciliationRunner {
 
     const initialOrders = this.repository.listOrders(strategyId);
     const topology = inspectLocalTopology(entered, initialOrders);
+    checks.push({check:'roleTopology',role:null,status:topology.kind==='valid'?'PASSED':topology.kind==='empty'?'NOT_RUN':'FAILED',
+      expected:`legal ${entered.mode} roles`,actual:initialOrders.map(o=>o.role).join(','),evidence:topology.kind==='pending'?topology:null});
     if (topology.kind === 'empty') {
       return entered.state === 'EXECUTING'
         ? { kind: 'awaiting_market_submission' }
@@ -587,7 +628,7 @@ export class HedgeReconciliation implements ReconciliationRunner {
       return this.pending(entered, initialOrders, topology);
     }
 
-    const evidence = await this.evidence.collect(entered, topology.orders);
+    const evidence = await this.evidence.collect(entered, topology.orders, checks);
     if (evidence.kind === 'pending') {
       return this.pending(
         entered,
@@ -1023,7 +1064,7 @@ export class HedgeReconciliation implements ReconciliationRunner {
     let market: MarketRules;
     try {
       gateway = this.registry.get(target.exchangeId);
-      market = await gateway.loadMarket(entered.symbol, target.kind);
+      market = await observeAction(this.observer,entered.id,'GTC_RULES',role,()=>gateway.loadMarket(entered.symbol, target.kind));
     } catch (error) {
       return this.pending(entered, orders, {
         kind: 'pending',
@@ -1065,11 +1106,11 @@ export class HedgeReconciliation implements ReconciliationRunner {
 
     let candidateValue: string;
     try {
-      candidateValue = await gateway.quantizePrice(
+      candidateValue = await observeAction(this.observer,entered.id,'GTC_PRICE',role,()=>gateway.quantizePrice(
         entered.symbol,
         target.kind,
         referencePrice
-      );
+      ));
     } catch (error) {
       return this.pending(entered, orders, {
         kind: 'pending',
@@ -1189,6 +1230,7 @@ export class HedgeReconciliation implements ReconciliationRunner {
   ): ReconciliationResult {
     let written = false;
     let writeEvidence: ErrorEvidence | undefined;
+    const finish = startAction(this.observer, entered.id, 'STATE_WRITE');
     try {
       written = this.repository.transition(
         entered.id,
@@ -1196,8 +1238,10 @@ export class HedgeReconciliation implements ReconciliationRunner {
         state,
         failureCode
       );
+      finish(written ? 'SUCCEEDED' : 'WAITING', { state, written, failureCode: failureCode ?? null });
     } catch (error) {
       writeEvidence = projectErrorEvidence(error);
+      finish('FAILED', writeEvidence);
       written = false;
     }
     if (written) {

@@ -1,3 +1,5 @@
+import type { HedgeObserver } from '../monitoring/hedge-monitoring-types.js';
+import { observeAction } from '../monitoring/hedge-observation.js';
 import { isNativeError, isProxy } from 'node:util/types';
 import { Decimal } from 'decimal.js';
 import type { MarketRules } from '../domain/types.js';
@@ -410,7 +412,8 @@ export class ConfirmationService {
   constructor(
     private readonly repository: StrategyRepository,
     private readonly preflight: Pick<PreflightService, 'run'>,
-    private readonly secretProvider: () => readonly string[] = () => []
+    private readonly secretProvider: () => readonly string[] = () => [],
+    private readonly observer?: HedgeObserver
   ) {}
 
   async confirm(strategyId: string): Promise<void> {
@@ -419,7 +422,7 @@ export class ConfirmationService {
     }
     try {
       const record = this.readInitialRecord(strategyId);
-      const failure = await this.revalidate(record);
+      const failure = await observeAction(this.observer,strategyId,'CONFIRMATION_RECHECK',null,()=>this.revalidate(record),result=>result===undefined?'SUCCEEDED':'FAILED');
       if (failure !== undefined) {
         this.invalidate(record, failure);
         throw failure;

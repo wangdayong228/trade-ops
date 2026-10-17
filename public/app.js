@@ -2003,6 +2003,10 @@ confirmButton.addEventListener('click', async () => {
     }
     riskAck.checked = false;
     setMessage('确认已受理，正在后台执行', 'success');
+    const monitoringLink = document.createElement('a');
+    monitoringLink.href = `/hedges.html?id=${encodeURIComponent(confirmedStrategyId)}`;
+    monitoringLink.textContent = '查看该任务的对冲进度与对账';
+    operatorMessage.append(monitoringLink);
   } catch (error) {
     if (
       confirmationRevision === inputRevision
@@ -2010,6 +2014,10 @@ confirmButton.addEventListener('click', async () => {
     ) {
       riskAck.checked = false;
       setMessage(operatorFailureMessage('确认', error), 'error');
+      const monitoringLink = document.createElement('a');
+      monitoringLink.href = `/hedges.html?id=${encodeURIComponent(confirmedStrategyId)}`;
+      monitoringLink.textContent = '只读核对原任务状态；请勿因响应丢失重复确认';
+      operatorMessage.append(monitoringLink);
     }
   } finally {
     if (
