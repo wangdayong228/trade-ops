@@ -41,4 +41,12 @@
 | 配置 | ✅ 沿用 main 既有配置与模板；没有新增环境项；依赖和锁文件没有变化；不将 Node20 验证表述为 Node26 验证 |
 | 操作说明 | ✅ README 与操作员手册统一为 v5 及两种合法 v4 来源；监控、循环恢复、备份及只读 API 说明与实现一致 |
 
-主工作区的三个计划流程修订已包含在完成版计划中；其他未提交文档及原循环 worktree 中的规范修改须保留。合并完成后的 main 验证结果以本次交付记录为准。
+主工作区的三个计划流程修订已包含在完成版计划中；其原文件和补丁另存于 `/tmp/trade-ops-main-plan-before-loop-merge.md` / `.patch`。七份未跟踪文档的 SHA-256 与合并前逐项一致。原循环 worktree 中未提交的编码规范修改保留，未强制清理。
+
+## main 合并后验证
+
+合并提交 `df8ae5b` 的两个父提交为 main `4fa7ef9` 和循环分支 `b53e600`，主工作区通过 `git merge --ff-only codex/integrate-serial-hedge-loop-20261017` 更新到该提交，exit 0。`git merge-base --is-ancestor` 核对两条来源均已纳入 main，exit 0。
+
+在主工作区执行 `env PATH=/Users/dayong/.nvm/versions/node/v20.19.4/bin:$PATH npm test > /tmp/trade-ops-loop-main-final.log 2>&1`，exit 0；tests 2289/pass 2289/fail 0/cancelled 0/skipped 0/todo 0，构建通过。v1/v2 整链故障注入已补强至 v5 元数据实际写入后，仍完整回滚原 schema、策略/订单/事件和资金数据。
+
+`git diff --cached --check` exit 0；50 项计划全部完成，新增勾选 0，剩余 0。记录本节后仅变更验收文档，复用上述源码验证，不重复交易测试。没有推送。
