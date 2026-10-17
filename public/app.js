@@ -1479,11 +1479,10 @@ function canonicalStrategyId(value) {
 }
 
 function validatedLoopId(value, field = 'loop.id') {
-  const id = requiredString(value, 36, field);
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)) {
-    throw validationFailure(field, 'UUID v4', id);
+  if (typeof value !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value)) {
+    throw validationFailure(field, 'UUID v4', typeof value === 'string' ? value : observedResponseValue(value));
   }
-  return id;
+  return value;
 }
 
 function validatedLoadedInput(value) {
@@ -2112,7 +2111,7 @@ async function loadExchanges() {
 loopController = createHedgeLoopController({
   requestJson, validatedPreview, validatedLoadedInput, validatedLoadedStatusResponse,
   exactObject, positiveDecimalString, nonNegativeDecimalString, matchingString,
-  canonicalStrategyId, validatedLoopId, canonicalTimestamp, validatedErrorDetail, validationFailure,
+  validatedLoopId, canonicalTimestamp, validatedErrorDetail, validationFailure,
   compareDecimals: (left, right) => compareDecimals(left, right, 1_000_000),
   sumDecimalParts: values => sumDecimalParts(values, 1_000_000),
   decimalPartsEqual,

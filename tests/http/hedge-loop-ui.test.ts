@@ -338,3 +338,41 @@ test('server cumulative progress can exceed the existing individual fill length 
   assert.match(page.text('operator-message'), /^循环已加载。/);
   assert.equal(page.text('loop-completed'), `${cumulative} / 10`); assert.equal(page.text('loop-excess'), data.progress.excessBaseQuantity);
 });
+
+for (const operation of ['load', 'preflight']) test(`cached-page return releases controls during the first loop ${operation} before an ID exists`, async () => {
+  const page = await browser();
+  if (operation === 'load') {
+    page.element('resume-type').value = 'LOOP'; await page.element('resume-type').emit('change'); page.element('resume-strategy-id').value = LOOP_ID;
+  } else await page.loop();
+  const old = deferred<Response>(); const fresh = deferred<Response>(); let signal: AbortSignal | undefined;
+  page.setFetch(async (_url, init) => { signal = init?.signal; return old.promise; });
+  const form = operation === 'load' ? 'resume-form' : 'preflight-form';
+  const first = page.element(form).emit('submit');
+  assert.equal(page.element('preflight-button').disabled, true); assert.equal(page.element('load-strategy-button').disabled, true);
+  page.events.get('pagehide')?.();
+  if (operation === 'load') assert.equal(signal?.aborted, true);
+  else assert.equal(signal, undefined, 'leaving does not abort or reverse the preflight write');
+  page.events.get('pageshow')?.();
+  assert.equal(page.element('preflight-button').disabled, false, 'pageshow must release preflight without a current ID');
+  assert.equal(page.element('load-strategy-button').disabled, false, 'pageshow must release loading without a current ID');
+  assert.equal(page.element('confirm-button').disabled, true); assert.equal(page.element('refresh-button').disabled, true);
+  assert.equal(page.text('loop-id'), '—'); assert.equal(page.calls.length, 2, 'returning with no ID sends no automatic request');
+  page.setFetch(async () => fresh.promise); const retry = page.element(form).emit('submit');
+  const result = operation === 'load' ? response(snapshot('PENDING_CONFIRMATION')) : response({ id: LOOP_ID, state: 'PENDING_CONFIRMATION', input: { ...INPUT }, preflight: preview() }, 201);
+  old.resolve(result); await first;
+  assert.equal(page.element('preflight-button').disabled, true, 'old finally cannot release the fresh pending operation');
+  assert.equal(page.text('loop-id'), '—', 'old success cannot restore its discarded preview');
+  fresh.resolve(result); await retry;
+  assert.equal(page.text('loop-id'), LOOP_ID); assert.equal(page.element('preflight-button').disabled, false); assert.equal(page.element('load-strategy-button').disabled, false);
+  assert.equal(page.calls.filter(call => call.init?.method === 'POST').length, operation === 'load' ? 0 : 2, 'only the two explicit preflight submissions may write');
+});
+
+for (const childId of ['not-a-child-uuid', undefined]) test(`invalid latest child ID (${String(childId)}) exposes the field and actual value`, async () => {
+  const page = await browser(); const data = snapshot();
+  if (childId === undefined) delete data.latestBatch.strategy.id;
+  else data.latestBatch.strategy.id = childId;
+  await page.load(data);
+  assert.equal(page.text('loop-id'), '—'); assert.equal(page.element('confirm-button').disabled, true);
+  assert.match(page.text('operator-message'), /latestBatch\.strategy\.id检查失败.*期望.*UUID v4.*实际/s);
+  assert.ok(page.text('operator-message').includes(String(childId)), 'the rejection must include the observed child ID');
+});

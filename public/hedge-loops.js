@@ -8,7 +8,7 @@ const createHedgeLoopController = (() => {
     const {
       requestJson, validatedPreview, validatedLoadedInput, validatedLoadedStatusResponse,
       exactObject, positiveDecimalString, nonNegativeDecimalString, matchingString,
-      canonicalStrategyId, validatedLoopId, canonicalTimestamp, validatedErrorDetail, validationFailure,
+      validatedLoopId, canonicalTimestamp, validatedErrorDetail, validationFailure,
       compareDecimals, sumDecimalParts, decimalPartsEqual,
       renderPreflight, renderStatus, setText, setMessage,
       detailLines, operatorFailureMessage, invalidate, readInput, formValid
@@ -151,7 +151,7 @@ const createHedgeLoopController = (() => {
       const progress = validateProgress(raw.progress, loopInput);
       const latest = exactObject(raw.latestBatch, ['batchNumber', 'strategy', 'preflight', 'orders', 'actualFills'], [], 'latestBatch');
       if (!Number.isSafeInteger(latest.batchNumber) || latest.batchNumber < 1) throw validationFailure('latestBatch.batchNumber', '正安全整数', String(latest.batchNumber));
-      const loaded = await validatedLoadedStatusResponse({ strategy: latest.strategy, preflight: latest.preflight, orders: latest.orders, actualFills: latest.actualFills }, canonicalStrategyId(latest.strategy?.id));
+      const loaded = await validatedLoadedStatusResponse({ strategy: latest.strategy, preflight: latest.preflight, orders: latest.orders, actualFills: latest.actualFills }, validatedLoopId(latest.strategy?.id, 'latestBatch.strategy.id'));
       for (const field of ['spotExchangeId', 'contractExchangeId', 'symbol', 'mode']) matchingString(loaded.submittedInput[field], loopInput[field], 256, `latestBatch.${field}`);
       if (compareDecimals(loaded.submittedInput.requestedBaseQuantity, loopInput.batchBaseQuantity) > 0
         || compareDecimals(loaded.submittedInput.requestedBaseQuantity, loopInput.totalBaseQuantity) > 0) throw validationFailure('latestBatch.requestedBaseQuantity', '<= 每轮上限且 <= 总量', loaded.submittedInput.requestedBaseQuantity);
@@ -324,7 +324,7 @@ const createHedgeLoopController = (() => {
     window.addEventListener('pageshow', () => {
       if (!leftPage) return;
       leftPage = false;
-      pending = false;
+      if (id !== null || pending) setPending(false);
       if (id !== null) void refresh();
     });
     configureFields();
