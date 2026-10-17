@@ -1,3 +1,4 @@
+import { withCcxtReadContext } from '../exchanges/ccxt-request-control.js';
 import type { PositionRiskSource } from './position-risk-source.js';
 import type { RawRiskRead, ReadContext, RiskPart } from './risk-observation.js';
 import { Decimal } from 'decimal.js';
@@ -15,9 +16,9 @@ export class BitgetRiskSource implements PositionRiskSource {
     context.signal.throwIfAborted();
     const startedAtMs = this.now();
     const params = {productType:'USDT-FUTURES'};
-    const response = part === 'positions' ? await this.client.privateMixGetV2MixPositionAllPosition(params)
+    const response = await withCcxtReadContext(context, async () => part === 'positions' ? await this.client.privateMixGetV2MixPositionAllPosition(params)
       : part === 'pools' ? await this.client.privateMixGetV2MixAccountAccounts(params)
-      : await this.client.privateMixGetV2MixPositionAdlRank(params);
+      : await this.client.privateMixGetV2MixPositionAdlRank(params));
     return {exchangeId:this.exchangeId, accountAlias:this.accountAlias, part, generation:context.generation, startedAtMs, finishedAtMs:this.now(), response};
   }
 }

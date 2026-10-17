@@ -1,3 +1,4 @@
+import { controlledCcxtFetch } from './ccxt-request-control.js';
 import { diagnosticValue } from '../errors/error-evidence.js';
 import { isProxy } from 'node:util/types';
 import { Decimal } from 'decimal.js';
@@ -219,6 +220,7 @@ function productionExchange(
   const credentials = loadExchangeCredentials(exchangeId, env);
   const options = {
     ...credentials,
+    fetchImplementation: controlledCcxtFetch({exchangeId,accountAlias:exchangeId,owner:'TRADING'}),
     enableRateLimit: true
   };
   const exchange = exchangeId === 'bitget'

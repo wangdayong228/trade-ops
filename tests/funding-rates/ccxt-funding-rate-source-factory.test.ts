@@ -78,15 +78,24 @@ function emptyCapture(): ConstructorCapture {
   };
 }
 
-test('constructs both public sources with only rate limiting and a 15000ms timeout', () => {
+function publicOptions(values:unknown[]):unknown[] {
+  return values.map(value=>{
+    const options=value as Record<string,unknown>;
+    assert.deepEqual(Object.keys(options).sort(),['enableRateLimit','fetchImplementation','timeout']);
+    assert.equal(typeof options.fetchImplementation,'function');
+    return {enableRateLimit:options.enableRateLimit,timeout:options.timeout};
+  });
+}
+
+test('constructs both public sources with shared transport control and a 15000ms timeout', () => {
   const capture = emptyCapture();
   const sources = createCcxtFundingRateSources(fakeConstructors(capture));
 
-  assert.deepEqual(capture.bitgetOptions, [{
+  assert.deepEqual(publicOptions(capture.bitgetOptions), [{
     enableRateLimit: true,
     timeout: 15_000
   }]);
-  assert.deepEqual(capture.okxOptions, [{
+  assert.deepEqual(publicOptions(capture.okxOptions), [{
     enableRateLimit: true,
     timeout: 15_000
   }]);
@@ -132,11 +141,11 @@ test('ignores credential-shaped constructor extensions and extra call arguments'
   assert.equal(factorySignatureHasNoCredentialKeys, true);
   assert.equal(factoryAcceptsAtMostOneArgument, true);
   assert.equal(sources.length, 2);
-  assert.deepEqual(capture.bitgetOptions, [{
+  assert.deepEqual(publicOptions(capture.bitgetOptions), [{
     enableRateLimit: true,
     timeout: 15_000
   }]);
-  assert.deepEqual(capture.okxOptions, [{
+  assert.deepEqual(publicOptions(capture.okxOptions), [{
     enableRateLimit: true,
     timeout: 15_000
   }]);

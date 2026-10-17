@@ -1,3 +1,4 @@
+import { withCcxtReadContext } from '../exchanges/ccxt-request-control.js';
 import type { PositionRiskSource } from './position-risk-source.js';
 import type { RawRiskRead, ReadContext, RiskPart } from './risk-observation.js';
 import { Decimal } from 'decimal.js';
@@ -13,7 +14,7 @@ export class OkxRiskSource implements PositionRiskSource {
   async read(part: RiskPart, context: ReadContext): Promise<RawRiskRead> {
     if (!['settings','positions','pools'].includes(part)) throw new Error(`OKX 风险读取 part=${part} 不支持：期望 settings、positions、pools`);
     context.signal.throwIfAborted();const startedAtMs=this.now();
-    const response=part==='settings'?await this.client.privateGetAccountConfig({}):part==='positions'?await this.client.privateGetAccountPositions({instType:'SWAP'}):await this.client.privateGetAccountBalance({});
+    const response=await withCcxtReadContext(context,async()=>part==='settings'?await this.client.privateGetAccountConfig({}):part==='positions'?await this.client.privateGetAccountPositions({instType:'SWAP'}):await this.client.privateGetAccountBalance({}));
     return {exchangeId:this.exchangeId,accountAlias:this.accountAlias,part,generation:context.generation,startedAtMs,finishedAtMs:this.now(),response};
   }
 }
