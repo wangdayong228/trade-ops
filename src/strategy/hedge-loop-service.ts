@@ -26,11 +26,11 @@ interface LoopBatchContext {
 }
 
 function loopFailure(
-  code: ErrorCode, loopId: string, field: string, expected: string, actual: string
+  code: ErrorCode, loopId: string, field: string, expected: string, actual: string, cause?: TradeOpsError
 ): TradeOpsError {
   return createTradeOpsError({
     code, phase: 'confirmation', subject: { type: 'hedge-loop', loopId, field }, expected, actual
-  });
+  }, undefined, cause === undefined ? undefined : { cause });
 }
 
 function storageFailure(error: unknown, loopId: string, operation: string, cause: unknown = error): TradeOpsError {
@@ -55,6 +55,7 @@ export class HedgeLoopService {
   private readonly activeLoops = new Set<string>();
   private readonly inFlight = new Set<Promise<void>>();
   private readonly failureContexts = new WeakMap<TradeOpsError, string>();
+  private readonly pureShutdownFailures = new WeakMap<TradeOpsError, string>();
   private readonly operationalLog: OperationalLog | undefined;
 
   constructor(private readonly dependencies: HedgeLoopServiceDependencies) {
@@ -109,7 +110,7 @@ export class HedgeLoopService {
         }
         try {
           const failure = await revalidatePendingStrategy(record, this.dependencies.preflight);
-          this.assertOpen(id);
+          this.assertOpen(id, failure);
           if (failure !== undefined) {
             throw this.invalidate(snapshot, failure);
           }
@@ -139,7 +140,7 @@ export class HedgeLoopService {
         try {
           await this.advance(id);
         } catch (error) {
-          if (this.shuttingDown && this.isShutdownFailure(error, id)) return;
+          if (this.shuttingDown && this.pureShutdownFailures.get(error as TradeOpsError) === id) return;
           this.operationalLog?.error('hedge_loop_recovery_failed', error);
         }
       }
@@ -243,7 +244,7 @@ export class HedgeLoopService {
           }, undefined, { cause: error });
         }
       }
-      this.assertOpen(snapshot.loop.id);
+      this.assertOpen(snapshot.loop.id, failure);
       if (failure !== undefined) {
         const contextual = this.withLoopContext(snapshot, failure, snapshot.batches.length + 1,
           quantity, preview?.effectiveBaseQuantity);
@@ -269,7 +270,7 @@ export class HedgeLoopService {
     }
     try {
       const failure = await revalidatePendingStrategy(latest.strategy, this.dependencies.preflight);
-      this.assertOpen(id);
+      this.assertOpen(id, failure);
       if (failure !== undefined) {
         throw this.invalidate(snapshot, failure);
       }
@@ -381,6 +382,10 @@ export class HedgeLoopService {
       }
     }, undefined, { cause: failure });
     this.failureContexts.set(contextual, snapshot.loop.id);
+    // Diagnostic wrapping preserves only the identity of a locally generated, otherwise empty gate.
+    if (this.pureShutdownFailures.get(failure) === snapshot.loop.id) {
+      this.pureShutdownFailures.set(contextual, snapshot.loop.id);
+    }
     return contextual;
   }
 
@@ -393,18 +398,13 @@ export class HedgeLoopService {
     await Promise.all([...this.inFlight]);
   }
 
-  private assertOpen(loopId: string): void {
+  private assertOpen(loopId: string, completedFailure?: TradeOpsError): void {
     if (this.shuttingDown) {
-      throw loopFailure('HEDGE_LOOP_SHUTTING_DOWN', loopId, 'shutdown', 'new operation admission open', 'shutdown begun');
+      const gate = loopFailure('HEDGE_LOOP_SHUTTING_DOWN', loopId, 'shutdown',
+        'new operation admission open', 'shutdown begun', completedFailure);
+      if (completedFailure === undefined) this.pureShutdownFailures.set(gate, loopId);
+      throw gate;
     }
-  }
-
-  private isShutdownFailure(error: unknown, loopId: string): boolean {
-    try {
-      const detail = projectTradeOpsError(error as TradeOpsError);
-      return detail.code === 'HEDGE_LOOP_SHUTTING_DOWN' && detail.subject.type === 'hedge-loop'
-        && detail.subject.loopId === loopId && detail.subject.field === 'shutdown';
-    } catch { return false; }
   }
 
   private async runOperation<T>(loopId: string, operation: () => Promise<T>): Promise<T> {

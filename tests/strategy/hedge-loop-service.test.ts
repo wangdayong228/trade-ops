@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
-import { createTradeOpsError, TradeOpsError, type ErrorCode, type ErrorDetail } from '../../src/errors/trade-ops-error.js';
+import { createTradeOpsError, projectTradeOpsError, TradeOpsError, type ErrorCode, type ErrorDetail } from '../../src/errors/trade-ops-error.js';
 import type { ErrorEvidence } from '../../src/errors/error-evidence.js';
 import type { HedgeLoopRepository, HedgeLoopSnapshot } from '../../src/storage/hedge-loop-repository.js';
 import { ConfirmationService } from '../../src/strategy/confirmation-service.js';
@@ -45,6 +45,63 @@ async function runningLoop(c: Awaited<ReturnType<typeof executingService>>, inpu
   const pending = await c.service.create(input);
   await c.service.confirm(pending.loop.id);
   return c.repository.getLoop(pending.loop.id);
+}
+
+async function awaitedLoopCheck(
+  t: TestContext, stage: 'initial-confirm' | 'next-preview' | 'next-confirm', outcome: 'business' | 'unknown' | 'success'
+) {
+  const c = await executingService(t);
+  let snapshot = stage === 'initial-confirm' ? await c.service.create(LOOP_INPUT) : await runningLoop(c);
+  if (stage !== 'initial-confirm') {
+    await c.service.advance(snapshot.loop.id);
+    snapshot = c.repository.getLoop(snapshot.loop.id);
+  }
+  if (stage === 'next-confirm') {
+    const preview = await c.preflight.run({ ...snapshot.batches[0]!.strategy.preflight, requestedBaseQuantity: '1' });
+    snapshot = c.repository.appendLoopBatch(snapshot, preview);
+  }
+  const original = outcome === 'business' ? createTradeOpsError({
+    code: 'BALANCE_INSUFFICIENT', phase: 'confirmation',
+    subject: { type: 'account', exchangeId: 'okx', symbol: LOOP_SYMBOL, field: 'balance' },
+    expected: 'at least 100', actual: '0',
+    evidence: { type: 'SyntheticBalanceFailure', message: 'synthetic awaited balance failure', status: 503 }
+  }) : new Error('synthetic awaited preflight unavailable');
+  const entered = deferred<void>();
+  const release = deferred<void>();
+  const logged: { event: string; error: unknown }[] = [];
+  const candidate = await import(SERVICE_MODULE) as { HedgeLoopService: Constructor };
+  const resumed = new candidate.HedgeLoopService({ ...c, preflight: {
+    async run(input, phase) {
+      entered.resolve();
+      await release.promise;
+      if (outcome !== 'success') throw original;
+      return c.preflight.run(input, phase);
+    }
+  }, operationalLog: {
+    info() {}, warn() {}, fatal() {}, error(event, error) { logged.push({ event, error }); }
+  } });
+  return { ...c, snapshot, original, entered, release, logged, resumed };
+}
+
+function assertAwaitedFailure(retained: unknown, original: Error, snapshot: HedgeLoopSnapshot, stage: string): void {
+  assert.ok(retained instanceof TradeOpsError);
+  assert.equal(retained.detail.code, 'HEDGE_LOOP_SHUTTING_DOWN');
+  assert.equal(retained.detail.phase, 'confirmation');
+  assert.deepEqual(retained.detail.subject, { type: 'hedge-loop', loopId: snapshot.loop.id, field: 'shutdown' });
+  const context = loopFailureContext(retained.detail);
+  assert.equal(context.batchNumber, stage === 'initial-confirm' ? 1 : 2);
+  assert.equal(context.strategyId, stage === 'next-preview' ? undefined : snapshot.batches.at(-1)!.strategy.id);
+  let cause: unknown = retained;
+  for (let depth = 0; depth < 6 && cause !== original; depth++) {
+    cause = cause instanceof Error ? cause.cause : undefined;
+  }
+  assert.equal(cause, original, 'the shutdown gate must retain the completed preflight failure identity');
+  const projected = JSON.stringify(projectTradeOpsError(retained));
+  assert.match(projected, /synthetic awaited/);
+  if (original instanceof TradeOpsError) {
+    assert.match(projected, /余额充足性检查失败/);
+    assert.match(projected, /503/);
+  }
 }
 
 function loopFailureContext(detail: ErrorDetail): Record<string, unknown> {
@@ -626,6 +683,84 @@ test('monitor shutdown drains an already active child scan without admitting par
   assert.equal(snapshot.batches.length, 1);
   assert.equal(snapshot.batches[0]!.strategy.state, 'HEDGED');
   assert.equal(c.spot.createdRequests.length + c.contract.createdRequests.length, 2);
+});
+
+for (const stage of ['initial-confirm', 'next-preview', 'next-confirm'] as const) {
+  for (const outcome of ['business', 'unknown'] as const) {
+    test(`${stage} shutdown retains its already failed ${outcome} check without persisting or claiming`, async t => {
+      const c = await awaitedLoopCheck(t, stage, outcome);
+      const queries = c.queries.length;
+      const request = stage === 'initial-confirm' ? c.resumed.confirm(c.snapshot.loop.id) : c.resumed.advance(c.snapshot.loop.id);
+      const rejection = assert.rejects(request, error => {
+        assertAwaitedFailure(error, c.original, c.snapshot, stage);
+        return true;
+      });
+      await c.entered.promise;
+      c.resumed.beginShutdown();
+      let stopped = false;
+      const stop = c.resumed.stop().then(() => { stopped = true; });
+      await Promise.resolve();
+      assert.equal(stopped, false);
+      c.release.resolve();
+      await Promise.all([rejection, stop]);
+      assert.equal(stopped, true);
+      assert.deepEqual(c.repository.getLoop(c.snapshot.loop.id), c.snapshot);
+      assert.equal(c.queries.length, queries);
+      assert.equal(c.spot.createdRequests.length + c.contract.createdRequests.length, stage === 'initial-confirm' ? 0 : 2);
+      assertChildUnlocked(c.snapshot.batches.at(-1)!.strategy.id);
+    });
+  }
+}
+
+for (const stage of ['next-preview', 'next-confirm'] as const) {
+  for (const outcome of ['business', 'unknown', 'success'] as const) {
+    test(`recovery ${stage} shutdown ${outcome === 'success' ? 'silences only its pure gate' : `logs its already failed ${outcome} check`}`, async t => {
+      const c = await awaitedLoopCheck(t, stage, outcome);
+      const queries = c.queries.length;
+      const recovery = c.resumed.recover();
+      await c.entered.promise;
+      c.resumed.beginShutdown();
+      const stop = c.resumed.stop();
+      c.release.resolve();
+      await Promise.all([recovery, stop]);
+      if (outcome === 'success') assert.deepEqual(c.logged, []);
+      else {
+        assert.equal(c.logged.length, 1);
+        assert.equal(c.logged[0]!.event, 'hedge_loop_recovery_failed');
+        assertAwaitedFailure(c.logged[0]!.error, c.original, c.snapshot, stage);
+      }
+      assert.deepEqual(c.repository.getLoop(c.snapshot.loop.id), c.snapshot);
+      assert.equal(c.queries.length, queries);
+      assert.equal(c.spot.createdRequests.length + c.contract.createdRequests.length, 2);
+      assertChildUnlocked(c.snapshot.batches.at(-1)!.strategy.id);
+    });
+  }
+}
+
+test('recovery cannot mistake an externally created same-code same-subject error for its local pure gate', async t => {
+  const c = await executingService(t);
+  const initial = await runningLoop(c);
+  const entered = deferred<void>();
+  const release = deferred<void>();
+  const logged: unknown[] = [];
+  const candidate = await import(SERVICE_MODULE) as { HedgeLoopService: Constructor };
+  const resumed = new candidate.HedgeLoopService({ ...c, operationalLog: {
+    info() {}, warn() {}, fatal() {}, error(_event, error) { logged.push(error); }
+  } });
+  const external = createTradeOpsError({ code: 'HEDGE_LOOP_SHUTTING_DOWN', phase: 'confirmation',
+    subject: { type: 'hedge-loop', loopId: initial.loop.id, field: 'shutdown' },
+    expected: 'new operation admission open', actual: 'shutdown begun' });
+  // Exercise recover's continuation boundary with an external object having identical public fields.
+  resumed.advance = async () => { entered.resolve(); await release.promise; throw external; };
+  const recovery = resumed.recover();
+  await entered.promise;
+  resumed.beginShutdown();
+  const stop = resumed.stop();
+  release.resolve();
+  await Promise.all([recovery, stop]);
+  assert.deepEqual(logged, [external]);
+  assert.deepEqual(c.repository.getLoop(initial.loop.id), initial);
+  assertNoOrders(c);
 });
 
 for (const unexpected of [false, true]) {
