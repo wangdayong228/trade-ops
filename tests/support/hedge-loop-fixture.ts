@@ -1,7 +1,8 @@
 import type { TestContext } from 'node:test';
 import Database from 'better-sqlite3';
+import { Decimal } from 'decimal.js';
 import type { HedgeLoopInput } from '../../src/domain/hedge-loop.js';
-import type { MarketRules } from '../../src/domain/types.js';
+import type { BaseOrderSnapshot, MarketRules, OrderRequest } from '../../src/domain/types.js';
 import { ExchangeRegistry } from '../../src/exchanges/exchange-registry.js';
 import { SqliteStrategyRepository } from '../../src/storage/sqlite-strategy-repository.js';
 import { PreflightService } from '../../src/strategy/preflight-service.js';
@@ -44,4 +45,47 @@ export function hedgeLoopFixture(t: TestContext) {
   const registry = new ExchangeRegistry(new Map([['okx', spot], ['bitget', contract]]));
   const preflight = new PreflightService(registry, () => new Date(LOOP_NOW));
   return { database, repository, spot, contract, registry, preflight };
+}
+
+/** A remote order ledger independent of SQLite; all gateway traffic stays in memory. */
+export function installLoopOrderLedger(fixture: ReturnType<typeof hedgeLoopFixture>) {
+  const orders = new Map<string, BaseOrderSnapshot>();
+  const queries: string[] = [];
+  const controls = {
+    snapshot: (request: OrderRequest, exchangeId: string): BaseOrderSnapshot => ({
+      exchangeId, exchangeOrderId: `remote-${request.clientOrderId}`,
+      clientOrderId: request.clientOrderId, symbol: request.symbol, kind: request.kind,
+      type: request.type, side: request.side,
+      requestedBaseQuantity: request.baseQuantity, filledBaseQuantity: request.baseQuantity,
+      remainingBaseQuantity: '0', averagePrice: request.kind === 'spot' ? '101' : '119',
+      status: 'closed', updatedAt: LOOP_NOW
+    }),
+    hidden: false,
+    loseCreateResponse: false
+  };
+  for (const gateway of [fixture.spot, fixture.contract]) {
+    gateway.createOrder = async request => {
+      gateway.createdRequests.push(request);
+      const snapshot = controls.snapshot(request, gateway.exchangeId);
+      orders.set(request.clientOrderId, snapshot);
+      if (controls.loseCreateResponse) throw new Error('synthetic submission response lost');
+      return snapshot;
+    };
+    gateway.findOrderByClientId = async clientOrderId => {
+      queries.push(clientOrderId);
+      return controls.hidden ? null : orders.get(clientOrderId) ?? null;
+    };
+    gateway.fetchOrder = async exchangeOrderId => {
+      queries.push(exchangeOrderId);
+      const snapshot = [...orders.values()].find(order => order.exchangeOrderId === exchangeOrderId);
+      if (controls.hidden || snapshot === undefined) throw new Error(`synthetic order temporarily unavailable: ${exchangeOrderId}`);
+      return snapshot;
+    };
+  }
+  return { orders, queries, controls };
+}
+
+export function partialLoopFill(snapshot: BaseOrderSnapshot, filled: string, status: BaseOrderSnapshot['status'] = 'closed'): BaseOrderSnapshot {
+  return { ...snapshot, filledBaseQuantity: filled,
+    remainingBaseQuantity: new Decimal(snapshot.requestedBaseQuantity).minus(filled).toFixed(), status };
 }

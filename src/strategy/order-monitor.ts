@@ -6,6 +6,7 @@ import {
 import type {
   StrategyRepository
 } from '../storage/strategy-repository.js';
+import type { HedgeLoopService } from './hedge-loop-service.js';
 
 export interface ExecutionContinuation {
   confirmAndExecute(strategyId: string): Promise<void>;
@@ -23,7 +24,8 @@ export class OrderMonitor {
   constructor(
     private readonly repository: StrategyRepository,
     private readonly executionContinuation: ExecutionContinuation,
-    operationalLog?: OperationalLog
+    operationalLog?: OperationalLog,
+    private readonly hedgeLoops?: Pick<HedgeLoopService, 'recover'>
   ) {
     this.operationalLog = nonThrowingOperationalLog(operationalLog);
   }
@@ -120,6 +122,7 @@ export class OrderMonitor {
         );
       }
     }
+    await this.hedgeLoops?.recover();
   }
 
   private async reconcileStrategyOwned(strategyId: string): Promise<void> {

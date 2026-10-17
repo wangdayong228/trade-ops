@@ -4,13 +4,19 @@ import { createTradeOpsError, TradeOpsError, type ErrorCode } from '../../src/er
 import type { HedgeLoopRepository, HedgeLoopSnapshot } from '../../src/storage/hedge-loop-repository.js';
 import { ConfirmationService } from '../../src/strategy/confirmation-service.js';
 import { HedgeCoordinator } from '../../src/strategy/hedge-coordinator.js';
+import { HedgeReconciliation } from '../../src/strategy/hedge-reconciliation.js';
+import { OrderMonitor } from '../../src/strategy/order-monitor.js';
+import { SqliteStrategyRepository } from '../../src/storage/sqlite-strategy-repository.js';
+import type { OperationalLog } from '../../src/logging/logger.js';
 import type { PreflightService } from '../../src/strategy/preflight-service.js';
 import { releaseStrategyOperation, tryAcquireStrategyOperation } from '../../src/strategy/strategy-operation-owner.js';
-import { deferred, hedgeLoopFixture, LOOP_INPUT, LOOP_SYMBOL } from '../support/hedge-loop-fixture.js';
+import { deferred, hedgeLoopFixture, installLoopOrderLedger, partialLoopFill, LOOP_INPUT, LOOP_SYMBOL } from '../support/hedge-loop-fixture.js';
 
 interface LoopService {
   create(input: unknown): Promise<HedgeLoopSnapshot>;
   confirm(id: string): Promise<void>;
+  advance(id: string): Promise<void>;
+  recover(): Promise<void>;
   beginShutdown(): void;
   stop(): Promise<void>;
 }
@@ -19,7 +25,405 @@ interface Dependencies {
   preflight: Pick<PreflightService, 'run'>;
   coordinator: Pick<HedgeCoordinator, 'confirmAndExecute'>;
   secretProvider?: () => readonly string[];
+  operationalLog?: OperationalLog;
 }
+
+async function executingService(t: TestContext) {
+  const fixture = hedgeLoopFixture(t);
+  const ledger = installLoopOrderLedger(fixture);
+  const coordinator = new HedgeCoordinator(fixture.registry, fixture.repository,
+    new HedgeReconciliation(fixture.registry, fixture.repository));
+  const candidate = await import(SERVICE_MODULE) as { HedgeLoopService: Constructor };
+  const instance = new candidate.HedgeLoopService({ ...fixture, coordinator });
+  assert.equal(typeof instance.advance, 'function', 'Task4 requires serial advance behavior');
+  assert.equal(typeof instance.recover, 'function', 'Task4 requires persisted loop recovery');
+  return { ...fixture, ...ledger, coordinator, service: instance };
+}
+
+async function runningLoop(c: Awaited<ReturnType<typeof executingService>>, input = LOOP_INPUT) {
+  const pending = await c.service.create(input);
+  await c.service.confirm(pending.loop.id);
+  return c.repository.getLoop(pending.loop.id);
+}
+
+test('advance executes only the current batch and advances later by its actual equal fills', async t => {
+  const c = await executingService(t);
+  const initial = await runningLoop(c, { ...LOOP_INPUT, totalBaseQuantity: '1.2' });
+  const make = c.controls.snapshot;
+  c.controls.snapshot = (request, exchangeId) => partialLoopFill(make(request, exchangeId), '0.8');
+  await c.service.advance(initial.loop.id);
+  let snapshot = c.repository.getLoop(initial.loop.id);
+  assert.equal(snapshot.batches.length, 1);
+  assert.equal(snapshot.batches[0]!.strategy.state, 'HEDGED');
+  c.controls.snapshot = make;
+  await c.service.advance(initial.loop.id);
+  snapshot = c.repository.getLoop(initial.loop.id);
+  assert.deepEqual(snapshot.batches.map(b => b.strategy.requestedBaseQuantity), ['1', '0.4']);
+  assert.equal(snapshot.batches[1]!.strategy.state, 'HEDGED');
+  assert.equal(snapshot.loop.state, 'RUNNING');
+  await c.service.advance(initial.loop.id);
+  assert.equal(c.repository.getLoop(initial.loop.id).loop.state, 'COMPLETED');
+  assert.equal(c.spot.createdRequests.length + c.contract.createdRequests.length, 4);
+});
+
+test('WAITING_HEDGE keeps the batch and takes the GTC price from this batch market fill', async t => {
+  const c = await executingService(t);
+  const initial = await runningLoop(c);
+  const make = c.controls.snapshot;
+  c.controls.snapshot = (request, exchangeId) => request.type === 'limit'
+    ? partialLoopFill(make(request, exchangeId), '0', 'open')
+    : request.kind === 'swap' ? partialLoopFill(make(request, exchangeId), '0.6') : make(request, exchangeId);
+  await c.service.advance(initial.loop.id);
+  await c.service.advance(initial.loop.id);
+  const snapshot = c.repository.getLoop(initial.loop.id);
+  assert.equal(snapshot.batches.length, 1);
+  assert.equal(snapshot.batches[0]!.strategy.state, 'WAITING_HEDGE');
+  const gtc = c.contract.createdRequests.find(request => request.type === 'limit')!;
+  assert.equal(gtc.baseQuantity, '0.4');
+  assert.equal(gtc.price, '101');
+  assert.equal(gtc.timeInForce, 'GTC');
+  assert.equal(c.contract.createdRequests.length, 2);
+});
+
+test('unknown submissions and temporarily missing orders only query original IDs and never send replacements', async t => {
+  const c = await executingService(t);
+  const initial = await runningLoop(c);
+  c.controls.hidden = true;
+  c.controls.loseCreateResponse = true;
+  await c.service.advance(initial.loop.id);
+  const planned = c.repository.listOrders(initial.batches[0]!.strategy.id);
+  assert.equal(planned.length, 2);
+  assert.ok(planned.every(order => order.submissionDisposition === 'SUBMISSION_UNCERTAIN'));
+  await c.service.recover();
+  assert.equal(c.repository.getLoop(initial.loop.id).batches.length, 1);
+  assert.equal(c.spot.createdRequests.length + c.contract.createdRequests.length, 2);
+  assert.ok(planned.every(order => c.queries.includes(order.clientOrderId)));
+  c.controls.hidden = false;
+  await c.service.recover();
+  assert.equal(c.repository.getLoop(initial.loop.id).batches[0]!.strategy.state, 'HEDGED');
+  assert.equal(c.spot.createdRequests.length + c.contract.createdRequests.length, 2);
+});
+
+test('an execution account guard blocks new market orders without stopping the unresolved parent', async t => {
+  const c = await executingService(t);
+  const initial = await runningLoop(c);
+  c.contract.accountSettings.marginMode = 'cross';
+  await c.service.advance(initial.loop.id);
+  await c.service.recover();
+  const snapshot = c.repository.getLoop(initial.loop.id);
+  assert.equal(snapshot.loop.state, 'RUNNING');
+  assert.equal(snapshot.batches.length, 1);
+  assert.equal(snapshot.batches[0]!.strategy.state, 'EXECUTING');
+  assertNoOrders(c);
+});
+
+for (const [name, mutate, expected] of [
+  ['balance', (c: Awaited<ReturnType<typeof executingService>>) => { c.spot.freeUsdt = '0'; }, 'BALANCE_INSUFFICIENT'],
+  ['market baseline', (c: Awaited<ReturnType<typeof executingService>>) => {
+    const key = `spot:${LOOP_SYMBOL}`;
+    c.spot.markets.set(key, { ...c.spot.markets.get(key)!, priceStep: '0.2' });
+  }, 'PREFLIGHT_INVALIDATED'],
+  ['account baseline', (c: Awaited<ReturnType<typeof executingService>>) => { c.contract.accountSettings.marginMode = 'cross'; }, 'PREFLIGHT_INVALIDATED']
+] as const) {
+  test(`next round stops on ${name} failure after the existing batch is HEDGED`, async t => {
+    const c = await executingService(t);
+    const initial = await runningLoop(c);
+    await c.service.advance(initial.loop.id);
+    mutate(c);
+    await assert.rejects(c.service.advance(initial.loop.id), failure(expected));
+    const snapshot = c.repository.getLoop(initial.loop.id);
+    assert.equal(snapshot.loop.state, 'STOPPED');
+    assert.equal(snapshot.loop.issue?.code, expected);
+    assert.equal(snapshot.batches.length, 1);
+    assert.equal(c.spot.createdRequests.length + c.contract.createdRequests.length, 2);
+  });
+}
+
+for (const [total, code] of [['1.0005', 'QUANTITY_OUT_OF_RANGE'], ['1.01', 'NOTIONAL_OUT_OF_RANGE']] as const) {
+  test(`untradable remainder ${total} is stopped without rounding up`, async t => {
+    const c = await executingService(t);
+    const initial = await runningLoop(c, { ...LOOP_INPUT, totalBaseQuantity: total });
+    await c.service.advance(initial.loop.id);
+    await assert.rejects(c.service.advance(initial.loop.id), failure(code));
+    assert.equal(c.repository.getLoop(initial.loop.id).loop.state, 'STOPPED');
+    assert.equal(c.repository.getLoop(initial.loop.id).batches.length, 1);
+    assert.equal(c.spot.createdRequests.length + c.contract.createdRequests.length, 2);
+  });
+}
+
+test('recovery reuses an associated pending next batch and revalidates its saved preview', async t => {
+  const c = await executingService(t);
+  const initial = await runningLoop(c);
+  await c.service.advance(initial.loop.id);
+  const hedged = c.repository.getLoop(initial.loop.id);
+  const preview = await c.preflight.run({ ...hedged.batches[0]!.strategy.preflight, requestedBaseQuantity: '1' });
+  const pending = c.repository.appendLoopBatch(hedged, preview);
+  const childId = pending.batches[1]!.strategy.id;
+  const candidate = await import(SERVICE_MODULE) as { HedgeLoopService: Constructor };
+  const repository = new SqliteStrategyRepository(c.database);
+  const resumed = new candidate.HedgeLoopService({ repository, preflight: c.preflight,
+    coordinator: new HedgeCoordinator(c.registry, repository, new HedgeReconciliation(c.registry, repository)) });
+  await resumed.recover();
+  const snapshot = repository.getLoop(initial.loop.id);
+  assert.equal(snapshot.batches.length, 2);
+  assert.equal(snapshot.batches[1]!.strategy.id, childId);
+  assert.equal(snapshot.batches[1]!.strategy.state, 'HEDGED');
+  assert.equal(c.spot.createdRequests.length + c.contract.createdRequests.length, 4);
+});
+
+test('overlapping advances and monitor scans append and claim a next batch only once', async t => {
+  const c = await executingService(t);
+  const initial = await runningLoop(c);
+  await c.service.advance(initial.loop.id);
+  const entered = deferred<void>();
+  const release = deferred<void>();
+  const run = c.preflight.run.bind(c.preflight);
+  c.preflight.run = async (...args) => { entered.resolve(); await release.promise; return run(...args); };
+  const first = c.service.advance(initial.loop.id);
+  await entered.promise;
+  await assert.rejects(c.service.advance(initial.loop.id), failure('HEDGE_LOOP_OPERATION_BUSY'));
+  const Monitor = OrderMonitor as unknown as new (...args: unknown[]) => OrderMonitor;
+  await new Monitor(c.repository, c.coordinator, undefined, c.service).recover();
+  assert.equal(c.repository.getLoop(initial.loop.id).batches.length, 1);
+  release.resolve();
+  await first;
+  assert.equal(c.repository.getLoop(initial.loop.id).batches.length, 2);
+  assert.equal(c.spot.createdRequests.length + c.contract.createdRequests.length, 4);
+});
+
+test('shutdown after preview or confirmation revalidation prevents any new claim and stop drains advance', async t => {
+  for (const gateAt of [1, 2]) {
+    const c = await executingService(t);
+    const initial = await runningLoop(c);
+    await c.service.advance(initial.loop.id);
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    const run = c.preflight.run.bind(c.preflight);
+    let calls = 0;
+    c.preflight.run = async (...args) => {
+      calls++;
+      if (calls === gateAt) { entered.resolve(); await release.promise; }
+      return run(...args);
+    };
+    const pending = c.service.advance(initial.loop.id);
+    await entered.promise;
+    c.service.beginShutdown();
+    let stopped = false;
+    const stop = c.service.stop().then(() => { stopped = true; });
+    await Promise.resolve();
+    assert.equal(stopped, false);
+    release.resolve();
+    await assert.rejects(pending, failure('HEDGE_LOOP_SHUTTING_DOWN'));
+    await stop;
+    const snapshot = c.repository.getLoop(initial.loop.id);
+    assert.equal(snapshot.batches.length, gateAt);
+    assert.equal(snapshot.batches.at(-1)!.strategy.state, gateAt === 1 ? 'HEDGED' : 'PENDING_CONFIRMATION');
+    assert.equal(c.spot.createdRequests.length + c.contract.createdRequests.length, 2);
+  }
+});
+
+test('parent snapshot corruption never prevents original child monitoring or sends an extra batch', async t => {
+  const c = await executingService(t);
+  const initial = await runningLoop(c);
+  c.controls.hidden = true;
+  c.controls.loseCreateResponse = true;
+  await c.service.advance(initial.loop.id);
+  c.database.prepare("UPDATE hedge_loops SET input_json = '{}' WHERE id = ?").run(initial.loop.id);
+  c.controls.hidden = false;
+  const Monitor = OrderMonitor as unknown as new (...args: unknown[]) => OrderMonitor;
+  await new Monitor(c.repository, c.coordinator, undefined, c.service).recover();
+  assert.equal(c.repository.getStrategy(initial.batches[0]!.strategy.id).state, 'HEDGED');
+  assert.equal(c.spot.createdRequests.length + c.contract.createdRequests.length, 2);
+});
+
+test('unknown diagnostic blocks remain across coordinator success and reliable HEDGED evidence', async t => {
+  const c = await executingService(t);
+  const initial = await runningLoop(c);
+  const issue = createTradeOpsError({ code: 'STORAGE_OPERATION_FAILED', phase: 'storage',
+    subject: { type: 'database', table: 'hedge_loops', operation: 'unknown-origin' },
+    expected: 'known repair evidence', actual: 'synthetic unrelated failure' }).detail;
+  c.repository.recordLoopBlock(c.repository.getLoop(initial.loop.id), issue);
+  await c.service.advance(initial.loop.id);
+  await c.service.advance(initial.loop.id);
+  const snapshot = c.repository.getLoop(initial.loop.id);
+  assert.equal(snapshot.batches[0]!.strategy.state, 'HEDGED');
+  assert.deepEqual(snapshot.loop.issue, issue);
+  assert.equal(snapshot.batches.length, 1);
+});
+
+test('execution diagnostics survive no-op coordinator success, repeat without version churn, and clear only on the matching child outcome', async t => {
+  const c = await executingService(t);
+  const initial = await runningLoop(c);
+  const candidate = await import(SERVICE_MODULE) as { HedgeLoopService: Constructor };
+  const original = new Error('synthetic child persistence unavailable');
+  const failing = new candidate.HedgeLoopService({ ...c, coordinator: {
+    async confirmAndExecute() { throw original; }
+  } });
+  await assert.rejects(failing.advance(initial.loop.id), error => {
+    assert.ok(error instanceof TradeOpsError);
+    assert.equal(error.cause, original);
+    return true;
+  });
+  const blocked = c.repository.getLoop(initial.loop.id);
+  assert.equal(blocked.loop.issue?.subject.type, 'hedge-loop');
+  assert.match(JSON.stringify(blocked.loop.issue), /synthetic child persistence unavailable/);
+  await assert.rejects(failing.advance(initial.loop.id));
+  assert.equal(c.repository.getLoop(initial.loop.id).loop.version, blocked.loop.version);
+  const noop = new candidate.HedgeLoopService({ ...c, coordinator: { async confirmAndExecute() {} } });
+  await noop.recover();
+  assert.deepEqual(c.repository.getLoop(initial.loop.id).loop.issue, blocked.loop.issue);
+  const repository = new SqliteStrategyRepository(c.database);
+  const restored = new candidate.HedgeLoopService({ repository, preflight: c.preflight,
+    coordinator: new HedgeCoordinator(c.registry, repository, new HedgeReconciliation(c.registry, repository)) });
+  await restored.recover();
+  assert.equal(repository.getLoop(initial.loop.id).batches[0]!.strategy.state, 'HEDGED');
+  assert.deepEqual(repository.getLoop(initial.loop.id).loop.issue, blocked.loop.issue);
+  await restored.recover();
+  assert.equal(repository.getLoop(initial.loop.id).loop.issue, null);
+  assert.equal(repository.getLoop(initial.loop.id).batches.length, 2);
+});
+
+for (const committed of [false, true]) {
+  test(`a next-batch append ${committed ? 'response loss' : 'definite failure'} recovers the exact persisted step after restart`, async t => {
+    const c = await executingService(t);
+    const initial = await runningLoop(c);
+    await c.service.advance(initial.loop.id);
+    const append = c.repository.appendLoopBatch.bind(c.repository);
+    c.repository.appendLoopBatch = (expected, preview) => {
+      if (committed) append(expected, preview);
+      throw new Error('synthetic next-batch append failure');
+    };
+    await assert.rejects(c.service.advance(initial.loop.id));
+    const blocked = c.repository.getLoop(initial.loop.id);
+    assert.equal(blocked.batches.length, committed ? 2 : 1);
+    assert.equal(blocked.loop.issue?.subject.type === 'hedge-loop' && blocked.loop.issue.subject.field, 'advance.append.2');
+    const candidate = await import(SERVICE_MODULE) as { HedgeLoopService: Constructor };
+    const repository = new SqliteStrategyRepository(c.database);
+    const restored = new candidate.HedgeLoopService({ repository, preflight: c.preflight,
+      coordinator: new HedgeCoordinator(c.registry, repository, new HedgeReconciliation(c.registry, repository)) });
+    await restored.recover();
+    const snapshot = repository.getLoop(initial.loop.id);
+    assert.equal(snapshot.loop.issue, null);
+    assert.equal(snapshot.batches.length, 2);
+    assert.equal(snapshot.batches[1]!.strategy.state, 'HEDGED');
+    if (committed) assert.equal(snapshot.batches[1]!.strategy.id, blocked.batches[1]!.strategy.id);
+    assert.equal(c.spot.createdRequests.length + c.contract.createdRequests.length, 4);
+  });
+}
+
+test('unknown confirmation commit response keeps the original authorized next child and clears only after its authorization is proven', async t => {
+  const c = await executingService(t);
+  const initial = await runningLoop(c);
+  await c.service.advance(initial.loop.id);
+  const commit = c.repository.commitLoopConfirmation.bind(c.repository);
+  c.repository.commitLoopConfirmation = expected => { commit(expected); throw new Error('synthetic commit response lost'); };
+  await assert.rejects(c.service.advance(initial.loop.id));
+  const blocked = c.repository.getLoop(initial.loop.id);
+  const child = blocked.batches[1]!.strategy;
+  assert.equal(child.state, 'EXECUTING');
+  assert.equal(c.spot.createdRequests.length + c.contract.createdRequests.length, 2);
+  await c.service.recover();
+  assert.equal(c.repository.getStrategy(child.id).state, 'HEDGED');
+  assert.deepEqual(c.repository.getLoop(initial.loop.id).loop.issue, blocked.loop.issue);
+  await c.service.recover();
+  assert.equal(c.repository.getLoop(initial.loop.id).loop.state, 'COMPLETED');
+  assert.equal(c.repository.getLoop(initial.loop.id).batches.length, 2);
+  assert.equal(c.spot.createdRequests.length + c.contract.createdRequests.length, 4);
+});
+
+test('second preflight rejects drift after next-batch append and atomically stops its still-unsent child', async t => {
+  const c = await executingService(t);
+  const initial = await runningLoop(c);
+  await c.service.advance(initial.loop.id);
+  const run = c.preflight.run.bind(c.preflight);
+  let calls = 0;
+  c.preflight.run = async (...args) => {
+    calls++;
+    const result = await run(...args);
+    if (calls === 1) c.contract.accountSettings.marginMode = 'cross';
+    return result;
+  };
+  await assert.rejects(c.service.advance(initial.loop.id), failure('PREFLIGHT_INVALIDATED'));
+  const snapshot = c.repository.getLoop(initial.loop.id);
+  assert.equal(calls, 2);
+  assert.equal(snapshot.loop.state, 'STOPPED');
+  assert.equal(snapshot.batches[1]!.strategy.state, 'PREFLIGHT_INVALIDATED');
+  assert.deepEqual(snapshot.batches[1]!.strategy.preflightFailure, snapshot.loop.issue);
+  await c.service.advance(initial.loop.id);
+  await c.service.recover();
+  assert.equal(c.spot.createdRequests.length + c.contract.createdRequests.length, 2);
+});
+
+for (const terminal of ['FAILED', 'HEDGE_INCOMPLETE'] as const) {
+  test(`parent stops only after original full reconciliation establishes ${terminal}`, async t => {
+    const c = await executingService(t);
+    const initial = await runningLoop(c);
+    const make = c.controls.snapshot;
+    c.controls.snapshot = (request, exchangeId) => terminal === 'FAILED'
+      ? partialLoopFill(make(request, exchangeId), '0', 'canceled')
+      : request.type === 'limit' ? partialLoopFill(make(request, exchangeId), '0', 'canceled')
+        : request.kind === 'swap' ? partialLoopFill(make(request, exchangeId), '0.6') : make(request, exchangeId);
+    await c.service.advance(initial.loop.id);
+    let snapshot = c.repository.getLoop(initial.loop.id);
+    assert.equal(snapshot.loop.state, 'RUNNING');
+    assert.equal(snapshot.batches[0]!.strategy.state, terminal);
+    await c.service.advance(initial.loop.id);
+    snapshot = c.repository.getLoop(initial.loop.id);
+    assert.equal(snapshot.loop.state, 'STOPPED');
+    assert.equal(snapshot.loop.issue?.code, 'HEDGE_LOOP_CHILD_FAILED');
+    const sends = c.spot.createdRequests.length + c.contract.createdRequests.length;
+    await c.service.advance(initial.loop.id);
+    await c.service.recover();
+    assert.equal(c.spot.createdRequests.length + c.contract.createdRequests.length, sends);
+    assert.equal(snapshot.batches.length, 1);
+  });
+}
+
+test('a poisoned shared repository refuses parent and child recovery without a bypass connection', async t => {
+  const c = await executingService(t);
+  const initial = await runningLoop(c);
+  await c.service.advance(initial.loop.id);
+  const prepare = c.database.prepare.bind(c.database);
+  let failed = false;
+  c.database.function('inject_loop_update_failure', () => { failed = true; throw new Error('synthetic loop update failure'); });
+  c.database.exec('CREATE TRIGGER fail_loop_update BEFORE UPDATE ON hedge_loops BEGIN SELECT inject_loop_update_failure(); END;');
+  c.database.prepare = ((sql: string) => {
+    if (failed && /SELECT/iu.test(sql)) throw new Error('synthetic rollback verification unavailable');
+    return prepare(sql);
+  }) as typeof c.database.prepare;
+  await assert.rejects(c.service.advance(initial.loop.id));
+  c.database.prepare = prepare;
+  await assert.rejects(c.service.recover(), /rollback/iu);
+  const Monitor = OrderMonitor as unknown as new (...args: unknown[]) => OrderMonitor;
+  await assert.rejects(new Monitor(c.repository, c.coordinator, undefined, c.service).recover(), /rollback/iu);
+  assert.equal(c.spot.createdRequests.length + c.contract.createdRequests.length, 2);
+});
+
+test('one corrupt loop does not skip a healthy loop or the next scan', async t => {
+  const c = await executingService(t);
+  const broken = await runningLoop(c);
+  const healthy = await runningLoop(c);
+  c.database.prepare("UPDATE hedge_loops SET input_json = '{}' WHERE id = ?").run(broken.loop.id);
+  await c.service.recover();
+  assert.equal(c.repository.getLoop(healthy.loop.id).batches[0]!.strategy.state, 'HEDGED');
+  await c.service.recover();
+  assert.equal(c.repository.getLoop(healthy.loop.id).batches.length, 2);
+});
+
+test('terminal parents never reopen and late contradictory local evidence does not query exchanges', async t => {
+  const c = await executingService(t);
+  const initial = await runningLoop(c, { ...LOOP_INPUT, totalBaseQuantity: '1' });
+  await c.service.advance(initial.loop.id);
+  await c.service.advance(initial.loop.id);
+  const queries = c.queries.length;
+  await c.service.advance(initial.loop.id);
+  await c.service.recover();
+  assert.equal(c.queries.length, queries);
+  c.database.prepare("UPDATE strategy_orders SET status = 'open' WHERE strategy_id = ?").run(initial.batches[0]!.strategy.id);
+  await assert.rejects(c.service.advance(initial.loop.id));
+  assert.equal((c.database.prepare('SELECT state FROM hedge_loops WHERE id = ?').get(initial.loop.id) as {state: string}).state, 'COMPLETED');
+  assert.equal(c.queries.length, queries);
+});
 type Constructor = new (dependencies: Dependencies) => LoopService;
 const SERVICE_MODULE = '../../src/strategy/hedge-loop-service.js';
 async function service(t: TestContext, overrides: Partial<Dependencies> = {}) {
