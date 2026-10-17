@@ -1,3 +1,4 @@
+import { assertMonitoringSchema, assertV4MonitoringSchema, migrateMonitoringSchema, upgradeV4MonitoringSchema } from './hedge-monitoring-schema.js';
 import { diagnosticValue } from '../errors/error-evidence.js';
 import { randomUUID } from 'node:crypto';
 import Database from 'better-sqlite3';
@@ -1335,7 +1336,7 @@ function schemaError(actual: string): TradeOpsError {
       table: 'strategies',
       operation: 'prepare strategy schema'
     },
-    expected: 'exact known strategy schema version 1, 2, or 3',
+    expected: 'exact known strategy schema version 1, 2, 3, 4, or 5',
     actual: actual.length <= 2000 ? actual : `schema diagnostic length ${actual.length}; full detail in evidence`
   }, undefined, actual.length <= 2000 ? undefined : { cause: new Error(actual) });
 }
@@ -1428,7 +1429,7 @@ function schemaMetadata(database: Database.Database): SchemaMetadataRow[] {
 
 function validMetadata(
   rows: readonly SchemaMetadataRow[],
-  version: 2 | 3
+  version: 2 | 3 | 4 | 5
 ): boolean {
   return rows.length === 1
     && sqliteIntegerEquals(rows[0]?.singleton, 1)
@@ -1437,7 +1438,7 @@ function validMetadata(
 
 function classifyStrategySchema(
   database: Database.Database
-): 'empty' | 'v1' | 'v2' | 'v3' {
+): 'empty' | 'v1' | 'v2' | 'v3' | 'v4' | 'v5' {
   const rows = database.prepare(`
     SELECT type, name, tbl_name, sql
     FROM sqlite_master
@@ -1472,7 +1473,9 @@ function classifyStrategySchema(
   const metadata = schemaMetadata(database);
   if (validMetadata(metadata, 2)) return 'v2';
   if (validMetadata(metadata, 3)) return 'v3';
-  throw schemaError(`schema-metadata-version-or-singleton-invalid; expected one singleton=1 version=2|3; actual ${metadata.map((row) => `singleton=${diagnosticValue(row.singleton)},version=${diagnosticValue(row.version)}`).join(';')}; count=${metadata.length}`);
+  if (validMetadata(metadata, 4)) return 'v4';
+  if (validMetadata(metadata, 5)) return 'v5';
+  throw schemaError(`schema-metadata-version-or-singleton-invalid; expected one singleton=1 version=2|3|4|5; actual ${metadata.map((row) => `singleton=${diagnosticValue(row.singleton)},version=${diagnosticValue(row.version)}`).join(';')}; count=${metadata.length}`);
 }
 
 function assertV1MigrationSourceColumns(database: Database.Database): void {
@@ -1844,7 +1847,7 @@ function assertForeignKeysClean(database: Database.Database): void {
 
 function assertMetadataSchema(
   database: Database.Database,
-  version: 2 | 3
+  version: 2 | 3 | 4 | 5
 ): void {
   const metadataSql = canonicalSql(database.prepare(`
     SELECT sql FROM sqlite_master
@@ -2010,7 +2013,7 @@ function prepareStrategySchema(database: Database.Database): void {
   if (database.inTransaction) {
     throw schemaError('external-transaction-active; expected inTransaction=false; actual true');
   }
-  let schemaGeneration: 'empty' | 'v1' | 'v2' | 'v3';
+  let schemaGeneration: 'empty' | 'v1' | 'v2' | 'v3' | 'v4' | 'v5';
   try {
     database.pragma('foreign_keys = ON');
     const foreignKeys = database.pragma('foreign_keys', { simple: true });
@@ -2049,10 +2052,22 @@ function prepareStrategySchema(database: Database.Database): void {
   } else {
     try {
       assertForeignKeysClean(database);
-      assertCompleteV3Schema(database);
+      if (schemaGeneration === 'v4' || schemaGeneration === 'v5') {
+        assertV3BusinessSchema(database);
+        assertMetadataSchema(database, schemaGeneration === 'v4' ? 4 : 5);
+        if (schemaGeneration === 'v4') assertV4MonitoringSchema(database);
+        else assertMonitoringSchema(database);
+      } else assertCompleteV3Schema(database);
     } catch (error) {
       throwSchemaFailure('verify-v3-schema', error);
     }
+  }
+  if (schemaGeneration !== 'v5') {
+    try {
+      if (schemaGeneration === 'v4') upgradeV4MonitoringSchema(database);
+      else migrateMonitoringSchema(database);
+      assertMetadataSchema(database, 5);
+    } catch(error) { throwSchemaFailure('migrate-position-risk-monitoring', error); }
   }
 }
 

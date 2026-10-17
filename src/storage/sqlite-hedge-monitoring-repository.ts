@@ -1,0 +1,156 @@
+import type Database from 'better-sqlite3';
+import type { MonitoringSnapshot, MonitoringWrite, MonitoringEvent, HedgeAlert, OutboxNotification } from '../monitoring/hedge-monitoring-types.js';
+import { assertMonitoringSchema } from './hedge-monitoring-schema.js';
+import { randomUUID } from 'node:crypto';
+import { newNotification } from '../monitoring/hedge-monitoring.js';
+import type { DingtalkAttemptResult } from '../monitoring/hedge-monitoring-types.js';
+import { retryDelayMs } from '../notifications/notification-policy.js';
+import {validateMonitoringSnapshot,validateHedgeAlert,validateOutbox} from './hedge-monitoring-validation.js';
+
+export function parseMonitoringJson<T>(raw: unknown, context: string): T {
+  if(typeof raw !== 'string') throw new Error(`${context}: expected JSON text; actual ${typeof raw}`);
+  try {return JSON.parse(raw) as T;} catch(error) {throw new Error(`${context}: stored JSON is invalid`,{cause:error});}
+}
+
+export class SqliteHedgeMonitoringRepository {
+  constructor(readonly database: Database.Database, readonly clock: () => string = () => new Date().toISOString()) {assertMonitoringSchema(database);}
+
+  commitObservation(write: MonitoringWrite): void {
+    this.database.transaction(()=>{
+      if(write.snapshot) this.database.prepare(`INSERT INTO hedge_monitoring_snapshots VALUES(?,?,?)
+        ON CONFLICT(strategy_id) DO UPDATE SET observed_at=excluded.observed_at,data_json=excluded.data_json`)
+        .run(write.snapshot.strategyId,write.snapshot.observedAt,JSON.stringify(write.snapshot));
+      for(const event of write.events ?? []) this.appendEvent(event);
+      for(const alert of write.alerts ?? []) this.saveAlert(alert);
+      for(const notification of write.notifications ?? []) this.saveNotification(notification);
+    })();
+  }
+
+  snapshot(strategyId: string): MonitoringSnapshot | null {
+    const row=this.database.prepare('SELECT data_json FROM hedge_monitoring_snapshots WHERE strategy_id=?').get(strategyId) as {data_json:unknown}|undefined;
+    return row ? validateMonitoringSnapshot(parseMonitoringJson(row.data_json,`monitoring snapshot ${strategyId}`),strategyId) : null;
+  }
+
+  appendEvent(event: Omit<MonitoringEvent,'id'>): void {
+    this.database.prepare('INSERT INTO hedge_monitoring_events(strategy_id,occurred_at,kind,evidence_json,source_kind,alert_id) VALUES(?,?,?,?,?,?)')
+      .run(event.strategyId,event.occurredAt,event.kind,JSON.stringify(event.evidence),event.sourceKind??'HEDGE',event.alertId??null);
+  }
+
+  saveAlert(alert: HedgeAlert): void {
+    this.database.prepare(`INSERT INTO hedge_alerts(id,strategy_id,stable_key,active,severity,first_seen_at,data_json,source_kind) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+      active=excluded.active,severity=excluded.severity,data_json=excluded.data_json`)
+      .run(alert.id,alert.strategyId,alert.key,Number(alert.active),alert.severity,alert.firstSeenAt,JSON.stringify(alert),alert.sourceKind??'HEDGE');
+  }
+
+  saveNotification(item: OutboxNotification): void {
+    const existing=this.notification(item.id);
+    if(existing && (JSON.stringify(existing.frozenPayload)!==JSON.stringify(item.frozenPayload) || existing.alertId!==item.alertId || existing.sequence!==item.sequence))
+      throw new Error(`notification ${item.id}: frozen parameters changed; expected original payload/alert/sequence`);
+    this.database.prepare(`INSERT INTO hedge_notification_outbox VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+      status=excluded.status,next_attempt_at=excluded.next_attempt_at,superseded_by=excluded.superseded_by,data_json=excluded.data_json`)
+      .run(item.id,item.alertId,item.sequence,item.status,item.nextAttemptAt,item.supersededBy,JSON.stringify(item));
+  }
+
+  alerts(sourceKind?:'HEDGE'|'POSITION_RISK'): HedgeAlert[] {
+    const rows=sourceKind===undefined?this.database.prepare('SELECT * FROM hedge_alerts ORDER BY first_seen_at,id').all()
+      :this.database.prepare('SELECT * FROM hedge_alerts WHERE source_kind=? ORDER BY first_seen_at,id').all(sourceKind);
+    return (rows as AlertRow[]).map(parseAlertRow);
+  }
+
+  alert(id:string):HedgeAlert|null {
+    const row=this.database.prepare('SELECT * FROM hedge_alerts WHERE id=?').get(id) as AlertRow|undefined;
+    return row?parseAlertRow(row):null;
+  }
+
+  notifications(alertId?: string): OutboxNotification[] {
+    const rows=alertId === undefined
+      ? this.database.prepare('SELECT data_json FROM hedge_notification_outbox ORDER BY rowid').all()
+      : this.database.prepare('SELECT data_json FROM hedge_notification_outbox WHERE alert_id=? ORDER BY sequence').all(alertId);
+    return (rows as Array<{data_json:unknown}>).map(row=>validateOutbox(parseMonitoringJson<OutboxNotification>(row.data_json,'notification outbox')));
+  }
+
+  notification(id:string):OutboxNotification|null {
+    const row=this.database.prepare('SELECT data_json FROM hedge_notification_outbox WHERE id=?').get(id) as {data_json:unknown}|undefined;
+    return row?validateOutbox(parseMonitoringJson<OutboxNotification>(row.data_json,`notification ${id}`)):null;
+  }
+
+  claimDue(now:string):OutboxNotification|null {
+    return this.database.transaction(()=>{
+      if(this.database.prepare("SELECT id FROM hedge_notification_outbox WHERE status='SENDING' LIMIT 1").get())return null;
+      const row=this.database.prepare(`SELECT n.id FROM hedge_notification_outbox n JOIN hedge_alerts a ON a.id=n.alert_id
+        WHERE n.superseded_by IS NULL AND n.status IN ('PENDING','UNKNOWN') AND n.next_attempt_at<=?
+        ORDER BY json_extract(n.data_json,'$.kind')='REMINDER',a.severity='CRITICAL' DESC,
+        json_extract(n.data_json,'$.firstPendingAt'),n.rowid LIMIT 1`).get(now) as {id:string}|undefined;
+      if(!row)return null;
+      const item=this.notification(row.id)!;
+      const alert=this.alerts().find(a=>a.id===item.alertId);
+      if(!alert||alert.revision!==item.alertRevision)throw new Error(`notification ${item.id}: expected current alert revision ${item.alertRevision}; actual ${alert?.revision??'missing'}`);
+      const claimed:OutboxNotification={...item,status:'SENDING',attemptId:randomUUID(),attemptCount:item.attemptCount+1,lastAttemptAt:now};
+      this.saveNotification(claimed);
+      this.appendEvent({sourceKind:alert.sourceKind??'HEDGE',alertId:alert.id,strategyId:alert.strategyId,occurredAt:now,kind:'notification_attempt',evidence:{notificationId:item.id,attemptId:claimed.attemptId,attempt:claimed.attemptCount,payload:item.frozenPayload}});
+      return claimed;
+    })();
+  }
+
+  recordAttemptResult(id:string,attemptId:string,result:DingtalkAttemptResult,endedAt:string,random:()=>number):void {
+    this.database.transaction(()=>{
+      const item=this.notification(id);
+      if(!item)throw new Error(`notification result ${id}: expected persisted item; actual missing`);
+      if(item.attemptId===attemptId&&item.completedAt===endedAt&&JSON.stringify(item.diagnostic)===JSON.stringify(result))return;
+      const alert=this.alerts().find(a=>a.id===item.alertId);
+      if(!alert)throw new Error(`notification result ${id}: expected alert ${item.alertId}; actual missing`);
+      this.appendEvent({sourceKind:alert.sourceKind??'HEDGE',alertId:alert.id,strategyId:alert.strategyId,occurredAt:endedAt,kind:'notification_result',evidence:{notificationId:id,attemptId,result,
+        conflict:item.attemptId!==attemptId,currentAttemptId:item.attemptId}});
+      if(item.attemptId!==attemptId || item.status==='DELIVERED')return;
+      const failureCount=result.kind==='ACCEPTED'?item.failureCount:item.failureCount+1;
+      const status=result.kind==='ACCEPTED'?'DELIVERED':result.kind==='BLOCKED'?'BLOCKED':result.kind==='UNKNOWN'?'UNKNOWN':'PENDING';
+      const nextAttemptAt=result.kind==='ACCEPTED'?endedAt:new Date(Date.parse(endedAt)+retryDelayMs(failureCount,random)).toISOString();
+      const cooldownUntil=result.cooldownMs===undefined?item.cooldownUntil:new Date(Date.parse(endedAt)+result.cooldownMs).toISOString();
+      this.saveNotification({...item,status,completedAt:endedAt,failureCount,nextAttemptAt,cooldownUntil,diagnostic:result});
+      if(result.kind==='ACCEPTED')this.saveAlert({...alert,lastDeliveredAt:endedAt});
+    })();
+  }
+
+  coalesce(alertId:string,atAllOnCritical=false):void {
+    this.database.transaction(()=>{
+      const alert=this.alerts().find(a=>a.id===alertId);
+      if(!alert)return;
+      const history=this.notifications(alertId);
+      const queued=history.filter(n=>n.supersededBy===null&&n.status!=='DELIVERED');
+      if(queued.length===0||queued.some(n=>n.status==='SENDING'))return;
+      if(queued.length===1&&queued[0]!.alertRevision===alert.revision)return;
+      const oldest=[...queued].sort((a,b)=>a.firstPendingAt.localeCompare(b.firstPendingAt))[0]!;
+      const summary=newNotification(alert,'SUMMARY',this.clock(),history);
+      summary.retryChainId=oldest.retryChainId;
+      summary.failureCount=Math.max(...queued.map(n=>n.failureCount));
+      summary.firstPendingAt=oldest.firstPendingAt;
+      summary.nextAttemptAt=queued.map(n=>n.nextAttemptAt).sort().at(-1)!;
+      summary.cooldownUntil=queued.map(n=>n.cooldownUntil).filter((s):s is string=>s!==null).sort().at(-1)??null;
+      summary.covers=[...new Set(queued.flatMap(n=>[n.id,...n.covers]))];
+      summary.frozenPayload.atAll=atAllOnCritical&&alert.active&&alert.severity==='CRITICAL';
+      const unknown=history.some(n=>(summary.covers.includes(n.id))&&n.status==='UNKNOWN');
+      summary.frozenPayload.text+=`\n汇总 ${summary.covers.length} 条历史通知。${unknown?'此前通知可能已收到，重试可能重复。':'原项未发送或明确受阻，已汇总替代。'}`;
+      this.saveNotification(summary);
+      for(const item of queued)this.saveNotification({...item,supersededBy:summary.id});
+      this.appendEvent({sourceKind:alert.sourceKind??'HEDGE',alertId:alert.id,strategyId:alert.strategyId,occurredAt:this.clock(),kind:'notification_summary',evidence:{notificationId:summary.id,covers:summary.covers,alertRevision:alert.revision}});
+    })();
+  }
+
+  recoverSending(now:string,random:()=>number):void {
+    // Only the process holding the existing exclusive database ownership may invoke startup recovery.
+    const items=this.notifications().filter(n=>n.status==='SENDING');
+    for(const item of items) this.recordAttemptResult(item.id,item.attemptId!,{kind:'UNKNOWN',evidence:{check:'startup recovery',reason:'上次进程遗留发送意图，可能已接收，可能重复'}},
+      new Date(Math.max(Date.parse(now),Date.parse(item.lastAttemptAt!)+10000)).toISOString(),random);
+  }
+}
+
+interface AlertRow {id:string;strategy_id:string|null;stable_key:string;active:number;severity:string;first_seen_at:string;data_json:string;source_kind:string}
+function parseAlertRow(row:AlertRow):HedgeAlert {
+  const alert=validateHedgeAlert(parseMonitoringJson<HedgeAlert>(row.data_json,`monitoring alert ${row.id}`));
+  for(const [field,expected,actual]of [
+    ['id',row.id,alert.id],['strategyId',row.strategy_id,alert.strategyId],['key',row.stable_key,alert.key],
+    ['active',Boolean(row.active),alert.active],['severity',row.severity,alert.severity],['firstSeenAt',row.first_seen_at,alert.firstSeenAt],
+    ['sourceKind',row.source_kind,alert.sourceKind??'HEDGE']
+  ])if(expected!==actual)throw new Error(`monitoring alert ${row.id}.${field}: expected ${String(expected)}; actual ${String(actual)}`);
+  return alert;
+}
