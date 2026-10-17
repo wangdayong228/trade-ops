@@ -53,3 +53,9 @@ Task 7 的新增26例已全部通过；整个计划的最终全仓验证与全�
 README、操作员手册和功能清单已同步：一次持续授权、关闭页面与重启继续、每轮重检、固定市场和账户约束、实际基础币累计/超额、尾差和失败处理、无自动重发/重新激活、三个循环接口、v1/v2/v3→v4原子迁移，以及原独立单次流程和停机备份要求。
 
 仍需操作员处理：无法查清的原订单、不可交易尾差、失败或不完整对冲的敞口、账户/市场约束漂移、数据库运行条件异常。不能通过新循环、替代订单或修改数据库终态绕过未决事实。
+
+## Task 7 审查补强 M1
+
+`${failure} child stops the loop after full reconciliation and never reactivates` 的订单总数改用独立期望：FAILED固定2笔市价单，HEDGE_INCOMPLETE固定3笔订单。后者按1−0.6=0.4 BTC核对合约GTC的sell/limit/GTC请求，以及取消快照的requested0.4、filled0、remaining0.4；重组后仍核对原client/exchange ID集合、固定订单总数和父STOPPED终态。
+
+命令 `env PATH=/Users/dayong/.nvm/versions/node/v20.19.4/bin:$PATH npm run build && env PATH=/Users/dayong/.nvm/versions/node/v20.19.4/bin:$PATH node --test --test-name-pattern='^(FAILED|HEDGE_INCOMPLETE) child stops' dist/tests/acceptance/hedge-loop.test.js` exit0，pass2/fail0/skip24，无警告；日志 `.superpowers/sdd/task-7-failure-review-fix.log`。新增断言直接通过，证明已有正确行为，不记为生产RED；其余未改案例沿用前述92例及focused证据，父最终全仓验证仍待执行。

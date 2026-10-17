@@ -213,12 +213,25 @@ for (const failure of ['FAILED', 'HEDGE_INCOMPLETE'] as const) test(`${failure} 
   assert.equal(f.current.repository.getLoop(id).batches[0]!.strategy.state, failure);
   assert.equal((await f.status(id)).loop.state, 'STOPPED');
   assert.equal((await f.status(id)).progress.completedBaseQuantity, '0');
-  const sends = f.requests().length;
+  const expectedOrders = failure === 'FAILED' ? 2 : 3;
+  assertIds(f, id, 1, expectedOrders);
+  const orders = f.current.repository.getLoop(id).batches[0]!.orders;
+  if (failure === 'HEDGE_INCOMPLETE') {
+    const gtc = orders.find(order => order.role === 'CONTRACT_HEDGE_GTC');
+    assert.ok(gtc, '1 BTC spot minus 0.6 BTC contract requires a 0.4 BTC contract GTC');
+    assert.deepEqual([gtc.request.kind, gtc.request.type, gtc.request.side, gtc.request.baseQuantity, gtc.request.timeInForce], ['swap', 'limit', 'sell', '0.4', 'GTC']);
+    assert.ok(gtc.snapshot);
+    assert.deepEqual([gtc.snapshot.status, gtc.snapshot.requestedBaseQuantity, gtc.snapshot.filledBaseQuantity, gtc.snapshot.remainingBaseQuantity], ['canceled', '0.4', '0', '0.4']);
+  }
+  const clientIds = f.requests().map(request => request.clientOrderId).sort();
+  const exchangeIds = orders.map(order => order.exchangeOrderId).sort();
   await f.restart();
   await f.current.monitor.recover();
   await assert.rejects(f.confirm(id));
   assert.equal((await f.status(id)).loop.state, 'STOPPED');
-  assertIds(f, id, 1, sends);
+  assertIds(f, id, 1, expectedOrders);
+  assert.deepEqual(f.requests().map(request => request.clientOrderId).sort(), clientIds);
+  assert.deepEqual(f.current.repository.getLoop(id).batches[0]!.orders.map(order => order.exchangeOrderId).sort(), exchangeIds);
 });
 
 test('remote acceptance with lost response and temporarily invisible planned orders recovers only original IDs after process replacement', async t => {
