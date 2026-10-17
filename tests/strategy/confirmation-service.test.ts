@@ -208,10 +208,11 @@ class ControlledRepository implements StrategyRepository {
     expected: Readonly<StrategyRecord>,
     failure?: ErrorDetail
   ) => void) | undefined;
+  loopOwner: string | null = null;
 
   constructor(public record: StrategyRecord) {}
 
-  getLoopIdForStrategy(_strategyId: string): string | null { return null; }
+  getLoopIdForStrategy(_strategyId: string): string | null { return this.loopOwner; }
 
   createPending(_preflight: PreflightResult): StrategyRecord {
     this.forbiddenCalls.push('createPending');
@@ -446,6 +447,28 @@ function changedPreview(
 test('exports ConfirmationService with the approved async contract', async () => {
   const contract = await loadConfirmationModule();
   assert.equal(typeof contract.ConfirmationService, 'function');
+});
+
+test('rejects a loop child at the standalone entry before any revalidation or invalidation', async () => {
+  const { ConfirmationService } = await loadConfirmationModule();
+  const repository = new ControlledRepository(strategy('loop-child-entry'));
+  repository.loopOwner = 'parent-loop';
+  let preflightCalls = 0;
+  const service = new ConfirmationService(repository, {
+    async run() { preflightCalls++; return preview(); }
+  });
+
+  await assert.rejects(service.confirm(repository.record.id), (error: unknown) => {
+    assertTradeOpsError(error, 'STRATEGY_LOOP_CONFIRMATION_REQUIRED', 'confirmation');
+    assert.deepEqual(error.detail.subject, {
+      type: 'hedge-loop', loopId: 'parent-loop', strategyId: repository.record.id
+    });
+    return true;
+  });
+  assert.equal(preflightCalls, 0);
+  assert.equal(repository.record.state, 'PENDING_CONFIRMATION');
+  assert.equal(repository.confirmCalls.length + repository.invalidateCalls.length, 0);
+  assertLockAvailable(repository.record.id);
 });
 
 test('rejects a busy strategy before reading and does not release another owner lock', async (t) => {

@@ -1,0 +1,367 @@
+import assert from 'node:assert/strict';
+import test, { type TestContext } from 'node:test';
+import { createTradeOpsError, TradeOpsError, type ErrorCode } from '../../src/errors/trade-ops-error.js';
+import type { HedgeLoopRepository, HedgeLoopSnapshot } from '../../src/storage/hedge-loop-repository.js';
+import { ConfirmationService } from '../../src/strategy/confirmation-service.js';
+import { HedgeCoordinator } from '../../src/strategy/hedge-coordinator.js';
+import type { PreflightService } from '../../src/strategy/preflight-service.js';
+import { releaseStrategyOperation, tryAcquireStrategyOperation } from '../../src/strategy/strategy-operation-owner.js';
+import { deferred, hedgeLoopFixture, LOOP_INPUT, LOOP_SYMBOL } from '../support/hedge-loop-fixture.js';
+
+interface LoopService {
+  create(input: unknown): Promise<HedgeLoopSnapshot>;
+  confirm(id: string): Promise<void>;
+  beginShutdown(): void;
+  stop(): Promise<void>;
+}
+interface Dependencies {
+  repository: HedgeLoopRepository;
+  preflight: Pick<PreflightService, 'run'>;
+  coordinator: Pick<HedgeCoordinator, 'confirmAndExecute'>;
+  secretProvider?: () => readonly string[];
+}
+type Constructor = new (dependencies: Dependencies) => LoopService;
+const SERVICE_MODULE = '../../src/strategy/hedge-loop-service.js';
+async function service(t: TestContext, overrides: Partial<Dependencies> = {}) {
+  const fixture = hedgeLoopFixture(t);
+  const executions: string[] = [];
+  const candidate: unknown = await import(SERVICE_MODULE);
+  const Constructor = (candidate as { HedgeLoopService?: Constructor }).HedgeLoopService;
+  assert.equal(typeof Constructor, 'function', 'Task3 requires HedgeLoopService create/confirm/lifecycle behavior');
+  const instance = new Constructor!({
+    repository: fixture.repository, preflight: fixture.preflight,
+    coordinator: { async confirmAndExecute(id) { executions.push(id); } }, ...overrides
+  });
+  return { ...fixture, service: instance, executions };
+}
+function failure(code: ErrorCode) {
+  return (error: unknown): boolean => {
+    assert.ok(error instanceof TradeOpsError);
+    assert.equal(error.detail.code, code);
+    return true;
+  };
+}
+function counts(context: ReturnType<typeof hedgeLoopFixture>): number[] {
+  return ['hedge_loops', 'hedge_loop_batches', 'strategies', 'strategy_orders']
+    .map(table => (context.database.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n);
+}
+function assertNoOrders(context: ReturnType<typeof hedgeLoopFixture>): void {
+  assert.equal(context.spot.createdRequests.length + context.contract.createdRequests.length, 0);
+  assert.equal(counts(context)[3], 0);
+}
+function assertChildUnlocked(id: string): void {
+  assert.equal(tryAcquireStrategyOperation(id), true);
+  releaseStrategyOperation(id);
+}
+
+test('creation validates input before reads and first preflight failure writes no parent or child', async t => {
+  const c = await service(t);
+  await assert.rejects(c.service.create({ ...LOOP_INPUT, totalBaseQuantity: '0' }), failure('QUANTITY_OUT_OF_RANGE'));
+  assert.equal(c.spot.marketLoadRequests.length, 0);
+  const original = c.spot.markets.get(`spot:${LOOP_SYMBOL}`)!;
+  c.spot.markets.set(`spot:${LOOP_SYMBOL}`, { ...original, active: false });
+  await assert.rejects(c.service.create(LOOP_INPUT), failure('MARKET_INACTIVE'));
+  assert.deepEqual(counts(c), [0, 0, 0, 0]);
+  assert.equal(c.contract.marketLoadRequests.length, 0);
+  assert.equal(c.spot.balanceRequests.length + c.contract.balanceRequests.length, 0);
+  assertNoOrders(c);
+});
+
+test('creation atomically stores one pending child with min(batch,total), including exact decimal quantities', async t => {
+  const c = await service(t);
+  for (const [total, batch, wanted] of [['0.300', '1', '0.3'], ['2', '0.123', '0.123']] as const) {
+    const snapshot = await c.service.create({ ...LOOP_INPUT, totalBaseQuantity: total, batchBaseQuantity: batch });
+    assert.equal(snapshot.loop.state, 'PENDING_CONFIRMATION');
+    assert.equal(snapshot.batches.length, 1);
+    assert.equal(snapshot.batches[0]!.strategy.requestedBaseQuantity, wanted);
+    assert.equal(snapshot.batches[0]!.strategy.state, 'PENDING_CONFIRMATION');
+    assert.equal(snapshot.loop.confirmedAt, null);
+  }
+  assert.deepEqual(counts(c), [2, 2, 2, 0]);
+  assert.deepEqual(c.executions, []);
+  assertNoOrders(c);
+});
+
+test('confirmation holds parent and child locks through revalidation and authorizes without execution', async t => {
+  const c = await service(t);
+  const snapshot = await c.service.create(LOOP_INPUT);
+  const childId = snapshot.batches[0]!.strategy.id;
+  const entered = deferred<void>();
+  const release = deferred<void>();
+  let reads = 0;
+  const pending = await service(t, {
+    repository: c.repository,
+    preflight: { async run(input, phase) { reads++; entered.resolve(); await release.promise; return c.preflight.run(input, phase); } }
+  });
+  const first = pending.service.confirm(snapshot.loop.id);
+  await entered.promise;
+  assert.equal(tryAcquireStrategyOperation(childId), false);
+  await assert.rejects(pending.service.confirm(snapshot.loop.id), failure('HEDGE_LOOP_OPERATION_BUSY'));
+  assert.equal(reads, 1);
+  assert.equal(c.repository.getLoop(snapshot.loop.id).loop.state, 'PENDING_CONFIRMATION');
+  assertNoOrders(c);
+  release.resolve();
+  await first;
+  const confirmed = c.repository.getLoop(snapshot.loop.id);
+  assert.equal(confirmed.loop.state, 'RUNNING');
+  assert.equal(confirmed.batches[0]!.strategy.state, 'EXECUTING');
+  assert.ok(confirmed.loop.confirmedAt);
+  assert.deepEqual(confirmed.loop.initialPreflight, snapshot.loop.initialPreflight);
+  assert.deepEqual(pending.executions, []);
+  assertChildUnlocked(childId);
+  assertNoOrders(c);
+});
+
+test('a busy child refuses confirmation before revalidation or invalidation and keeps its owner', async t => {
+  const c = await service(t);
+  const snapshot = await c.service.create(LOOP_INPUT);
+  const id = snapshot.batches[0]!.strategy.id;
+  const reads = c.spot.marketLoadRequests.length;
+  assert.equal(tryAcquireStrategyOperation(id), true);
+  try {
+    await assert.rejects(c.service.confirm(snapshot.loop.id), failure('STRATEGY_OPERATION_BUSY'));
+    assert.equal(tryAcquireStrategyOperation(id), false);
+    assert.equal(c.spot.marketLoadRequests.length, reads);
+    assert.equal(c.repository.getLoop(snapshot.loop.id).loop.state, 'PENDING_CONFIRMATION');
+  } finally { releaseStrategyOperation(id); }
+  await c.service.confirm(snapshot.loop.id);
+  assert.equal(c.repository.getLoop(snapshot.loop.id).loop.state, 'RUNNING');
+});
+
+for (const [name, mutate, code, field] of [
+  ['market rule', (c: Awaited<ReturnType<typeof service>>) => {
+    const key = `spot:${LOOP_SYMBOL}`;
+    c.spot.markets.set(key, { ...c.spot.markets.get(key)!, priceStep: '0.2' });
+  }, 'PREFLIGHT_INVALIDATED', 'priceStep'],
+  ['account margin mode', (c: Awaited<ReturnType<typeof service>>) => { c.contract.accountSettings.marginMode = 'cross'; }, 'PREFLIGHT_INVALIDATED', 'marginMode'],
+  ['account leverage', (c: Awaited<ReturnType<typeof service>>) => { c.contract.accountSettings.leverage = '3'; }, 'PREFLIGHT_INVALIDATED', 'leverage'],
+  ['position mode first error', (c: Awaited<ReturnType<typeof service>>) => { c.contract.accountSettings.positionMode = 'one-way'; c.spot.freeUsdt = '0'; }, 'ACCOUNT_POSITION_MODE_MISMATCH', 'positionMode'],
+  ['spot insufficient balance', (c: Awaited<ReturnType<typeof service>>) => { c.spot.freeUsdt = '99.999'; }, 'BALANCE_INSUFFICIENT', 'balance']
+] as const) test(`confirmation atomically invalidates parent and child on ${name}`, async t => {
+  const c = await service(t);
+  const original = await c.service.create(LOOP_INPUT);
+  mutate(c);
+  await assert.rejects(c.service.confirm(original.loop.id), error => {
+    failure(code)(error);
+    assert.match(JSON.stringify((error as TradeOpsError).detail), new RegExp(field));
+    return true;
+  });
+  const current = c.repository.getLoop(original.loop.id);
+  assert.equal(current.loop.state, 'STOPPED');
+  assert.equal(current.batches[0]!.strategy.state, 'PREFLIGHT_INVALIDATED');
+  assert.deepEqual(current.loop.issue, current.batches[0]!.strategy.preflightFailure);
+  assert.deepEqual(current.loop.initialPreflight, original.loop.initialPreflight);
+  assert.equal(current.loop.confirmedAt, null);
+  assert.deepEqual(c.executions, []);
+  assertChildUnlocked(original.batches[0]!.strategy.id);
+  assertNoOrders(c);
+});
+
+test('confirmation effective quantity drift invalidates both records with exact evidence', async t => {
+  const c = await service(t);
+  const original = await c.service.create(LOOP_INPUT);
+  const modified = await service(t, { repository: c.repository, preflight: {
+    async run(input, phase) { return { ...await c.preflight.run(input, phase), effectiveBaseQuantity: '0.999' }; }
+  } });
+  await assert.rejects(modified.service.confirm(original.loop.id), error => {
+    failure('PREFLIGHT_INVALIDATED')(error);
+    assert.equal((error as TradeOpsError).detail.expected, '1');
+    assert.equal((error as TradeOpsError).detail.actual, '0.999');
+    return true;
+  });
+  assert.equal(c.repository.getLoop(original.loop.id).loop.state, 'STOPPED');
+  assertNoOrders(c);
+});
+
+test('fresh legal prices and balances preserve immutable baseline; RUNNING retry does not revalidate', async t => {
+  const c = await service(t);
+  const original = await c.service.create(LOOP_INPUT);
+  c.spot.lastPrices.set(`spot:${LOOP_SYMBOL}`, '101');
+  c.contract.lastPrices.set(`swap:${LOOP_SYMBOL}`, '121');
+  c.spot.freeUsdt = '999'; c.contract.freeUsdt = '999';
+  await c.service.confirm(original.loop.id);
+  const first = c.repository.getLoop(original.loop.id);
+  const reads = c.spot.marketLoadRequests.length + c.contract.marketLoadRequests.length;
+  c.spot.freeUsdt = '0';
+  await c.service.confirm(original.loop.id);
+  assert.deepEqual(c.repository.getLoop(original.loop.id), first);
+  assert.equal(c.spot.marketLoadRequests.length + c.contract.marketLoadRequests.length, reads);
+  assert.deepEqual(first.loop.initialPreflight, original.loop.initialPreflight);
+  assert.deepEqual(c.executions, []);
+  assertNoOrders(c);
+});
+
+test('standalone confirmation and direct coordinator cannot claim a pending loop child before exchange access', async t => {
+  const c = await service(t);
+  const snapshot = await c.service.create(LOOP_INPUT);
+  const id = snapshot.batches[0]!.strategy.id;
+  const reads = c.spot.marketLoadRequests.length + c.contract.marketLoadRequests.length;
+  await assert.rejects(new ConfirmationService(c.repository, c.preflight).confirm(id), failure('STRATEGY_LOOP_CONFIRMATION_REQUIRED'));
+  const coordinator = new HedgeCoordinator(c.registry, c.repository, {
+    async run() { assert.fail('pending loop child must be rejected before reconciliation'); }
+  });
+  await assert.rejects(coordinator.confirmAndExecute(id), failure('STRATEGY_LOOP_CONFIRMATION_REQUIRED'));
+  assert.equal(c.spot.marketLoadRequests.length + c.contract.marketLoadRequests.length, reads);
+  assert.equal(c.repository.getLoop(snapshot.loop.id).loop.state, 'PENDING_CONFIRMATION');
+  assertChildUnlocked(id);
+  assertNoOrders(c);
+});
+
+test('unknown commit result is rejected rather than reported as accepted, and RUNNING is locally verifiable', async t => {
+  const c = await service(t);
+  const snapshot = await c.service.create(LOOP_INPUT);
+  const commit = c.repository.commitLoopConfirmation.bind(c.repository);
+  c.repository.commitLoopConfirmation = expected => { commit(expected); throw new Error('synthetic lost local commit response'); };
+  await assert.rejects(c.service.confirm(snapshot.loop.id), failure('STORAGE_OPERATION_FAILED'));
+  assert.equal(c.repository.getLoop(snapshot.loop.id).loop.state, 'RUNNING');
+  assertChildUnlocked(snapshot.batches[0]!.strategy.id);
+  const reads = c.spot.marketLoadRequests.length;
+  await c.service.confirm(snapshot.loop.id);
+  assert.equal(c.spot.marketLoadRequests.length, reads);
+  assertNoOrders(c);
+});
+
+test('a rejected authorization write stays pending without a secondary invalidation', async t => {
+  const c = await service(t);
+  const snapshot = await c.service.create(LOOP_INPUT);
+  const rejected = createTradeOpsError({ code: 'STORAGE_TRANSITION_REJECTED', phase: 'storage',
+    subject: { type: 'hedge-loop', loopId: snapshot.loop.id, field: 'version' }, expected: 'unchanged version 1', actual: 'synthetic conflict' });
+  c.repository.commitLoopConfirmation = () => { throw rejected; };
+  c.repository.invalidateLoopBatch = () => { assert.fail('commit failure must not trigger invalidation'); };
+  await assert.rejects(c.service.confirm(snapshot.loop.id), error => error === rejected);
+  assert.deepEqual(c.repository.getLoop(snapshot.loop.id), snapshot);
+  assertChildUnlocked(snapshot.batches[0]!.strategy.id);
+  assertNoOrders(c);
+});
+
+test('a failed invalidation preserves business and persistence causes without accepting confirmation', async t => {
+  const c = await service(t);
+  const snapshot = await c.service.create(LOOP_INPUT);
+  const business = createTradeOpsError({ code: 'BALANCE_INSUFFICIENT', phase: 'confirmation',
+    subject: { type: 'account', exchangeId: 'okx', symbol: LOOP_SYMBOL, field: 'balance' }, expected: 'at least 100', actual: '0' });
+  const persistence = new Error('synthetic invalidation transaction failed');
+  const secured = await service(t, { repository: c.repository, preflight: { async run() { throw business; } } });
+  c.repository.invalidateLoopBatch = () => { throw persistence; };
+  await assert.rejects(secured.service.confirm(snapshot.loop.id), error => {
+    failure('STORAGE_OPERATION_FAILED')(error);
+    const causes = (error as Error).cause;
+    assert.ok(causes instanceof AggregateError);
+    assert.deepEqual(causes.errors, [business, persistence]);
+    return true;
+  });
+  assert.deepEqual(c.repository.getLoop(snapshot.loop.id), snapshot);
+  assertChildUnlocked(snapshot.batches[0]!.strategy.id);
+  assertNoOrders(c);
+});
+
+test('facts changing under held ownership reject authorization instead of treating it as an accepted race', async t => {
+  const c = await service(t);
+  const snapshot = await c.service.create(LOOP_INPUT);
+  const entered = deferred<void>(); const release = deferred<void>();
+  const gated = await service(t, { repository: c.repository, preflight: {
+    async run(input, phase) { entered.resolve(); await release.promise; return c.preflight.run(input, phase); }
+  } });
+  const operation = gated.service.confirm(snapshot.loop.id);
+  const rejected = assert.rejects(operation, failure('STORAGE_TRANSITION_REJECTED'));
+  await entered.promise;
+  // Deliberately corrupt the captured CAS bytes; no exchange is involved.
+  c.database.prepare("UPDATE strategies SET preflight_json = preflight_json || ' ' WHERE id = ?")
+    .run(snapshot.batches[0]!.strategy.id);
+  release.resolve();
+  await rejected;
+  assert.equal(c.repository.getLoop(snapshot.loop.id).loop.state, 'PENDING_CONFIRMATION');
+  assertChildUnlocked(snapshot.batches[0]!.strategy.id);
+  assertNoOrders(c);
+});
+
+test('shared baseline comparison permits final-round quantity changes while preserving market and account checks', async t => {
+  const c = hedgeLoopFixture(t);
+  const initial = await c.preflight.run({ ...LOOP_INPUT, requestedBaseQuantity: '1' });
+  const actual = { ...initial, requestedBaseQuantity: '0.5', effectiveBaseQuantity: '0.5' };
+  const modulePath = '../../src/strategy/confirmation-validation.js';
+  const { findPreflightDrift } = await import(modulePath) as typeof import('../../src/strategy/confirmation-validation.js');
+  assert.equal(findPreflightDrift('baseline', initial, actual, { compareEffectiveQuantity: false }), undefined);
+  const quantityDrift = findPreflightDrift('baseline', initial, actual, { compareEffectiveQuantity: true });
+  assert.equal(quantityDrift?.detail.code, 'PREFLIGHT_INVALIDATED');
+  assert.equal(quantityDrift?.detail.actual, '0.5');
+  actual.accountSettings = { ...initial.accountSettings, marginMode: 'cross' };
+  const settingsDrift = findPreflightDrift('baseline', initial, actual, { compareEffectiveQuantity: false });
+  assert.equal(settingsDrift?.detail.code, 'PREFLIGHT_INVALIDATED');
+  assert.equal(settingsDrift?.detail.actual, 'cross');
+});
+
+test('stored failure evidence is projected with synthetic secrets before combined invalidation', async t => {
+  const c = await service(t);
+  const snapshot = await c.service.create(LOOP_INPUT);
+  const rejected = createTradeOpsError({ code: 'BALANCE_INSUFFICIENT', phase: 'confirmation',
+    subject: { type: 'account', exchangeId: 'okx', symbol: LOOP_SYMBOL, field: 'freeUsdt' }, expected: 'at least 100', actual: 'synthetic-only-secret' });
+  const secured = await service(t, { repository: c.repository, preflight: { async run() { throw rejected; } }, secretProvider: () => ['synthetic-only-secret'] });
+  await assert.rejects(secured.service.confirm(snapshot.loop.id), error => error === rejected);
+  const persisted = c.repository.getLoop(snapshot.loop.id);
+  assert.doesNotMatch(JSON.stringify(persisted.loop.issue), /synthetic-only-secret/);
+  assert.equal(persisted.loop.state, 'STOPPED');
+  assertNoOrders(c);
+});
+
+test('secret projection failure leaves pending records untouched and releases both locks', async t => {
+  const c = await service(t);
+  const snapshot = await c.service.create(LOOP_INPUT);
+  const secured = await service(t, { repository: c.repository, preflight: { async run() { throw new Error('synthetic preflight unavailable'); } }, secretProvider: () => { throw new Error('synthetic provider unavailable'); } });
+  await assert.rejects(secured.service.confirm(snapshot.loop.id), failure('STORAGE_OPERATION_FAILED'));
+  assert.deepEqual(c.repository.getLoop(snapshot.loop.id), snapshot);
+  assertChildUnlocked(snapshot.batches[0]!.strategy.id);
+  await c.service.confirm(snapshot.loop.id);
+});
+
+for (const operation of ['create', 'confirm'] as const) test(`shutdown after awaited ${operation} preflight blocks persistence and stop drains admitted call`, async t => {
+  const c = await service(t);
+  const original = operation === 'confirm' ? await c.service.create(LOOP_INPUT) : undefined;
+  const entered = deferred<void>(); const release = deferred<void>();
+  const gated = await service(t, { repository: c.repository, preflight: {
+    async run(input, phase) { entered.resolve(); await release.promise; return c.preflight.run(input, phase); }
+  } });
+  const request = operation === 'confirm' ? gated.service.confirm(original!.loop.id) : gated.service.create(LOOP_INPUT);
+  const rejection = assert.rejects(request, failure('HEDGE_LOOP_SHUTTING_DOWN'));
+  await entered.promise;
+  gated.service.beginShutdown();
+  let stopped = false;
+  const stop = gated.service.stop().then(() => { stopped = true; });
+  await Promise.resolve();
+  assert.equal(stopped, false);
+  release.resolve();
+  await rejection; await stop;
+  assert.equal(stopped, true);
+  assert.deepEqual(counts(c), original ? [1, 1, 1, 0] : [0, 0, 0, 0]);
+  if (original) {
+    assert.deepEqual(c.repository.getLoop(original.loop.id), original);
+    assertChildUnlocked(original.batches[0]!.strategy.id);
+  }
+  assertNoOrders(c);
+});
+
+test('new operations after shutdown refuse reads and writes', async t => {
+  const c = await service(t);
+  c.service.beginShutdown();
+  c.repository.getLoop = () => { assert.fail('shutdown must reject before repository read'); };
+  await assert.rejects(c.service.confirm('missing'), failure('HEDGE_LOOP_SHUTTING_DOWN'));
+  await assert.rejects(c.service.create(LOOP_INPUT), failure('HEDGE_LOOP_SHUTTING_DOWN'));
+  await c.service.stop();
+  assert.deepEqual(counts(c), [0, 0, 0, 0]);
+});
+
+test('terminal states from local snapshots reject repeat confirmation without preflight', async t => {
+  const c = await service(t);
+  const snapshot = await c.service.create(LOOP_INPUT);
+  const reads = c.spot.marketLoadRequests.length;
+  // Service state-gate unit test: terminal DTOs are supplied directly, not claimed as reconciled executions.
+  for (const state of ['COMPLETED', 'STOPPED'] as const) {
+    c.repository.getLoop = () => ({ ...snapshot, loop: { ...snapshot.loop, state } });
+    await assert.rejects(c.service.confirm(snapshot.loop.id), error => {
+      failure('HEDGE_LOOP_STATE_MISMATCH')(error);
+      assert.equal((error as TradeOpsError).detail.actual, state);
+      return true;
+    });
+  }
+  assert.equal(c.spot.marketLoadRequests.length, reads);
+  assertNoOrders(c);
+});
