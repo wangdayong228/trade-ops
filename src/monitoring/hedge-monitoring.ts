@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { riskNotificationPayload } from '../notifications/notification-summary.js';
 import { evaluateAlerts, DEFAULT_MONITORING_POLICY, type MonitoringPolicy } from './hedge-alert-policy.js';
 import { reportApplies } from './hedge-monitoring-projection.js';
 import type { HedgeAlert, OutboxNotification, FrozenNotificationPayload } from './hedge-monitoring-types.js';
@@ -165,6 +166,7 @@ export class HedgeMonitoring {
 }
 
 export function notificationPayload(alert:HedgeAlert):FrozenNotificationPayload {
+  if(alert.sourceKind==='POSITION_RISK')return riskNotificationPayload(alert.evidence);
   return {title:`Trade Ops 对冲报警｜${alert.active?alert.severity==='CRITICAL'?'严重':'警告':'已恢复'}｜${alert.ruleCode}`,
     text:[alert.active?'当前仍异常':'此前异常，现已恢复',`任务：${alert.strategyId??'监控服务'}`,`报警：${alert.id}`,
       `发生：${alert.firstSeenAt}；证据：${alert.updatedAt}`,`当前级别：${alert.severity}；历史最高：${alert.highestSeverity}`,

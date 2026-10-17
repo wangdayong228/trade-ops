@@ -104,7 +104,9 @@ export type DingtalkAttemptResult = {
   kind: 'ACCEPTED' | 'REJECTED' | 'UNKNOWN' | 'BLOCKED';
   evidence: unknown;
   scope?: 'CHANNEL' | 'ITEM';
+  certainty?: 'NOT_SENT' | 'REJECTED' | 'UNKNOWN';
   cooldownMs?: number;
+  repairTag?: string;
 };
 export interface OutboxNotification {
   id: string;

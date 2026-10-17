@@ -12,7 +12,7 @@ export interface ErrorEvidence {
 }
 
 const DEFAULT_REDACTION = '[Redacted]';
-const SENSITIVE_KEY = '(?:api[_-]*key|secret|password|passwd|passphrase|token|access[_-]*token|authorization|signature|private[_-]*key|seed|cookie|credentials|auth)';
+const SENSITIVE_KEY = '(?:api[_-]*key|secret|password|passwd|passphrase|token|access[_-]*token|authorization|signature|sign|private[_-]*key|seed|cookie|credentials|auth)';
 const SENSITIVE_KEY_NAMES = new Set([
   'apikey',
   'secret',
@@ -23,6 +23,7 @@ const SENSITIVE_KEY_NAMES = new Set([
   'accesstoken',
   'authorization',
   'signature',
+  'sign',
   'privatekey',
   'seed',
   'cookie',
