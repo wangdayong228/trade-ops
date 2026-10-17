@@ -297,7 +297,16 @@ export class HedgeLoopService {
 
   private blockStep(snapshot: HedgeLoopSnapshot, step: 'append' | 'confirm' | 'execute', batch: number, error: unknown): TradeOpsError {
     const id = snapshot.loop.id;
-    const original = createTradeOpsError({
+    let integrityFailure: TradeOpsError | undefined;
+    try {
+      // Only factory-verified integrity failures can change the durable authorization gate.
+      projectTradeOpsError(error as TradeOpsError);
+      const candidate = error as TradeOpsError;
+      if (candidate.detail.code === 'STORAGE_RECORD_INVALID' || candidate.detail.code === 'STORAGE_TRANSITION_REJECTED') {
+        integrityFailure = candidate;
+      }
+    } catch { /* Ordinary or untrusted failures retain the recoverable step provenance below. */ }
+    const original = integrityFailure ?? createTradeOpsError({
       code: step === 'execute' ? 'HEDGE_LOOP_CHILD_FAILED' : 'STORAGE_OPERATION_FAILED', phase: 'storage',
       subject: { type: 'hedge-loop', loopId: id, field: `advance.${step}.${batch}` },
       expected: `successful batch ${batch} ${step}`, actual: safeFailureCategory(error)

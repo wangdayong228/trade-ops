@@ -6,7 +6,7 @@ import test, { type TestContext } from 'node:test';
 import Database from 'better-sqlite3';
 import type { HedgeLoopInput } from '../../src/domain/hedge-loop.js';
 import type { ExecutionMode } from '../../src/domain/types.js';
-import { projectTradeOpsError } from '../../src/errors/trade-ops-error.js';
+import { projectTradeOpsError, TradeOpsError } from '../../src/errors/trade-ops-error.js';
 import { composeService } from '../../src/main.js';
 import { SQLITE_V3_SCHEMA_METADATA, SQLITE_V3_STRATEGIES_TABLE, SQLITE_STRATEGY_ORDERS_TABLE, SQLITE_ORDER_EVENTS_TABLE } from '../../src/storage/schema.js';
 import { deferred, installLoopOrderLedger, loopGateways, LOOP_INPUT, LOOP_NOW, partialLoopFill } from '../support/hedge-loop-fixture.js';
@@ -302,6 +302,61 @@ for (const checkpoint of ['parent-pending', 'child-executing-without-orders', 'h
     assert.equal(f.current.database.prepare('SELECT version FROM strategy_schema_metadata').pluck().get(), 4);
   });
 }
+
+for (const step of ['append', 'confirm'] as const) test(`second-batch ${step} raw JSON drift remains blocked through repeated scans and file replacement`, async t => {
+  const f = await fixture(t);
+  const id = await f.create();
+  await f.confirm(id);
+  await f.advance(id);
+  let original: TradeOpsError | undefined;
+  const drift = (snapshot: ReturnType<typeof f.current.repository.getLoop>) => {
+    const child = snapshot.batches.at(-1)!.strategy;
+    const previous = f.current.database.prepare('SELECT preflight_json FROM strategies WHERE id=?').pluck().get(child.id);
+    const changed = JSON.stringify(child.preflight, null, 2);
+    assert.equal(typeof previous, 'string');
+    assert.deepEqual(JSON.parse(changed), JSON.parse(previous as string));
+    assert.notEqual(changed, previous, 'inject different bytes with exactly the same decoded preview');
+    f.current.database.prepare('UPDATE strategies SET preflight_json=? WHERE id=?').run(changed, child.id);
+  };
+  const append = f.current.repository.appendLoopBatch.bind(f.current.repository);
+  const confirm = f.current.repository.commitLoopConfirmation.bind(f.current.repository);
+  if (step === 'append') f.current.repository.appendLoopBatch = (snapshot, preview) => {
+    drift(snapshot);
+    try { return append(snapshot, preview); }
+    catch (error) { assert.ok(error instanceof TradeOpsError); original = error; throw error; }
+  };
+  else f.current.repository.commitLoopConfirmation = snapshot => {
+    drift(snapshot);
+    try { confirm(snapshot); }
+    catch (error) { assert.ok(error instanceof TradeOpsError); original = error; throw error; }
+  };
+  await assert.rejects(f.advance(id), error => {
+    assert.ok(error instanceof TradeOpsError);
+    assert.ok(original);
+    assert.equal(error.detail.code, 'STORAGE_TRANSITION_REJECTED');
+    assert.deepEqual(error.detail.subject, original.detail.subject);
+    assert.equal(error.detail.expected, original.detail.expected);
+    assert.equal(error.detail.actual, original.detail.actual);
+    assert.equal(error.cause, original);
+    const evidence = JSON.stringify(projectTradeOpsError(error));
+    assert.match(evidence, /facts changed since snapshot/u);
+    assert.match(evidence, /batchNumber=2/u);
+    assert.match(evidence, /T=2; C=1; R=1; Q=1/u);
+    return true;
+  });
+  const blocked = f.current.repository.getLoop(id);
+  assert.equal(blocked.loop.issue?.code, 'STORAGE_TRANSITION_REJECTED');
+  assert.equal(blocked.batches.length, step === 'append' ? 1 : 2);
+  assert.equal(blocked.batches.at(-1)!.strategy.state, step === 'append' ? 'HEDGED' : 'PENDING_CONFIRMATION');
+  f.current.repository.appendLoopBatch = append;
+  f.current.repository.commitLoopConfirmation = confirm;
+  for (const restart of [false, true]) {
+    if (restart) await f.restart();
+    for (let scan = 0; scan < 3; scan++) await f.current.monitor.recover();
+    assert.deepEqual(f.current.repository.getLoop(id), blocked, 'integrity evidence is durable and cannot be cleared by later scans');
+    assertIds(f, id, step === 'append' ? 1 : 2, 2);
+  }
+});
 
 for (const committed of [false, true]) test(`next child ${committed ? 'committed with lost authorization response' : 'pending after rejected authorization transaction'} survives file replacement`, async t => {
   const f = await fixture(t);

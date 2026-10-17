@@ -104,8 +104,12 @@ const createHedgeLoopController = (() => {
       const loopId = validatedLoopId(raw.id, 'loop preflight.id');
       matchingString(raw.state, 'PENDING_CONFIRMATION', 32, 'loop preflight.state');
       const loopInput = validateInput(raw.input, expected);
-      const firstQuantity = compareDecimals(loopInput.totalBaseQuantity, loopInput.batchBaseQuantity) < 0
+      const selectedQuantity = compareDecimals(loopInput.totalBaseQuantity, loopInput.batchBaseQuantity) < 0
         ? loopInput.totalBaseQuantity : loopInput.batchBaseQuantity;
+      // The derived child Q is canonical; the frozen parent T/B retain their original text.
+      const [whole, fraction = ''] = selectedQuantity.split('.');
+      const trimmedFraction = fraction.replace(/0+$/, '');
+      const firstQuantity = trimmedFraction === '' ? whole : `${whole}.${trimmedFraction}`;
       return { id: loopId, state: raw.state, input: loopInput,
         preflight: validatedPreview(raw.preflight, childInput(loopInput, firstQuantity)) };
     }

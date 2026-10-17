@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { createContext, runInContext } from 'node:vm';
 import { makeClientOrderId } from '../../src/domain/client-order-id.js';
 import { createTradeOpsError } from '../../src/errors/trade-ops-error.js';
+import { buildServer } from '../../src/http/server.js';
+import { ConfirmationService } from '../../src/strategy/confirmation-service.js';
+import { HedgeLoopService } from '../../src/strategy/hedge-loop-service.js';
+import { hedgeLoopFixture } from '../support/hedge-loop-fixture.js';
 
 type Json = Record<string, any>;
 const LOOP_ID = '123e4567-e89b-42d3-a456-426614174001';
@@ -110,6 +114,100 @@ async function pendingPage() {
   await page.element('preflight-form').emit('submit');
   return page;
 }
+
+function loopHttp(t: TestContext) {
+  const f = hedgeLoopFixture(t);
+  const coordinator = { async confirmAndExecute() {} };
+  const service = new HedgeLoopService({ ...f, coordinator });
+  const server = buildServer({ registry: f.registry, repository: f.repository, preflightService: f.preflight,
+    confirmationService: new ConfirmationService(f.repository, f.preflight), coordinator,
+    hedgeLoops: { service, repository: f.repository }, logger: false });
+  t.after(async () => { await service.stop(); await server.close(); });
+  const fetch: Fetcher = async (url, init) => {
+    const result = await server.inject({ method: init?.method === 'POST' ? 'POST' : 'GET', url,
+      headers: { host: 'localhost:80', origin: 'http://localhost:80', ...init?.headers },
+      ...(init?.body === undefined ? {} : { payload: init.body }) });
+    return response(result.json(), result.statusCode);
+  };
+  return { ...f, fetch };
+}
+
+for (const [total, batch, quantity] of [
+  ['2', '1.000', '1'],
+  ['0.300', '1', '0.3'],
+  ['2.000000000000000003000', '1.000000000000000001000', '1.000000000000000001']
+] as const) test(`real loop HTTP preview preserves parent ${total}/${batch} and normalized child ${quantity} through confirmation and reload`, async t => {
+  const f = loopHttp(t);
+  const page = await browser();
+  await page.loop();
+  for (const [field, value] of Object.entries({ 'spot-exchange': 'okx', 'contract-exchange': 'bitget', mode: 'CONCURRENT', 'total-quantity': total, 'batch-quantity': batch })) page.element(field).value = value;
+  let created: Json | undefined;
+  page.setFetch(async (url, init) => {
+    const result = await f.fetch(url, init);
+    if (url.endsWith('/preflight')) created = await result.json() as Json;
+    return result;
+  });
+  await page.element('preflight-form').emit('submit');
+  assert.ok(created);
+  assert.equal(created.input.totalBaseQuantity, total);
+  assert.equal(created.input.batchBaseQuantity, batch);
+  assert.equal(created.preflight.requestedBaseQuantity, quantity);
+  assert.equal(page.text('loop-id'), created.id, page.text('operator-message'));
+  assert.equal(page.text('requested-quantity'), quantity);
+  assert.equal(page.element('total-quantity').value, total);
+  assert.equal(page.element('batch-quantity').value, batch);
+  page.element('risk-ack').checked = true;
+  await page.element('risk-ack').emit('change');
+  assert.equal(page.element('confirm-button').disabled, false);
+  const pending = await (await f.fetch(`/api/hedge-loops/${created.id}`)).json() as Json;
+  const resumed = await browser();
+  await resumed.load(pending);
+  assert.equal(resumed.text('loop-id'), created.id);
+  assert.equal(resumed.text('requested-quantity'), quantity);
+  assert.equal(resumed.element('total-quantity').value, total);
+  assert.equal(resumed.element('batch-quantity').value, batch);
+  assert.equal(resumed.element('confirm-button').disabled, true);
+  resumed.setFetch(f.fetch);
+  resumed.element('risk-ack').checked = true;
+  await resumed.element('risk-ack').emit('change');
+  await resumed.element('confirm-button').emit('click');
+  await settle();
+  assert.equal(resumed.text('loop-state'), 'RUNNING', resumed.text('operator-message'));
+  assert.equal(resumed.text('loop-id'), created.id);
+  assert.equal(resumed.calls.filter(call => call.url.endsWith('/confirm')).length, 1);
+  assert.equal(resumed.calls.filter(call => call.url.endsWith('/preflight')).length, 0);
+  const current = f.repository.getLoop(created.id);
+  assert.equal(current.loop.input.totalBaseQuantity, total);
+  assert.equal(current.loop.input.batchBaseQuantity, batch);
+  assert.equal(current.batches[0]!.strategy.requestedBaseQuantity, quantity);
+  assert.equal(current.batches[0]!.strategy.state, 'EXECUTING');
+  const reloaded = await browser();
+  await reloaded.load(await (await f.fetch(`/api/hedge-loops/${created.id}`)).json() as Json);
+  assert.equal(reloaded.text('loop-id'), created.id);
+  assert.equal(reloaded.text('loop-state'), 'RUNNING');
+  assert.equal(reloaded.element('batch-quantity').value, batch);
+  assert.equal(reloaded.text('requested-quantity'), quantity);
+  assert.equal(reloaded.element('confirm-button').disabled, true);
+  assert.equal(f.spot.createdRequests.length + f.contract.createdRequests.length, 0, 'UI fixture only authorizes; no orders are sent');
+});
+
+for (const mismatch of ['child quantity', 'parent lexeme'] as const) test(`normalizing the first loop quantity still rejects ${mismatch} drift`, async t => {
+  const f = loopHttp(t);
+  const page = await browser();
+  await page.loop();
+  for (const [field, value] of Object.entries({ 'spot-exchange': 'okx', 'contract-exchange': 'bitget', mode: 'CONCURRENT', 'total-quantity': '2', 'batch-quantity': '1.000000000000000001000' })) page.element(field).value = value;
+  page.setFetch(async (url, init) => {
+    const result = await f.fetch(url, init);
+    const body = await result.json() as Json;
+    if (mismatch === 'child quantity') body.preflight.requestedBaseQuantity = '1.000000000000000002';
+    else body.input.batchBaseQuantity = '1.000000000000000001';
+    return response(body, result.status);
+  });
+  await page.element('preflight-form').emit('submit');
+  assert.equal(page.text('loop-id'), '—');
+  assert.equal(page.element('confirm-button').disabled, true);
+  assert.match(page.text('operator-message'), mismatch === 'child quantity' ? /preflight.requestedBaseQuantity.*检查失败/u : /loop.input.batchBaseQuantity.*检查失败/u);
+});
 
 test('home defaults to one task and loads the isolated controller before app with actual defer tags', async () => {
   const page = await browser();

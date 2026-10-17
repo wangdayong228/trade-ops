@@ -257,6 +257,12 @@ test('an execution account guard blocks new market orders without stopping the u
   assert.equal(snapshot.batches.length, 1);
   assert.equal(snapshot.batches[0]!.strategy.state, 'EXECUTING');
   assertNoOrders(c);
+  c.contract.accountSettings.marginMode = 'isolated';
+  await c.service.recover();
+  assert.equal(c.repository.getStrategy(initial.batches[0]!.strategy.id).state, 'HEDGED');
+  await c.service.recover();
+  assert.equal(c.repository.getLoop(initial.loop.id).batches.length, 2);
+  assert.equal(c.spot.createdRequests.length + c.contract.createdRequests.length, 4);
 });
 
 for (const [name, mutate, expected] of [
@@ -475,6 +481,127 @@ test('unknown diagnostic blocks remain across coordinator success and reliable H
   assert.equal(snapshot.batches[0]!.strategy.state, 'HEDGED');
   assert.deepEqual(snapshot.loop.issue, issue);
   assert.equal(snapshot.batches.length, 1);
+});
+
+for (const code of ['STORAGE_RECORD_INVALID', 'STORAGE_TRANSITION_REJECTED'] as const) {
+  test(`trusted ${code} during execution blocks new authorization while original orders still recover`, async t => {
+    const c = await executingService(t);
+    const initial = await runningLoop(c);
+    c.controls.hidden = true;
+    c.controls.loseCreateResponse = true;
+    await c.service.advance(initial.loop.id);
+    assert.equal(c.repository.getStrategy(initial.batches[0]!.strategy.id).state, 'EXECUTING');
+    const original = createTradeOpsError({ code, phase: 'storage',
+      subject: { type: 'strategy', strategyId: initial.batches[0]!.strategy.id, field: 'persisted facts' },
+      expected: 'unchanged execution facts', actual: 'synthetic execution integrity conflict',
+      evidence: { type: 'IntegrityEvidence', message: 'synthetic original execution evidence', body: 'different raw bytes' } });
+    const candidate = await import(SERVICE_MODULE) as { HedgeLoopService: Constructor };
+    const failing = new candidate.HedgeLoopService({ ...c, coordinator: { async confirmAndExecute() { throw original; } } });
+    await assert.rejects(failing.advance(initial.loop.id), error => {
+      assert.ok(error instanceof TradeOpsError);
+      assert.equal(error.detail.code, code);
+      assert.deepEqual(error.detail.subject, original.detail.subject);
+      assert.equal(error.detail.expected, original.detail.expected);
+      assert.equal(error.detail.actual, original.detail.actual);
+      assert.equal(error.cause, original);
+      assert.match(JSON.stringify(projectTradeOpsError(error)), /synthetic original execution evidence/u);
+      return true;
+    });
+    const blocked = c.repository.getLoop(initial.loop.id);
+    const originalIds = [...c.orders.keys()];
+    c.controls.hidden = false;
+    const repository = new SqliteStrategyRepository(c.database);
+    const restored = new candidate.HedgeLoopService({ repository, preflight: c.preflight,
+      coordinator: new HedgeCoordinator(c.registry, repository, new HedgeReconciliation(c.registry, repository)) });
+    const queries = c.queries.length;
+    await restored.recover();
+    assert.equal(repository.getStrategy(initial.batches[0]!.strategy.id).state, 'HEDGED');
+    for (const clientId of originalIds) {
+      assert.ok(c.queries.slice(queries).includes(clientId), 'recovery must query every originally authorized unresolved client ID');
+    }
+    for (let scan = 0; scan < 3; scan++) await restored.recover();
+    const after = repository.getLoop(initial.loop.id);
+    assert.equal(after.loop.state, 'RUNNING');
+    assert.deepEqual(after.loop.issue, blocked.loop.issue);
+    assert.equal(after.loop.version, blocked.loop.version);
+    assert.equal(after.batches.length, 1);
+    assert.deepEqual([...c.orders.keys()], originalIds);
+    assert.equal(c.spot.createdRequests.length + c.contract.createdRequests.length, 2);
+  });
+}
+
+test('a trusted temporary execution failure clears only after its original child reliably completes', async t => {
+  const c = await executingService(t);
+  const initial = await runningLoop(c);
+  const original = createTradeOpsError({ code: 'ACCOUNT_SETTINGS_UNAVAILABLE', phase: 'confirmation',
+    subject: { type: 'account', exchangeId: c.contract.exchangeId, symbol: LOOP_SYMBOL, field: 'accountSettings' },
+    expected: 'available account settings', actual: 'synthetic temporary account outage' });
+  const candidate = await import(SERVICE_MODULE) as { HedgeLoopService: Constructor };
+  const failing = new candidate.HedgeLoopService({ ...c, coordinator: { async confirmAndExecute() { throw original; } } });
+  await assert.rejects(failing.advance(initial.loop.id), error => {
+    assert.ok(error instanceof TradeOpsError);
+    assert.equal(error.detail.code, 'HEDGE_LOOP_CHILD_FAILED');
+    assert.match(JSON.stringify(projectTradeOpsError(error)), /synthetic temporary account outage/u);
+    return true;
+  });
+  const issue = c.repository.getLoop(initial.loop.id).loop.issue;
+  assertNoOrders(c);
+  await c.service.recover();
+  assert.equal(c.repository.getStrategy(initial.batches[0]!.strategy.id).state, 'HEDGED');
+  assert.deepEqual(c.repository.getLoop(initial.loop.id).loop.issue, issue);
+  await c.service.recover();
+  assert.equal(c.repository.getLoop(initial.loop.id).loop.issue, null);
+  assert.equal(c.repository.getLoop(initial.loop.id).batches.length, 2);
+  assert.equal(c.spot.createdRequests.length + c.contract.createdRequests.length, 4);
+});
+
+test('an integrity block keeps WAITING_HEDGE original GTC lookup available after service reconstruction', async t => {
+  const c = await executingService(t);
+  const initial = await runningLoop(c);
+  const make = c.controls.snapshot;
+  c.controls.snapshot = (request, exchangeId) => request.type === 'limit'
+    ? partialLoopFill(make(request, exchangeId), '0', 'open')
+    : request.kind === 'swap' ? partialLoopFill(make(request, exchangeId), '0.6') : make(request, exchangeId);
+  await c.service.advance(initial.loop.id);
+  assert.equal(c.repository.getStrategy(initial.batches[0]!.strategy.id).state, 'WAITING_HEDGE');
+  const candidate = await import(SERVICE_MODULE) as { HedgeLoopService: Constructor };
+  const original = createTradeOpsError({ code: 'STORAGE_RECORD_INVALID', phase: 'storage',
+    subject: { type: 'strategy', strategyId: initial.batches[0]!.strategy.id, field: 'persisted facts' },
+    expected: 'unchanged execution facts', actual: 'synthetic GTC integrity conflict' });
+  const failing = new candidate.HedgeLoopService({ ...c, coordinator: { async confirmAndExecute() { throw original; } } });
+  await assert.rejects(failing.advance(initial.loop.id), failure('STORAGE_RECORD_INVALID'));
+  const blocked = c.repository.getLoop(initial.loop.id);
+  const gtc = blocked.batches[0]!.orders.find(order => order.role === 'CONTRACT_HEDGE_GTC')!;
+  const remote = c.orders.get(gtc.clientOrderId)!;
+  assert.ok(remote.quantityBasis !== 'quote');
+  c.orders.set(gtc.clientOrderId, { ...remote, filledBaseQuantity: '0.4', remainingBaseQuantity: '0', status: 'closed' });
+  const queries = c.queries.length;
+  const repository = new SqliteStrategyRepository(c.database);
+  const restored = new candidate.HedgeLoopService({ repository, preflight: c.preflight,
+    coordinator: new HedgeCoordinator(c.registry, repository, new HedgeReconciliation(c.registry, repository)) });
+  for (let scan = 0; scan < 3; scan++) await restored.recover();
+  const after = repository.getLoop(initial.loop.id);
+  assert.equal(after.batches[0]!.strategy.state, 'HEDGED');
+  assert.ok(c.queries.slice(queries).includes(gtc.exchangeOrderId!), 'GTC recovery queries its original exchange ID');
+  assert.deepEqual(after.loop.issue, blocked.loop.issue);
+  assert.equal(after.batches.length, 1);
+  assert.equal(c.spot.createdRequests.length + c.contract.createdRequests.length, 3);
+});
+
+test('a forged integrity detail cannot acquire trusted classification or block resolved execution forever', async t => {
+  const c = await executingService(t);
+  const initial = await runningLoop(c);
+  const forged = Object.assign(new Error('synthetic untrusted integrity-shaped failure'), {
+    detail: { code: 'STORAGE_RECORD_INVALID', phase: 'storage' }
+  });
+  const candidate = await import(SERVICE_MODULE) as { HedgeLoopService: Constructor };
+  const failing = new candidate.HedgeLoopService({ ...c, coordinator: { async confirmAndExecute() { throw forged; } } });
+  await assert.rejects(failing.advance(initial.loop.id), failure('HEDGE_LOOP_CHILD_FAILED'));
+  assert.equal(c.repository.getLoop(initial.loop.id).loop.issue?.code, 'HEDGE_LOOP_CHILD_FAILED');
+  await c.service.recover();
+  await c.service.recover();
+  assert.equal(c.repository.getLoop(initial.loop.id).loop.issue, null);
+  assert.equal(c.repository.getLoop(initial.loop.id).batches.length, 2);
 });
 
 test('execution diagnostics survive no-op coordinator success, repeat without version churn, and clear only on the matching child outcome', async t => {
