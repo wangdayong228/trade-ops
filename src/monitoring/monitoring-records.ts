@@ -1,3 +1,4 @@
+export class RiskQueryError extends Error {}
 import type { RiskObservation, RiskExchangeId, RiskPart, RiskSubject } from '../position-risk/risk-observation.js';
 import type { AlertState } from '../position-risk/risk-evaluator.js';
 import type { RiskPolicy } from '../position-risk/risk-policy.js';
@@ -10,6 +11,7 @@ export interface ChannelView {
  historicalUnknownCount:number;lastAcceptedAtMs:number|null;oldestPendingAtMs:number|null;nextAttemptAtMs:number|null;
 }
 export interface RiskOverview {
+ monitor?:Readonly<Record<string,unknown>>;
  serverTimeMs:number;supportedScope:readonly string[];policy:RiskPolicy;enabled:boolean;
  accounts:readonly {accountAlias:string;sourceStates:RiskObservation['sourceStates'];stale:boolean}[];
  summary:{activeAlerts:number;criticalAlerts:number;coverageGaps:number};

@@ -4,7 +4,7 @@ import type { RiskObservation, RiskPart, RiskSubject } from '../position-risk/ri
 import { DEFAULT_RISK_POLICY, type RiskPolicy } from '../position-risk/risk-policy.js';
 import { evaluateRisk, type AlertState, type AlertTransition } from '../position-risk/risk-evaluator.js';
 import type { AlertDetail,Page,PageQuery,RiskOverview,SourceAge,ChannelView } from '../monitoring/monitoring-records.js';
-import { requireValue, validateRiskAlert, validateRiskObservation } from '../monitoring/monitoring-records.js';
+import { RiskQueryError, requireValue, validateRiskAlert, validateRiskObservation } from '../monitoring/monitoring-records.js';
 import type { MonitoringRepository } from '../monitoring/monitoring-repository.js';
 import type { HedgeAlert } from '../monitoring/hedge-monitoring-types.js';
 import { newNotification } from '../monitoring/hedge-monitoring.js';
@@ -22,9 +22,17 @@ export class SqlitePositionRiskRepository implements MonitoringRepository {
  readonly shared:SqliteHedgeMonitoringRepository;
  private readonly refreshed=new Set<string>();
  private readonly ages=new Map<string,SourceAge>();
+ private moduleHealth:()=>Record<string,unknown>=()=>({status:this.enabled?'READY':'DISABLED'});
  private channelHealth:()=>ChannelView['state']=()=> 'NOT_CONFIGURED';
  constructor(readonly database:Database.Database,readonly clock=Date.now,readonly accounts:readonly string[]=[],readonly policy:RiskPolicy=DEFAULT_RISK_POLICY,readonly enabled=true,readonly atAllOnCritical=false){
   this.shared=new SqliteHedgeMonitoringRepository(database,()=>new Date(clock()).toISOString());
+ }
+ setModuleHealth(provider:()=>Record<string,unknown>):void {this.moduleHealth=provider;}
+ isAlertTrusted(alert:HedgeAlert):boolean {
+  if(alert.sourceKind!=='POSITION_RISK'){const snapshot=alert.strategyId?this.shared.snapshot(alert.strategyId):null;return snapshot?.coverage==='CURRENT'&&this.clock()-Date.parse(snapshot.observedAt)<30000;}
+  const risk=validateRiskAlert(alert.evidence);if(risk.ruleId==='COVERAGE')return true;
+  const snapshot=this.snapshot(risk.exchangeId,risk.accountAlias)?.observation;
+  return this.enabled&&!!snapshot&&this.refreshed.has(keyFor(snapshot))&&this.clock()-snapshot.observedAtMs<30000&&snapshot.sourceStates.every(s=>s.state==='VALID'&&(this.ages.get(JSON.stringify([risk.exchangeId,risk.accountAlias,s.part]))?.ageMs??0)<30000);
  }
  setChannelHealth(provider:()=>ChannelView['state']):void {this.channelHealth=provider;}
  applyObservation(input:RiskObservation,policy:RiskPolicy):void {
@@ -90,7 +98,7 @@ export class SqlitePositionRiskRepository implements MonitoringRepository {
    });
    const selected=subjects.filter(s=>(!query.accountAlias||s.accountAlias===query.accountAlias)&&(query.active!==true||alerts.some(a=>a.active&&a.subjectKey===s.key)));
    const page=this.subjectPage(selected,query);
-   return {serverTimeMs:nowMs,supportedScope:RISK_SCOPE,policy:this.policy,enabled:this.enabled,accounts:states,
+   return {monitor:this.moduleHealth(),serverTimeMs:nowMs,supportedScope:RISK_SCOPE,policy:this.policy,enabled:this.enabled,accounts:states,
     summary:{activeAlerts:alerts.filter(a=>a.active).length,criticalAlerts:alerts.filter(a=>a.active&&a.severity==='CRITICAL').length,coverageGaps:alerts.filter(a=>a.active&&a.ruleId==='COVERAGE').length+states.filter(s=>s.stale).length},
     pools:{items:page.items.filter(s=>s.scope==='POOL'),nextCursor:page.nextCursor},positions:{items:page.items.filter(s=>s.scope==='POSITION'),nextCursor:page.nextCursor},channel:this.channelView()};
   })();
@@ -184,8 +192,10 @@ function encodeCursor(q:PageQuery,scope:string,upper:number,after:string):string
 function decodeCursor(q:PageQuery,scope:string):Cursor|null {
  requireValue(Number.isSafeInteger(q.limit)&&q.limit>=1&&q.limit<=100,'limit','整数 1—100',q.limit);
  if(!q.cursor)return null;
+ try {
  let c:Cursor;try{c=JSON.parse(Buffer.from(q.cursor,'base64url').toString()) as Cursor;}catch{throw new Error('风险 cursor 检查失败：实际编码或 JSON 无效');}
  requireValue(/^[A-Za-z0-9_-]+$/.test(q.cursor)&&c!==null&&typeof c==='object'&&c.scope===scope&&c.filter===filterKey(q)&&Number.isSafeInteger(c.upper)&&c.upper>=0&&typeof c.after==='string','cursor','绑定当前过滤条件和路由的有效游标',q.cursor);return c;
+ }catch(error){throw new RiskQueryError(error instanceof Error?error.message:String(error),{cause:error});}
 }
 function notificationEvidence(e:Record<string,unknown>):Record<string,unknown>{
  return Object.fromEntries(['notificationId','attemptId','attempt','result','conflict','currentAttemptId','covers','alertRevision'].filter(k=>Object.hasOwn(e,k)).map(k=>[k,e[k]]));

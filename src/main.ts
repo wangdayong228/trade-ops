@@ -1,4 +1,15 @@
-import { mkdirSync } from 'node:fs';
+import { readPositionRiskConfig } from './config/position-risk-config.js';
+import { loadDingtalkConfig } from './config/dingtalk-config.js';
+import { DEFAULT_RISK_POLICY } from './position-risk/risk-policy.js';
+import { createCcxtRiskSources } from './position-risk/ccxt-risk-source-factory.js';
+import { PositionRiskMonitor, type PositionRiskMonitorOptions } from './position-risk/position-risk-monitor.js';
+import type { PositionRiskSource } from './position-risk/position-risk-source.js';
+import { SYSTEM_RISK_CLOCK, type RiskClock } from './exchanges/ccxt-request-control.js';
+import { SqlitePositionRiskRepository } from './storage/sqlite-position-risk-repository.js';
+import { DingtalkClient } from './notifications/dingtalk-client.js';
+import { NotificationDispatcher, type DispatcherOptions } from './notifications/notification-dispatcher.js';
+import { projectErrorEvidence } from './errors/trade-ops-error.js';
+import { readFileSync, mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
@@ -102,7 +113,16 @@ export type FundingRateSyncFactory = (
   options: FundingRateSyncServiceOptions
 ) => FundingRateSyncLifecycle;
 
+export interface RiskLifecycle extends FundingRateSyncLifecycle { health(): Record<string,unknown> }
 export interface ComposeServiceOptions {
+  readonly riskSourceFactory?: (env:NodeJS.ProcessEnv) => readonly PositionRiskSource[];
+  readonly monitoringRepositoryFactory?: (database:Database.Database,config:{enabled:boolean;policy:typeof DEFAULT_RISK_POLICY;accounts:readonly string[];nowMs:()=>number;atAllOnCritical:boolean})=>SqlitePositionRiskRepository;
+  readonly positionRiskMonitorFactory?: (options:PositionRiskMonitorOptions)=>RiskLifecycle;
+  readonly notificationDispatcherFactory?: (options:DispatcherOptions)=>RiskLifecycle;
+  readonly notificationSender?: DispatcherOptions['sender'];
+  readonly riskClock?: RiskClock;
+  readonly notificationRandom?: ()=>number;
+
   readonly env?: NodeJS.ProcessEnv;
   readonly gatewayFactory?: GatewayFactory;
   readonly databaseFactory?: DatabaseFactory;
@@ -121,6 +141,8 @@ export interface ComposeServiceOptions {
 }
 
 export interface ServiceComposition {
+  readonly riskMonitoring: RiskLifecycle;
+  readonly monitoringRepository?: SqlitePositionRiskRepository;
   readonly runtimeStatus: RuntimeStatus;
   readonly config: RuntimeConfig;
   readonly database: Database.Database;
@@ -134,6 +156,7 @@ export interface ServiceComposition {
 }
 
 export interface RunnableComposition {
+  readonly riskMonitoring?: RiskLifecycle;
   readonly runtimeStatus?: Pick<RuntimeStatus, 'setPhase'>;
   readonly config: {
     readonly host: '127.0.0.1' | '::1';
@@ -682,9 +705,12 @@ export function composeService(
       () => new OrderMonitor(repository, coordinator, operationalLog),
       componentContext('order-monitor', 'constructed')
     );
+    const risk=composeRiskMonitoring(options,database,env,config.exchangeIds,operationalLog);
     const server = runStartupBoundary(
       () => buildServer({
         runtimeStatus,
+        ...(risk.repository?{monitoringRepository:risk.repository}:{}),
+        monitoringNowMs:options.riskClock?.wallMs??Date.now,
         registry,
         preflightService,
         confirmationService,
@@ -702,6 +728,8 @@ export function composeService(
       componentContext('http-server', 'constructed')
     );
     return {
+      riskMonitoring:risk.lifecycle,
+      ...(risk.repository?{monitoringRepository:risk.repository}:{}),
       runtimeStatus,
       config,
       database,
@@ -722,6 +750,43 @@ export function composeService(
       )
     );
   }
+}
+
+function composeRiskMonitoring(options:ComposeServiceOptions,database:Database.Database,env:NodeJS.ProcessEnv,accounts:readonly string[],log:OperationalLog|undefined):{repository?:SqlitePositionRiskRepository;lifecycle:RiskLifecycle} {
+  const clock=options.riskClock??SYSTEM_RISK_CLOCK;
+  let fault:unknown=null,enabled=false,policy=DEFAULT_RISK_POLICY;
+  let repository:SqlitePositionRiskRepository|undefined,monitor:RiskLifecycle|undefined,dispatcher:RiskLifecycle|undefined;
+  const secretProvider=()=>configuredSecretValues(env);
+  const degrade=(error:unknown)=>{fault=projectErrorEvidence(error,secretProvider(),false);log?.error('position_risk_failed',error);};
+  const dingtalk=loadDingtalkConfig(env);
+  try { ({enabled,policy}=readPositionRiskConfig(env,path=>readFileSync(path,'utf8'))); }
+  catch(error){degrade(error);}
+  try {
+    const config={enabled,policy,accounts,nowMs:clock.wallMs,atAllOnCritical:dingtalk.status==='READY'&&dingtalk.atAllOnCritical};
+    repository=options.monitoringRepositoryFactory?.(database,config)??new SqlitePositionRiskRepository(database,clock.wallMs,accounts,policy,enabled,config.atAllOnCritical);
+    repository.setModuleHealth(()=>({status:fault?'BLOCKED':!enabled?'DISABLED':monitor?.health().status??'STARTING',evidence:fault??monitor?.health().evidence??null}));
+    if(enabled&&fault===null) {
+      const sources=(options.riskSourceFactory??createCcxtRiskSources)(env);
+      monitor=(options.positionRiskMonitorFactory??(o=>new PositionRiskMonitor(o)))({sources,repository,policy,clock,secrets:secretProvider()});
+    }
+    const client=new DingtalkClient({config:dingtalk,fetch,nowMs:clock.wallMs,secretProvider});
+    const store=repository.shared;
+    dispatcher=(options.notificationDispatcherFactory??(o=>new NotificationDispatcher(o)))({store,sender:options.notificationSender??client,
+      nowMs:clock.wallMs,monotonicMs:clock.monoMs,random:options.notificationRandom??Math.random,configured:dingtalk.status,
+      atAllOnCritical:config.atAllOnCritical,...(client.configurationTag()?{configurationTag:client.configurationTag()!}:{}),secretProvider,
+      canDispatch:()=>fault===null&&monitor?.health().status!=='DEGRADED',
+      currentMonitoringTrusted:(_strategyId,alert)=>repository!.isAlertTrusted(alert)});
+    repository.setChannelHealth(()=>{
+      if(fault||monitor?.health().status==='DEGRADED')return 'STORAGE_UNAVAILABLE';
+      const status=dispatcher?.health().status;
+      return status==='COOLDOWN'?'COOLING_DOWN':status==='READY'?'READY':status==='NOT_CONFIGURED'?'NOT_CONFIGURED':'BLOCKED';
+    });
+  }catch(error){degrade(error);}
+  return { ...(repository?{repository}:{}),lifecycle:{
+    start(){if(fault!==null)return;try{if(enabled)monitor?.start();dispatcher?.start();}catch(error){degrade(error);}},
+    async stop(){const results=await Promise.allSettled([monitor?.stop(),dispatcher?.stop()]);const errors=results.filter((r):r is PromiseRejectedResult=>r.status==='rejected').map(r=>r.reason);if(errors.length)throw new AggregateError(errors,'风险采集或通知停止失败；保留数据库所有权');},
+    health(){return {status:fault?'BLOCKED':enabled?'READY':'DISABLED',evidence:fault,monitor:monitor?.health(),notifications:dispatcher?.health()};}
+  }};
 }
 
 function defaultListen(
@@ -790,6 +855,9 @@ export async function startService<T extends RunnableComposition>(
     ): void => {
       failures.push(startupFailure(error, context));
     };
+    let riskStopped=true;
+    try { await composition.riskMonitoring?.stop(); }
+    catch(error){riskStopped=false;rememberFailure(error,componentContext('risk-monitoring','stopped'));}
     try {
       await composition.fundingRateSync.stop();
     } catch (error) {
@@ -809,7 +877,7 @@ export async function startService<T extends RunnableComposition>(
       rememberFailure(error, componentContext('http-server', 'stopped'));
     }
     try {
-      composition.database.close();
+      if(riskStopped)composition.database.close();
     } catch (error) {
       rememberFailure(error, componentContext('database', 'stopped'));
     }
@@ -888,6 +956,8 @@ export async function startService<T extends RunnableComposition>(
         () => composition.fundingRateSync.start(),
         componentContext('funding-rate-sync', 'started')
       );
+      try { composition.riskMonitoring?.start(); }
+      catch(error){operationalLog?.error('position_risk_start_failed',error,runtimeFields);}
       composition.runtimeStatus?.setPhase('RUNNING');
       operationalLog?.info('service_started', runtimeFields);
     }

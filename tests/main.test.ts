@@ -3014,3 +3014,22 @@ test('funding worker failure stays trade-isolated and remains the shutdown error
   assert.equal(signals.listenerCount('SIGINT'), 0);
   assert.equal(signals.listenerCount('SIGTERM'), 0);
 });
+
+test('risk disabled creates no outbound sources; risk configuration failure leaves original order recovery available',async t=>{
+ const db=new Database(':memory:');let constructed=0;
+ const composition=composeService(Object.assign({env:{...VALID_ENV,TRADING_POSITION_RISK_ENABLED:'false'},databaseFactory:()=>db,gatewayFactory:(id:'bitget'|'okx')=>new FakeExchangeGateway(id),fundingRateSourceFactory:()=>[new FakeFundingRateSource('bitget',[]),new FakeFundingRateSource('okx',[])] as const,logger:false as const},{riskSourceFactory:()=>{constructed++;throw new Error('must not create disabled sources');}}));
+ t.after(()=>closeCompositionForCleanup(composition));assert.equal(constructed,0);
+ const response=await composition.server.inject({url:'/api/position-risk',headers:{host:'127.0.0.1:3000'}});assert.equal(response.statusCode,200);assert.equal(response.json().enabled,false);assert.ok(response.json().accounts.every((a:{stale:boolean})=>a.stale));
+});
+test('risk start fault is isolated and shutdown waits for risk and notification ownership before closing SQLite',async t=>{
+ const db=new Database(':memory:');let released!:()=>void;const gate=new Promise<void>(r=>{released=r;});const events:string[]=[];
+ const composition=composeService(Object.assign({env:{...VALID_ENV,TRADING_POSITION_RISK_ENABLED:'true'},databaseFactory:()=>db,gatewayFactory:(id:'bitget'|'okx')=>new FakeExchangeGateway(id),fundingRateSourceFactory:()=>[new FakeFundingRateSource('bitget',[]),new FakeFundingRateSource('okx',[])] as const,fundingRateSyncFactory:()=>({start(){},stop:async()=>{}}),logger:false as const},{riskSourceFactory:()=>[],positionRiskMonitorFactory:()=>({start(){events.push('risk-start');throw new Error('synthetic risk reset failure');},stop:async()=>{events.push('risk-stop');await gate;},health:()=>({status:'DEGRADED',evidence:'synthetic risk reset failure'})}),notificationDispatcherFactory:()=>({start(){events.push('sender-start');},stop:async()=>{events.push('sender-stop');await gate;},health:()=>({status:'READY'})})}));
+ const started=await startService(composition,{signalTarget:Object.assign(new EventEmitter(),{exitCode:undefined}),listen:async()=>{await composition.server.ready();}});
+ t.after(async()=>{released();await started.shutdown();});
+ assert.ok(events.includes('risk-start'));const response=await composition.server.inject({url:'/api/position-risk',headers:{host:'127.0.0.1:3000'}});assert.equal(response.statusCode,200);assert.match(response.body,/synthetic risk reset failure/);
+ let closed=false;const shutdown=started.shutdown().then(()=>{closed=true;});await new Promise(r=>setImmediate(r));try{assert.equal(closed,false);assert.equal(db.open,true);assert.ok(events.includes('sender-stop'));}finally{released();await shutdown;}assert.equal(db.open,false);
+});
+test('invalid risk configuration is visible without preventing service composition',async t=>{
+ const db=new Database(':memory:');const composition=composeService({env:{...VALID_ENV,TRADING_POSITION_RISK_ENABLED:'invalid'},databaseFactory:()=>db,gatewayFactory:id=>new FakeExchangeGateway(id),fundingRateSourceFactory:()=>[new FakeFundingRateSource('bitget',[]),new FakeFundingRateSource('okx',[])],logger:false});
+ t.after(()=>closeCompositionForCleanup(composition));const r=await composition.server.inject({url:'/api/position-risk',headers:{host:'127.0.0.1:3000'}});assert.equal(r.statusCode,200);assert.match(r.body,/TRADING_POSITION_RISK_ENABLED.*invalid/);
+});

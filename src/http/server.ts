@@ -1,3 +1,5 @@
+import { registerPositionRiskRoutes } from './position-risk-routes.js';
+import type { MonitoringRepository } from '../monitoring/monitoring-repository.js';
 import { resolve } from 'node:path';
 import type { RuntimeStatus } from '../operations/runtime-status.js';
 import { registerStatusRoutes } from './status-routes.js';
@@ -65,6 +67,8 @@ import {
 export { LOGGER_REDACT_PATHS } from '../logging/logger.js';
 
 export interface BuildServerDependencies {
+  readonly monitoringRepository?: MonitoringRepository;
+  readonly monitoringNowMs?: () => number;
   readonly runtimeStatus?: RuntimeStatus;
   readonly registry: Pick<ExchangeRegistry, 'ids'>;
   readonly preflightService: Pick<PreflightService, 'run'>;
@@ -1414,6 +1418,8 @@ export function buildServer(
   });
 
   registerStatusRoutes(app, dependencies.runtimeStatus);
+  registerPositionRiskRoutes(app, dependencies.monitoringRepository, dependencies.monitoringNowMs, (request,reply,status,error)=>
+    sendHttpError(request,reply,status,operationFailure('read-position-risk',error),{logDetail:true,fullLogMessage:true}));
 
   app.get('/api/exchanges', async () => ({
     exchanges: dependencies.registry.ids()

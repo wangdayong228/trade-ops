@@ -23,6 +23,7 @@ export function runtimeStatusFixture(options: { stopGate?: Promise<void>; listen
   const composition = composeService({
     env: {
       TRADING_EXCHANGES: 'bitget,okx',
+      TRADING_POSITION_RISK_ENABLED:'false',
       ...(options.databasePath === undefined ? {} : { TRADING_DATABASE_PATH: options.databasePath }),
       TRADING_BITGET_API_KEY: STATUS_SECRET,
       TRADING_BITGET_SECRET: 'test-bitget-secret',
@@ -31,6 +32,8 @@ export function runtimeStatusFixture(options: { stopGate?: Promise<void>; listen
       TRADING_OKX_SECRET: 'test-okx-secret',
       TRADING_OKX_PASSWORD: 'test-okx-passphrase'
     },
+    riskSourceFactory:()=>{throw new Error('status fixture must not construct enabled risk sources');},
+    notificationSender:{send:async()=>{throw new Error('status fixture must not send notifications');}},
     databaseFactory: () => database,
     gatewayFactory: (exchange) => new FakeExchangeGateway(exchange),
     fundingRateSourceFactory: () => sources,

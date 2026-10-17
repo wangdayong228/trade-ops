@@ -7,6 +7,7 @@ export interface DispatcherOptions {
   nowMs?:()=>number;monotonicMs?:()=>number;random?:()=>number;
   configured?:'READY'|'NOT_CONFIGURED'|'BLOCKED';atAllOnCritical?:boolean;
   configurationTag?:string;secretProvider?:()=>readonly string[];
+  canDispatch?:()=>boolean;
   currentMonitoringTrusted?:(strategyId:string|null,alert:HedgeAlert)=>boolean;
 }
 export class NotificationDispatcher {
@@ -41,6 +42,7 @@ export class NotificationDispatcher {
           result:{kind:'REJECTED',evidence:{check:'claim acknowledgement lost',actual:'control flow proved sender was not called; resume original queue'}}};this.savePending();}
         this.failedClaim=null;return;
       }
+      if(this.options.canDispatch&&!this.options.canDispatch())return;
       if(this.options.configured!==undefined&&this.options.configured!=='READY')return;
       const wall=this.nowMs(),monotonic=(this.options.monotonicMs??this.nowMs)();
       if(!Number.isFinite(wall)||!Number.isFinite(monotonic)||(this.observedMonotonic!==null&&monotonic<this.observedMonotonic))throw new Error(`notification clock check failed: expected finite nondecreasing times; actual wall=${wall}, monotonic=${monotonic}, previous=${this.observedMonotonic}`);

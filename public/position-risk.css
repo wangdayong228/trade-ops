@@ -1,0 +1,7 @@
+nav a { margin-right: 1rem; }
+[data-stale="true"] { border-left: 4px solid #c77c18; padding-left: 1rem; }
+#risk-message { white-space: pre-wrap; color: #a34a18; }
+#risk-detail { white-space: pre-wrap; overflow-wrap: anywhere; }
+.risk-row { border-bottom: 1px solid #9995; padding: .8rem 0; overflow-wrap: anywhere; }
+.risk-row p { margin: .3rem 0; }
+#risk-scope { font-size: .9rem; opacity: .85; }
