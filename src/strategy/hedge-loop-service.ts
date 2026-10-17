@@ -103,8 +103,7 @@ export class HedgeLoopService {
         const failure = await revalidatePendingStrategy(record, this.dependencies.preflight);
         this.assertOpen(id);
         if (failure !== undefined) {
-          this.invalidate(snapshot, failure);
-          throw failure;
+          throw this.invalidate(snapshot, failure);
         }
         try {
           this.dependencies.repository.commitLoopConfirmation(snapshot);
@@ -152,7 +151,9 @@ export class HedgeLoopService {
     if (latest.strategy.state === 'FAILED' || latest.strategy.state === 'HEDGE_INCOMPLETE') {
       const failure = loopFailure('HEDGE_LOOP_CHILD_FAILED', id, `batches.${latest.batchNumber}.state`,
         'reliably HEDGED', `${latest.strategy.state}:${latest.strategy.failureCode}`);
-      this.dependencies.repository.stopLoop(snapshot, this.projectFailure(failure));
+      const contextual = this.withLoopContext(snapshot, failure, latest.batchNumber,
+        latest.strategy.requestedBaseQuantity, latest.strategy.effectiveBaseQuantity);
+      this.dependencies.repository.stopLoop(snapshot, this.projectFailure(contextual));
       return;
     }
     // This also rejects contradictory local terminal facts before any exchange access.
@@ -200,7 +201,7 @@ export class HedgeLoopService {
   }
 
   private async nextPreview(snapshot: HedgeLoopSnapshot, quantity: string): Promise<PreflightResult> {
-    let preview: PreflightResult;
+    let preview: PreflightResult | undefined;
     let failure: TradeOpsError | undefined;
     try {
       preview = await this.dependencies.preflight.run({
@@ -222,12 +223,14 @@ export class HedgeLoopService {
     }
     this.assertOpen(snapshot.loop.id);
     if (failure !== undefined) {
-      try { this.dependencies.repository.stopLoop(snapshot, this.projectFailure(failure)); }
+      const contextual = this.withLoopContext(snapshot, failure, snapshot.batches.length + 1,
+        quantity, preview?.effectiveBaseQuantity);
+      try { this.dependencies.repository.stopLoop(snapshot, this.projectFailure(contextual)); }
       catch (error) {
         throw storageFailure(error, snapshot.loop.id, 'loop next batch preflight stop',
-          new AggregateError([failure, error], 'next batch preflight and persistence failed'));
+          new AggregateError([contextual, error], 'next batch preflight and persistence failed'));
       }
-      throw failure;
+      throw contextual;
     }
     return preview!;
   }
@@ -244,8 +247,7 @@ export class HedgeLoopService {
       const failure = await revalidatePendingStrategy(latest.strategy, this.dependencies.preflight);
       this.assertOpen(id);
       if (failure !== undefined) {
-        this.invalidate(snapshot, failure);
-        throw failure;
+        throw this.invalidate(snapshot, failure);
       }
       try { this.dependencies.repository.commitLoopConfirmation(snapshot); }
       catch (error) { throw this.blockStep(snapshot, 'confirm', latest.batchNumber, error); }
@@ -264,14 +266,21 @@ export class HedgeLoopService {
 
   private blockStep(snapshot: HedgeLoopSnapshot, step: 'append' | 'confirm' | 'execute', batch: number, error: unknown): TradeOpsError {
     const id = snapshot.loop.id;
-    const failure = createTradeOpsError({
+    const original = createTradeOpsError({
       code: step === 'execute' ? 'HEDGE_LOOP_CHILD_FAILED' : 'STORAGE_OPERATION_FAILED', phase: 'storage',
       subject: { type: 'hedge-loop', loopId: id, field: `advance.${step}.${batch}` },
       expected: `successful batch ${batch} ${step}`, actual: safeFailureCategory(error)
     }, undefined, { cause: error });
+    const target = snapshot.batches.find(candidate => candidate.batchNumber === batch)?.strategy;
+    const quantity = target?.requestedBaseQuantity ?? calculateLoopProgress(snapshot.loop.input.totalBaseQuantity,
+      snapshot.loop.input.batchBaseQuantity,
+      snapshot.batches.map(candidate => hedgedBaseQuantity(candidate.strategy, candidate.orders))).nextRequestedBaseQuantity!;
+    let failure = this.withLoopContext(snapshot, original, batch, quantity, target?.effectiveBaseQuantity);
     try {
       const current = this.readLoop(id);
       if (current.loop.state !== 'RUNNING' || (current.loop.issue !== null && !this.canResumeParent(current))) return failure;
+      const currentTarget = current.batches.find(candidate => candidate.batchNumber === batch)?.strategy;
+      failure = this.withLoopContext(current, original, batch, quantity, currentTarget?.effectiveBaseQuantity);
       const projected = this.projectFailure(failure);
       // Preserve the first occurrence of an identical failure instead of churning the parent version.
       const comparable = (detail: ErrorDetail | null) => detail === null ? null : { ...detail, occurredAt: undefined };
@@ -287,6 +296,40 @@ export class HedgeLoopService {
 
   private projectFailure(failure: TradeOpsError): ErrorDetail {
     return projectTradeOpsError(failure, this.dependencies.secretProvider?.() ?? [], false);
+  }
+
+  private withLoopContext(
+    snapshot: HedgeLoopSnapshot, failure: TradeOpsError, batchNumber: number,
+    requestedBaseQuantity: string, effectiveBaseQuantity?: string
+  ): TradeOpsError {
+    const completed = snapshot.batches.filter(batch => batch.strategy.state === 'HEDGED')
+      .map(batch => hedgedBaseQuantity(batch.strategy, batch.orders));
+    const progress = calculateLoopProgress(snapshot.loop.input.totalBaseQuantity,
+      snapshot.loop.input.batchBaseQuantity, completed);
+    const child = snapshot.batches.find(batch => batch.batchNumber === batchNumber)?.strategy;
+    const context = {
+      loopId: snapshot.loop.id, batchNumber,
+      ...(child === undefined ? {} : { strategyId: child.id }),
+      totalBaseQuantity: snapshot.loop.input.totalBaseQuantity,
+      completedBaseQuantity: progress.completedBaseQuantity,
+      remainingBaseQuantity: progress.remainingBaseQuantity,
+      requestedBaseQuantity,
+      ...(effectiveBaseQuantity === undefined ? {} : { effectiveBaseQuantity })
+    };
+    return createTradeOpsError({
+      code: failure.detail.code, phase: failure.detail.phase, subject: failure.detail.subject,
+      expected: failure.detail.expected, actual: failure.detail.actual, occurredAt: failure.detail.occurredAt,
+      evidence: {
+        type: 'HedgeLoopFailureContext',
+        message: `loopId=${context.loopId}; batchNumber=${batchNumber}`
+          + (child === undefined ? '' : `; strategyId=${child.id}`)
+          + `; T=${context.totalBaseQuantity}; C=${context.completedBaseQuantity}`
+          + `; R=${context.remainingBaseQuantity}; Q=${requestedBaseQuantity}`
+          + (effectiveBaseQuantity === undefined ? '' : `; E=${effectiveBaseQuantity}`),
+        body: JSON.stringify(context),
+        ...(failure.detail.evidence === undefined ? {} : { cause: failure.detail.evidence })
+      }
+    }, undefined, { cause: failure });
   }
 
   beginShutdown(): void {
@@ -329,20 +372,24 @@ export class HedgeLoopService {
     }
   }
 
-  private invalidate(snapshot: HedgeLoopSnapshot, failure: TradeOpsError): void {
+  private invalidate(snapshot: HedgeLoopSnapshot, failure: TradeOpsError): TradeOpsError {
     const id = snapshot.loop.id;
+    const latest = snapshot.batches.at(-1)!;
+    const contextual = this.withLoopContext(snapshot, failure, latest.batchNumber,
+      latest.strategy.requestedBaseQuantity, latest.strategy.effectiveBaseQuantity);
     let persisted: ErrorDetail;
     try {
-      persisted = projectTradeOpsError(failure, this.dependencies.secretProvider?.() ?? [], false);
+      persisted = this.projectFailure(contextual);
     } catch (error) {
       throw storageFailure(error, id, 'preflight invalidation evidence projection',
-        new AggregateError([failure, error], 'preflight failure and evidence projection failed'));
+        new AggregateError([contextual, error], 'preflight failure and evidence projection failed'));
     }
     try {
       this.dependencies.repository.invalidateLoopBatch(snapshot, persisted);
     } catch (error) {
       throw storageFailure(error, id, 'loop preflight invalidation',
-        new AggregateError([failure, error], 'preflight invalidation and persistence failed'));
+        new AggregateError([contextual, error], 'preflight invalidation and persistence failed'));
     }
+    return contextual;
   }
 }

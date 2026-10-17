@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
-import { createTradeOpsError, TradeOpsError, type ErrorCode } from '../../src/errors/trade-ops-error.js';
+import { createTradeOpsError, TradeOpsError, type ErrorCode, type ErrorDetail } from '../../src/errors/trade-ops-error.js';
+import type { ErrorEvidence } from '../../src/errors/error-evidence.js';
 import type { HedgeLoopRepository, HedgeLoopSnapshot } from '../../src/storage/hedge-loop-repository.js';
 import { ConfirmationService } from '../../src/strategy/confirmation-service.js';
 import { HedgeCoordinator } from '../../src/strategy/hedge-coordinator.js';
@@ -45,6 +46,90 @@ async function runningLoop(c: Awaited<ReturnType<typeof executingService>>, inpu
   await c.service.confirm(pending.loop.id);
   return c.repository.getLoop(pending.loop.id);
 }
+
+function loopFailureContext(detail: ErrorDetail): Record<string, unknown> {
+  function find(evidence: ErrorEvidence | undefined): ErrorEvidence | undefined {
+    if (evidence === undefined) return undefined;
+    if (evidence.type === 'HedgeLoopFailureContext') return evidence;
+    return find(evidence.cause) ?? evidence.errors?.map(find).find(item => item !== undefined);
+  }
+  const context = find(detail.evidence);
+  assert.ok(context, 'loop failure must include persisted parent/batch context');
+  assert.ok(context.body, 'loop failure context must contain the reliable quantity facts');
+  return JSON.parse(context.body) as Record<string, unknown>;
+}
+
+for (const kind of ['quantity', 'balance'] as const) {
+  test(`between-batch ${kind} failure preserves the next batch number and original check after a STOPPED reread`, async t => {
+    const c = await executingService(t);
+    const input = { ...LOOP_INPUT, totalBaseQuantity: kind === 'quantity' ? '1.01' : '2' };
+    const initial = await runningLoop(c, input);
+    await c.service.advance(initial.loop.id);
+    if (kind === 'balance') c.spot.freeUsdt = '0';
+    const quantity = kind === 'quantity' ? '0.01' : '1';
+    let original!: TradeOpsError;
+    await assert.rejects(c.preflight.run({ ...initial.batches[0]!.strategy.preflight,
+      requestedBaseQuantity: quantity }, 'confirmation'), error => {
+      assert.ok(error instanceof TradeOpsError);
+      original = error;
+      return true;
+    });
+    let returned!: TradeOpsError;
+    await assert.rejects(c.service.advance(initial.loop.id), error => {
+      assert.ok(error instanceof TradeOpsError);
+      returned = error;
+      assert.equal(error.detail.code, original.detail.code);
+      assert.deepEqual(error.detail.subject, original.detail.subject);
+      assert.equal(error.detail.expected, original.detail.expected);
+      assert.equal(error.detail.actual, original.detail.actual);
+      return true;
+    });
+    const expected = {
+      loopId: initial.loop.id, batchNumber: 2,
+      totalBaseQuantity: input.totalBaseQuantity, completedBaseQuantity: '1',
+      remainingBaseQuantity: quantity, requestedBaseQuantity: quantity
+    };
+    const reread = new SqliteStrategyRepository(c.database).getLoop(initial.loop.id);
+    assert.equal(reread.loop.state, 'STOPPED');
+    assert.equal(reread.batches.length, 1);
+    assert.deepEqual(loopFailureContext(reread.loop.issue!), expected);
+    assert.deepEqual(loopFailureContext(returned.detail), expected);
+    assert.equal(reread.loop.issue!.code, original.detail.code);
+    assert.deepEqual(reread.loop.issue!.subject, original.detail.subject);
+    assert.equal(reread.loop.issue!.expected, original.detail.expected);
+    assert.equal(reread.loop.issue!.actual, original.detail.actual);
+    assert.ok(returned.cause instanceof TradeOpsError);
+    assert.deepEqual(Object.keys(reread.loop.issue!).sort(), Object.keys({ ...original.detail, evidence: {} }).sort());
+    assert.equal(c.spot.createdRequests.length + c.contract.createdRequests.length, 2);
+  });
+}
+
+test('initial confirmation failure records its current parent, batch and child with exact quantity context', async t => {
+  const c = await executingService(t);
+  const pending = await c.service.create(LOOP_INPUT);
+  const child = pending.batches[0]!.strategy;
+  c.spot.freeUsdt = '0';
+  let returned!: TradeOpsError;
+  await assert.rejects(c.service.confirm(pending.loop.id), error => {
+    assert.ok(error instanceof TradeOpsError);
+    returned = error;
+    assert.equal(error.detail.code, 'BALANCE_INSUFFICIENT');
+    return true;
+  });
+  const snapshot = new SqliteStrategyRepository(c.database).getLoop(pending.loop.id);
+  const expected = { loopId: pending.loop.id, batchNumber: 1, strategyId: child.id,
+    totalBaseQuantity: '2', completedBaseQuantity: '0', remainingBaseQuantity: '2',
+    requestedBaseQuantity: '1', effectiveBaseQuantity: '1' };
+  assert.equal(snapshot.loop.state, 'STOPPED');
+  assert.deepEqual(loopFailureContext(snapshot.loop.issue!), expected);
+  assert.deepEqual(loopFailureContext(returned.detail), expected);
+  assert.deepEqual(snapshot.batches[0]!.strategy.preflightFailure, snapshot.loop.issue);
+  assert.ok(returned.cause instanceof TradeOpsError);
+  assert.deepEqual(returned.detail.subject, returned.cause.detail.subject);
+  assert.equal(returned.detail.expected, returned.cause.detail.expected);
+  assert.equal(returned.detail.actual, returned.cause.detail.actual);
+  assertNoOrders(c);
+});
 
 test('advance executes only the current batch and advances later by its actual equal fills', async t => {
   const c = await executingService(t);
@@ -261,12 +346,16 @@ test('execution diagnostics survive no-op coordinator success, repeat without ve
   } });
   await assert.rejects(failing.advance(initial.loop.id), error => {
     assert.ok(error instanceof TradeOpsError);
-    assert.equal(error.cause, original);
+    assert.ok(error.cause instanceof TradeOpsError);
+    assert.equal(error.cause.cause, original);
+    assert.equal(loopFailureContext(error.detail).strategyId, initial.batches[0]!.strategy.id);
     return true;
   });
   const blocked = c.repository.getLoop(initial.loop.id);
   assert.equal(blocked.loop.issue?.subject.type, 'hedge-loop');
   assert.match(JSON.stringify(blocked.loop.issue), /synthetic child persistence unavailable/);
+  assert.equal(loopFailureContext(blocked.loop.issue!).batchNumber, 1);
+  assert.equal(loopFailureContext(blocked.loop.issue!).strategyId, initial.batches[0]!.strategy.id);
   await assert.rejects(failing.advance(initial.loop.id));
   assert.equal(c.repository.getLoop(initial.loop.id).loop.version, blocked.loop.version);
   const noop = new candidate.HedgeLoopService({ ...c, coordinator: { async confirmAndExecute() {} } });
@@ -349,6 +438,11 @@ test('second preflight rejects drift after next-batch append and atomically stop
   assert.equal(snapshot.loop.state, 'STOPPED');
   assert.equal(snapshot.batches[1]!.strategy.state, 'PREFLIGHT_INVALIDATED');
   assert.deepEqual(snapshot.batches[1]!.strategy.preflightFailure, snapshot.loop.issue);
+  assert.deepEqual(loopFailureContext(snapshot.loop.issue!), {
+    loopId: initial.loop.id, batchNumber: 2, strategyId: snapshot.batches[1]!.strategy.id,
+    totalBaseQuantity: '2', completedBaseQuantity: '1', remainingBaseQuantity: '1',
+    requestedBaseQuantity: '1', effectiveBaseQuantity: '1'
+  });
   await c.service.advance(initial.loop.id);
   await c.service.recover();
   assert.equal(c.spot.createdRequests.length + c.contract.createdRequests.length, 2);
@@ -371,6 +465,8 @@ for (const terminal of ['FAILED', 'HEDGE_INCOMPLETE'] as const) {
     snapshot = c.repository.getLoop(initial.loop.id);
     assert.equal(snapshot.loop.state, 'STOPPED');
     assert.equal(snapshot.loop.issue?.code, 'HEDGE_LOOP_CHILD_FAILED');
+    assert.equal(loopFailureContext(snapshot.loop.issue!).batchNumber, 1);
+    assert.equal(loopFailureContext(snapshot.loop.issue!).strategyId, initial.batches[0]!.strategy.id);
     const sends = c.spot.createdRequests.length + c.contract.createdRequests.length;
     await c.service.advance(initial.loop.id);
     await c.service.recover();
@@ -650,7 +746,11 @@ test('a failed invalidation preserves business and persistence causes without ac
     failure('STORAGE_OPERATION_FAILED')(error);
     const causes = (error as Error).cause;
     assert.ok(causes instanceof AggregateError);
-    assert.deepEqual(causes.errors, [business, persistence]);
+    assert.equal(causes.errors.length, 2);
+    assert.ok(causes.errors[0] instanceof TradeOpsError);
+    assert.equal(causes.errors[0].cause, business);
+    assert.equal(causes.errors[1], persistence);
+    assert.equal(loopFailureContext(causes.errors[0].detail).batchNumber, 1);
     return true;
   });
   assert.deepEqual(c.repository.getLoop(snapshot.loop.id), snapshot);
@@ -698,11 +798,28 @@ test('stored failure evidence is projected with synthetic secrets before combine
   const c = await service(t);
   const snapshot = await c.service.create(LOOP_INPUT);
   const rejected = createTradeOpsError({ code: 'BALANCE_INSUFFICIENT', phase: 'confirmation',
-    subject: { type: 'account', exchangeId: 'okx', symbol: LOOP_SYMBOL, field: 'freeUsdt' }, expected: 'at least 100', actual: 'synthetic-only-secret' });
+    subject: { type: 'account', exchangeId: 'okx', symbol: LOOP_SYMBOL, field: 'freeUsdt' }, expected: 'at least 100', actual: 'synthetic-only-secret',
+    evidence: { type: 'SyntheticBalanceResponse', message: 'synthetic balance endpoint unavailable',
+      status: 503, body: 'balance diagnostic synthetic-only-secret' }
+  }, undefined, { cause: new Error('synthetic original balance request failure') });
   const secured = await service(t, { repository: c.repository, preflight: { async run() { throw rejected; } }, secretProvider: () => ['synthetic-only-secret'] });
-  await assert.rejects(secured.service.confirm(snapshot.loop.id), error => error === rejected);
+  await assert.rejects(secured.service.confirm(snapshot.loop.id), error => {
+    assert.ok(error instanceof TradeOpsError);
+    assert.equal(error.cause, rejected);
+    assert.equal(error.detail.code, rejected.detail.code);
+    assert.deepEqual(error.detail.subject, rejected.detail.subject);
+    assert.equal(error.detail.expected, rejected.detail.expected);
+    assert.equal(error.detail.actual, rejected.detail.actual);
+    assert.equal(error.detail.occurredAt, rejected.detail.occurredAt);
+    assert.equal(loopFailureContext(error.detail).strategyId, snapshot.batches[0]!.strategy.id);
+    return true;
+  });
   const persisted = c.repository.getLoop(snapshot.loop.id);
   assert.doesNotMatch(JSON.stringify(persisted.loop.issue), /synthetic-only-secret/);
+  assert.match(JSON.stringify(persisted.loop.issue), /synthetic original balance request failure/);
+  assert.match(JSON.stringify(persisted.loop.issue), /synthetic balance endpoint unavailable/);
+  assert.match(JSON.stringify(persisted.loop.issue), /503/);
+  assert.equal(loopFailureContext(persisted.loop.issue!).batchNumber, 1);
   assert.equal(persisted.loop.state, 'STOPPED');
   assertNoOrders(c);
 });
