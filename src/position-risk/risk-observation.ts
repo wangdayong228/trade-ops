@@ -25,6 +25,7 @@ export interface RiskSubject {
 }
 export interface RiskObservation {
   exchangeId: RiskExchangeId; accountAlias: string; generation: number; observedAtMs: number;
+  accountMode: string | null;
   completePositions: boolean; subjects: readonly RiskSubject[];
   sourceStates: readonly {part: RiskPart; state: MetricState; lastSuccessAtMs: number | null; reason: string | null}[];
 }
@@ -46,7 +47,7 @@ export function normalizeRiskReads(reads: readonly RawRiskRead[]): RiskObservati
   return {exchangeId:first.exchangeId, accountAlias:first.accountAlias, generation:first.generation, observedAtMs, ...normalized};
 }
 
-export type NormalizedRisk = Pick<RiskObservation, 'completePositions'|'subjects'|'sourceStates'>;
+export type NormalizedRisk = Pick<RiskObservation, 'completePositions'|'subjects'|'sourceStates'|'accountMode'>;
 export function record(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }

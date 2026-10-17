@@ -61,5 +61,8 @@ export function normalizeBitgetReads(reads: readonly RawRiskRead[]): NormalizedR
     for(const m of metrics) if(!['VALID','NOT_APPLICABLE'].includes(m.state)) fault(m.ruleId==='BITGET_ADL'?'adl':'positions',m.reason!);
     subjects.push({key,scope:'POSITION',exchangeId:'bitget',accountAlias:pr!.accountAlias,product:'USDT-FUTURES',symbol:row.symbol as string,marginCoin:'USDT',mode:row.marginMode as string,side:row.holdSide as 'long'|'short',quantity:total,quantityUnit:'base',markPrice:mark,liquidationPrice:liq,metrics});
   }
-  return {completePositions, subjects, sourceStates};
+  const positionModes = new Set((rows ?? []).filter(r => decimalText(r.total) !== null && new Decimal(r.total as string).gt(0)).map(r=>String(r.posMode)));
+  if (positionModes.size > 1) { completePositions=false; fault('positions','Bitget 持仓模式冲突：同一账户返回多个 posMode'); }
+  const accountMode = supported && positionModes.size <= 1 ? `single/${[...positionModes][0] ?? 'empty'}` : null;
+  return {completePositions, subjects, sourceStates, accountMode};
 }

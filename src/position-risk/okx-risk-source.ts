@@ -61,5 +61,5 @@ export function normalizeOkxReads(reads: readonly RawRiskRead[]): NormalizedRisk
     const accountAlias=reads[0]!.accountAlias;
     subjects.push({key:subjectKey(['okx',accountAlias,'POOL',String(acctLv),acctLv==='2'?'USDT':'ACCOUNT']),scope:'POOL',exchangeId:'okx',accountAlias,product:'SWAP',symbol:null,marginCoin:acctLv==='2'?'USDT':'ACCOUNT',mode:`acctLv=${String(acctLv)}`,side:null,quantity:null,quantityUnit:null,markPrice:null,liquidationPrice:null,metrics:[m]});
   }
-  return {completePositions,subjects,sourceStates};
+  return {completePositions,subjects,sourceStates,accountMode:supported?`${String(acctLv)}/${String(config?.posMode)}`:null};
 }
