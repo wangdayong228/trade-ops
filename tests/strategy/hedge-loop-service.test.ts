@@ -628,7 +628,18 @@ test('a poisoned shared repository refuses parent and child recovery without a b
     if (failed && /SELECT/iu.test(sql)) throw new Error('synthetic rollback verification unavailable');
     return prepare(sql);
   }) as typeof c.database.prepare;
-  await assert.rejects(c.service.advance(initial.loop.id));
+  await assert.rejects(c.service.advance(initial.loop.id), error => {
+    assert.ok(error instanceof TradeOpsError);
+    const projected = JSON.stringify(projectTradeOpsError(error));
+    assert.match(projected, /synthetic rollback verification unavailable/);
+    assert.match(projected, /synthetic loop update failure/);
+    assert.deepEqual(loopFailureContext(error.detail), {
+      loopId: initial.loop.id, batchNumber: 2,
+      totalBaseQuantity: '2', completedBaseQuantity: '1', remainingBaseQuantity: '1',
+      requestedBaseQuantity: '1', effectiveBaseQuantity: '1'
+    });
+    return true;
+  });
   c.database.prepare = prepare;
   await assert.rejects(c.service.recover(), /rollback/iu);
   const Monitor = OrderMonitor as unknown as new (...args: unknown[]) => OrderMonitor;
@@ -1081,6 +1092,52 @@ test('a failed invalidation preserves business and persistence causes without ac
     assert.equal(causes.errors[0].cause, business);
     assert.equal(causes.errors[1], persistence);
     assert.equal(loopFailureContext(causes.errors[0].detail).batchNumber, 1);
+    return true;
+  });
+  assert.deepEqual(c.repository.getLoop(snapshot.loop.id), snapshot);
+  assertChildUnlocked(snapshot.batches[0]!.strategy.id);
+  assertNoOrders(c);
+});
+
+test('a trusted invalidation persistence failure preserves its exact fields and aggregate original causes', async t => {
+  const c = await service(t);
+  const snapshot = await c.service.create(LOOP_INPUT);
+  const business = createTradeOpsError({ code: 'BALANCE_INSUFFICIENT', phase: 'confirmation',
+    subject: { type: 'account', exchangeId: 'okx', symbol: LOOP_SYMBOL, field: 'balance' },
+    expected: 'at least 100', actual: '0' });
+  const original = new Error('synthetic parent update failed');
+  const persistence = createTradeOpsError({ code: 'STORAGE_TRANSITION_REJECTED', phase: 'storage',
+    subject: { type: 'database', table: 'hedge_loops', recordId: snapshot.loop.id, field: 'rollback' },
+    expected: 'verified rollback with intact original rows', actual: 'synthetic verification read unavailable',
+    occurredAt: '2026-10-17T01:02:03.000Z',
+    evidence: { type: 'SyntheticRollbackFailure', message: 'synthetic rollback verification read unavailable',
+      status: 500, body: 'synthetic original row verification failed' }
+  }, undefined, { cause: original });
+  const secured = await service(t, { repository: c.repository, preflight: { async run() { throw business; } } });
+  c.repository.invalidateLoopBatch = () => { throw persistence; };
+  await assert.rejects(secured.service.confirm(snapshot.loop.id), error => {
+    assert.ok(error instanceof TradeOpsError);
+    assert.equal(error.detail.code, persistence.detail.code);
+    assert.equal(error.detail.phase, persistence.detail.phase);
+    assert.deepEqual(error.detail.subject, persistence.detail.subject);
+    assert.equal(error.detail.expected, persistence.detail.expected);
+    assert.equal(error.detail.actual, persistence.detail.actual);
+    assert.equal(error.detail.occurredAt, persistence.detail.occurredAt);
+    assert.deepEqual(error.detail.evidence?.cause, persistence.detail.evidence);
+    assert.equal(loopFailureContext(error.detail).strategyId, snapshot.batches[0]!.strategy.id);
+    const retained = error.cause;
+    assert.ok(retained instanceof TradeOpsError);
+    assert.deepEqual(retained.detail, persistence.detail);
+    assert.ok(retained.cause instanceof AggregateError);
+    assert.equal(retained.cause.errors.length, 2);
+    assert.ok(retained.cause.errors[0] instanceof TradeOpsError);
+    assert.equal(retained.cause.errors[0].cause, business);
+    assert.equal(retained.cause.errors[1], persistence);
+    assert.equal(retained.cause.errors[1].cause, original);
+    const projected = JSON.stringify(projectTradeOpsError(error));
+    assert.match(projected, /synthetic rollback verification read unavailable/);
+    assert.match(projected, /synthetic parent update failed/);
+    assert.match(projected, /余额充足性检查失败/);
     return true;
   });
   assert.deepEqual(c.repository.getLoop(snapshot.loop.id), snapshot);

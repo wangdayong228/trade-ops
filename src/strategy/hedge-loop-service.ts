@@ -41,7 +41,13 @@ function storageFailure(error: unknown, loopId: string, operation: string, cause
     trusted = candidate.detail.phase === 'storage' ? candidate : phased;
   } catch { /* Untrusted failures are classified without inspecting their properties. */ }
   if (trusted !== undefined) {
-    return cause === error ? trusted : createTradeOpsError(trusted.detail, undefined, { cause });
+    if (cause === error) return trusted;
+    const detail = trusted.detail;
+    return createTradeOpsError({
+      code: detail.code, phase: detail.phase, subject: detail.subject,
+      expected: detail.expected, actual: detail.actual, occurredAt: detail.occurredAt,
+      ...(detail.evidence === undefined ? {} : { evidence: detail.evidence })
+    }, undefined, { cause });
   }
   return createTradeOpsError({
     code: 'STORAGE_OPERATION_FAILED', phase: 'storage',
