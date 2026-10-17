@@ -97,6 +97,7 @@ export interface StrategyOrderPlan {
 export interface StrategyRepository {
   createPending(preflight: PreflightResult): StrategyRecord;
   getStrategy(id: string): StrategyRecord;
+  getLoopIdForStrategy(strategyId: string): string | null;
   confirmPreflight(expected: Readonly<StrategyRecord>): void;
   invalidatePreflight(
     expected: Readonly<StrategyRecord>,

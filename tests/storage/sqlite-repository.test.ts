@@ -1340,7 +1340,7 @@ test('enables foreign keys for every repository connection', (t) => {
   assert.equal(database.pragma('foreign_keys', { simple: true }), 1);
 });
 
-test('creates a fresh file database in WAL before installing v3 schema', (t) => {
+test('creates a fresh file database in WAL before installing v4 schema', (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'trade-ops-schema-'));
   const database = new Database(join(directory, 'strategies.sqlite'));
   t.after(() => {
@@ -1356,7 +1356,7 @@ test('creates a fresh file database in WAL before installing v3 schema', (t) => 
   );
   assert.deepEqual(database.prepare(`
     SELECT singleton, version FROM strategy_schema_metadata
-  `).all(), [{ singleton: 1, version: 3 }]);
+  `).all(), [{ singleton: 1, version: 4 }]);
   assert.deepEqual(
     (database.prepare('PRAGMA table_info(strategies)').all() as Array<{
       name: string;
@@ -1442,7 +1442,7 @@ test('repair: classifies a thrown foreign-key restoration failure as startup sto
 
   const error = captureError(() => new SqliteStrategyRepository(database));
 
-  assert.equal(strategySchemaVersion(database), 3);
+  assert.equal(strategySchemaVersion(database), 4);
   assertStartupStorageError(
     error,
     /(?:restore|enable).*foreign|foreign.*(?:restore|enable)/i,
@@ -1487,7 +1487,7 @@ test('repair: rejects an unverified foreign-key restoration as startup storage f
 
   const error = captureError(() => new SqliteStrategyRepository(database));
 
-  assert.equal(strategySchemaVersion(database), 3);
+  assert.equal(strategySchemaVersion(database), 4);
   assert.equal(originalPragma('foreign_keys', { simple: true }), 1);
   assertStartupStorageError(
     error,
@@ -1548,7 +1548,7 @@ test('repair: preserves the primary v3 migration failure when foreign-key restor
   assert.equal(originalPragma('foreign_keys', { simple: true }), 1);
   assertStartupStorageError(
     error,
-    /^migrate-v2-to-v3$/,
+    /^migrate-v2-to-v4$/,
     [restoreMarker],
     'object-failure'
   );
@@ -1595,7 +1595,7 @@ for (const fixture of [
     safeIntegers: true
   }
 ] as const) {
-  test(`migrates pinned ${fixture.name} v2 schema to v3 without rebuilding protected tables`, (t) => {
+  test(`migrates pinned ${fixture.name} v2 schema to v4 without rebuilding protected tables`, (t) => {
     const database = new Database(':memory:');
     t.after(() => database.close());
     if (fixture.safeIntegers) database.defaultSafeIntegers(true);
@@ -1605,7 +1605,7 @@ for (const fixture of [
 
     const repository = new SqliteStrategyRepository(database);
 
-    const expectedVersion = fixture.safeIntegers ? 3n : 3;
+    const expectedVersion = fixture.safeIntegers ? 4n : 4;
     assert.deepEqual(database.prepare(`
       SELECT singleton, version FROM strategy_schema_metadata
     `).get(), {
@@ -1909,7 +1909,7 @@ for (const inactiveCheck of [
     assert.equal(legacyFingerprint(database), before);
     assert.deepEqual(database.prepare(`
       SELECT singleton, version FROM strategy_schema_metadata
-    `).all(), [{ singleton: 1, version: 3 }]);
+    `).all(), [{ singleton: 1, version: 4 }]);
     assert.deepEqual(database.prepare(`
       SELECT submission_disposition, submission_failure_code
       FROM strategy_orders
@@ -2010,7 +2010,7 @@ test('rejects migrated v1 evidence trigger with a case-changed quoted literal', 
   assert.equal(legacyFingerprint(database), before);
   assert.deepEqual(database.prepare(`
     SELECT singleton, version FROM strategy_schema_metadata
-  `).all(), [{ singleton: 1, version: 3 }]);
+  `).all(), [{ singleton: 1, version: 4 }]);
   assert.deepEqual(database.prepare(`
     SELECT submission_disposition, submission_failure_code
     FROM strategy_orders
@@ -2088,7 +2088,7 @@ test('rejects migrated v1 schema with an expanded submission failure-code allowl
   assert.equal(legacyFingerprint(database), before);
   assert.deepEqual(database.prepare(`
     SELECT singleton, version FROM strategy_schema_metadata
-  `).all(), [{ singleton: 1, version: 3 }]);
+  `).all(), [{ singleton: 1, version: 4 }]);
   assert.deepEqual(database.prepare(`
     SELECT submission_disposition, submission_failure_code
     FROM strategy_orders
@@ -2199,7 +2199,7 @@ for (const missingForeignKey of [
   });
 }
 
-for (const generation of ['v2', 'v3', 'v1'] as const) {
+for (const generation of ['v2', 'v4', 'v1'] as const) {
   for (const drift of ORDER_EVENTS_DDL_DRIFTS) {
     test(`repair: rejects ${generation} ${drift.name} order_events DDL drift without modifying evidence`, (t) => {
       const directory = mkdtempSync(join(
@@ -2216,7 +2216,7 @@ for (const generation of ['v2', 'v3', 'v1'] as const) {
       if (generation === 'v2') {
         database.exec(V2_FRESH_SCHEMA_SQL);
         seedV2MigrationCoverage(database);
-      } else if (generation === 'v3') {
+      } else if (generation === 'v4') {
         const repository = new SqliteStrategyRepository(database);
         const strategyId = repository.createPending(preflight()).id;
         assert.equal(repository.claimForExecution(strategyId), true);
@@ -2283,7 +2283,7 @@ for (const generation of ['v2', 'v3', 'v1'] as const) {
       } else {
         assert.equal(
           strategySchemaVersion(database),
-          generation === 'v2' ? 2 : 3
+          generation === 'v2' ? 2 : 4
         );
       }
     });
@@ -3005,7 +3005,7 @@ test('rejects migration inside an external transaction without taking ownership 
   }
 });
 
-test('constructs a v3 repository twice without changing migrated data', (t) => {
+test('constructs a v4 repository twice without changing migrated data', (t) => {
   const database = legacyDatabase(t);
   seedLegacyExecutingStrategy(database, 'legacy-strategy');
   seedLegacyPlannedOrder(database, 'legacy-strategy', 'planned-order');
@@ -3022,7 +3022,7 @@ test('constructs a v3 repository twice without changing migrated data', (t) => {
   assert.throws(() => second.listOrders('legacy-strategy'), /GTC requires terminal market evidence/);
   assert.deepEqual(database.prepare(`
     SELECT singleton, version FROM strategy_schema_metadata
-  `).all(), [{ singleton: 1, version: 3 }]);
+  `).all(), [{ singleton: 1, version: 4 }]);
   assert.deepEqual(database.prepare('PRAGMA foreign_key_check').all(), []);
 });
 
@@ -3207,7 +3207,7 @@ test('repair: rolls v2 migration back after completed v3 DDL', (t) => {
   assert.equal(database.pragma('foreign_keys', { simple: true }), 1);
   assertStartupStorageError(
     error,
-    /^migrate-v2-to-v3$/,
+    /^migrate-v2-to-v4$/,
     [migrationMarker]
   );
 });
@@ -3291,7 +3291,7 @@ test('repair: rolls v1 migration chain back after completed v3 DDL', (t) => {
   assert.equal(database.pragma('foreign_keys', { simple: true }), 1);
   assertStartupStorageError(
     error,
-    /^migrate-v1-to-v3$/,
+    /^migrate-v1-to-v4$/,
     [migrationMarker]
   );
 });
@@ -5509,3 +5509,33 @@ test('poisons on rollback state mismatch and retains the original operation caus
   assert.strictEqual(captureError(() => repository.getStrategy(pending.id)), error);
   assert.strictEqual(captureError(() => repository.listRecoverable()), error);
 });
+
+for (const source of ['v1', 'v2'] as const) {
+  test(`v4 final-stage failure restores complete original ${source} schema, raw evidence and funding data`, t => {
+    const database = source === 'v1' ? legacyDatabase(t) : new Database(':memory:');
+    if (source === 'v2') { t.after(() => database.close()); database.exec(V2_FRESH_SCHEMA_SQL); seedV2MigrationCoverage(database); }
+    else {
+      seedLegacyExecutingStrategy(database, 'v4-rollback-original');
+      seedLegacyPlannedOrder(database, 'v4-rollback-original', 'v4-original-planned');
+      seedLegacyObservedOrder(database, 'v4-rollback-original', 'v4-original-observed');
+      seedFundingMigrationCoverage(database);
+    }
+    const before = strategyDatabaseFingerprint(database);
+    const originalExec = database.exec.bind(database);
+    let finalPhaseReached = false;
+    t.mock.method(database, 'exec', (sql: string): Database.Database => {
+      const result = originalExec(sql);
+      if (sql.includes('CREATE TABLE hedge_loops')) {
+        assert.equal(strategySchemaVersion(database), 4);
+        finalPhaseReached = true;
+        throw new Error('synthetic v4 final-phase failure');
+      }
+      return result;
+    });
+    assert.throws(() => new SqliteStrategyRepository(database));
+    assert.equal(finalPhaseReached, true);
+    assert.equal(strategyDatabaseFingerprint(database), before);
+    assert.equal(database.inTransaction, false);
+    assert.equal(database.pragma('foreign_keys', { simple: true }), 1);
+  });
+}

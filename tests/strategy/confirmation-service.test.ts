@@ -211,6 +211,8 @@ class ControlledRepository implements StrategyRepository {
 
   constructor(public record: StrategyRecord) {}
 
+  getLoopIdForStrategy(_strategyId: string): string | null { return null; }
+
   createPending(_preflight: PreflightResult): StrategyRecord {
     this.forbiddenCalls.push('createPending');
     return forbidden('createPending');
