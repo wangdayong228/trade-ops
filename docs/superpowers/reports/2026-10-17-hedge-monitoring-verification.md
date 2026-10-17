@@ -103,3 +103,27 @@
 未知投递按 C 重试可能重复；接收仅证明钉钉接收，不证明已读。进程整体停止或事件循环卡死仍需独立外部探活。监控记录本期不自动清理，需随业务 SQLite 备份并关注容量；列表不读取全部事件/冻结通知历史，但全局摘要仍需读取任务当前事实。
 
 首次交付时工作分支与未提交修改保留在上述 worktree，供直接审阅。后续本地合并另有用户授权；发布与真实机器人联调仍不在本次操作范围。
+
+## 本地 main 集成与复验
+
+2026-10-17，按用户“合并到 main”的授权提交功能 `894b796`（`feat(hedge): add progress monitoring and DingTalk alerts`），从 `8650599` 快进合并到本地 `main`，没有推送或部署。合并后源码、前端、测试及依赖声明与已审查的功能提交一致。验证完成后已移除本次功能 worktree 和已合并的功能分支；其他两个 worktree 保留。
+
+主工作区另外 8 份串行对冲、持仓风险监控及可行性文档保持原内容，SHA256 核对 8 / 8 一致，未纳入本次提交。与本功能重叠的规范和设计旧稿已核对由实施版覆盖，原件备份在 stash `e99fbee5dbf8547e91b02169ab5c2eac9aafff58`（`backup: main hedge-monitoring drafts before local merge`）；没有把旧稿重新覆盖到实施文档。
+
+| 命令 / 检查 | 退出状态 | 关键输出 / 证据 |
+| --- | --- | --- |
+| 功能 worktree：`PATH=/Users/dayong/.nvm/versions/node/v20.19.4/bin:$PATH npm test` | 0 | 合并前 1991 / 1991 通过；`/tmp/hedge-monitoring-premerge-test.log` |
+| 主工作区：`git merge --ff-only feat/hedge-monitoring` | 0 | `Updating 8650599..894b796`、`Fast-forward` |
+| 主工作区：`PATH=/Users/dayong/.nvm/versions/node/v20.19.4/bin:$PATH npm run build` | 0 | `tsc -p tsconfig.json`；`/tmp/hedge-monitoring-main-build.log` |
+| 主工作区：`PATH=/Users/dayong/.nvm/versions/node/v20.19.4/bin:$PATH npm test` | 0 | tests / pass = 1991，fail / skipped / cancelled = 0；`/tmp/hedge-monitoring-main-test.log` |
+| `git diff --check`；`git diff --exit-code 894b796 -- src public tests package.json package-lock.json` | 各 0 | 无空白错误；集成未改变已验证的源码、页面、测试或依赖 |
+
+集成增量一致性复核：
+
+- ✅ 会话：已执行用户要求的本地合并；没有引入新方案，未推送或部署，未触及真实交易所、配置、数据库或钉钉。
+- ✅ 文档内部：Plan、decision trace 和本报告均区分首次交付状态与后续合并授权，最新集成结果一致。
+- ✅ 跨文件：功能提交与主工作区源码、页面、测试一致，沿用前述完整行为审查和调用合同结论；提交说明与实际功能范围一致。
+- ✅ 配置：集成没有新增或改变配置及默认值，仍沿用已核验的单一模板和三项钉钉配置。
+- ✅ 文档与验证：README 的 build/test 在主工作区通过；API 和操作说明对应同一功能树，真实部署及通知联调边界不变。
+
+计划复核：重新完整读取 Plan，共 57 项，原已勾选 57，本次新增 0，未完成 0；11 个 Task 的证据仍适用于本次快进集成。增量一致性结论：通过。
