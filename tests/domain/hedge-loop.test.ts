@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Decimal } from 'decimal.js';
-import { TradeOpsError } from '../../src/errors/trade-ops-error.js';
+import { projectTradeOpsError, TradeOpsError } from '../../src/errors/trade-ops-error.js';
 
 const MODULE = '../../src/domain/hedge-loop.js';
 interface Progress {
@@ -111,6 +111,51 @@ test('rejects malformed input fields and additional keys before using them', asy
   assert.throws(() => calculateLoopProgress('1', '1', new Array<string>(1)), TradeOpsError);
   assert.throws(() => calculateLoopProgress('1', '1', ['1'.repeat(1_000_001)]), TradeOpsError);
   assert.equal(calculateLoopProgress('1'.repeat(256), '1', []).completedBatches, 0);
+});
+
+test('identifies each unknown field without reading its value or invoking accessors', async () => {
+  const { validateHedgeLoopInput } = await domain();
+  let reads = 0;
+  const value = {
+    toJSON(): never { reads += 1; throw new Error('synthetic-unknown-value'); },
+    toString(): never { reads += 1; throw new Error('synthetic-unknown-value'); }
+  };
+  const failures: string[] = [];
+  for (const key of ['unexpectedA', 'unexpectedB']) {
+    const input = { ...INPUT };
+    Object.defineProperty(input, key, key === 'unexpectedA'
+      ? { value, enumerable: true }
+      : { get(): never { reads += 1; throw new Error('synthetic-unknown-value'); }, enumerable: true });
+    assert.throws(() => validateHedgeLoopInput(input), (error) => {
+      assert.ok(error instanceof TradeOpsError);
+      assert.equal(error.detail.code, 'REQUEST_FIELD_INVALID');
+      assert.deepEqual(error.detail.subject, { type: 'request', field: 'body' });
+      const rendered = JSON.stringify(error.detail);
+      assert.ok(rendered.includes(key));
+      assert.equal(rendered.includes('synthetic-unknown-value'), false);
+      failures.push(rendered);
+      return true;
+    });
+  }
+  assert.equal(reads, 0);
+  assert.notEqual(failures[0], failures[1]);
+});
+
+test('keeps long unknown field names in evidence and applies existing secret projection', async () => {
+  const { validateHedgeLoopInput } = await domain();
+  const secret = 'synthetic-unknown-key-secret';
+  const key = `unexpected-${'k'.repeat(2100)}-${secret}`;
+  assert.throws(() => validateHedgeLoopInput({ ...INPUT, [key]: 'synthetic-unread-value' }), (error) => {
+    assert.ok(error instanceof TradeOpsError);
+    assert.ok(typeof error.detail.actual === 'string' && error.detail.actual.length <= 2000);
+    assert.ok(error.detail.evidence?.message.includes(key));
+    const projected = projectTradeOpsError(error, [secret], false);
+    const rendered = JSON.stringify(projected);
+    assert.equal(rendered.includes(secret), false);
+    assert.equal(rendered.includes('synthetic-unread-value'), false);
+    assert.ok(projected.evidence?.message.includes('k'.repeat(2100)));
+    return true;
+  });
 });
 
 test('can consume canonical completion evidence wider than stored scalar text', async () => {

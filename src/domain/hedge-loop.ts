@@ -57,8 +57,9 @@ export function validateHedgeLoopInput(input: unknown): HedgeLoopInput {
     return invalid('body', 'plain loop input object', 'custom prototype');
   }
   const keys = Reflect.ownKeys(input);
-  if (keys.some((key) => typeof key !== 'string' || !INPUT_FIELDS.includes(key as typeof INPUT_FIELDS[number]))) {
-    return invalid('body', 'only the six defined loop input fields', 'unexpected fields');
+  const unknownKey = keys.find((key) => typeof key !== 'string' || !INPUT_FIELDS.includes(key as typeof INPUT_FIELDS[number]));
+  if (unknownKey !== undefined) {
+    return invalid('body', 'only the six defined loop input fields', typeof unknownKey === 'symbol' ? String(unknownKey) : unknownKey);
   }
   const data: Record<string, unknown> = {};
   for (const field of INPUT_FIELDS) {
