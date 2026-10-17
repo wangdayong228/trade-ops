@@ -97,3 +97,8 @@ test('safe margin never suppresses an independent high ADL alert',()=>{
  const o=normalizeRiskReads(okxRawReads({mgnMode:'isolated',mgnRatio:'5',liqPx:'200',adl:'5'}));
  assert.equal(evaluateRisk([],o,policy).filter(t=>t.state.subjectScope==='POSITION').map(t=>t.state.ruleId).join(','),'OKX_ADL');
 });
+test('a threshold version change requires two recovery samples under the new version',()=>{
+ let previous=states([],observation('OKX_MARGIN','1.1',1));previous=states(previous,observation('OKX_MARGIN','1.8',2));
+ const changed={...policy,version:'new-threshold-version'};const first=evaluateRisk(previous,observation('OKX_MARGIN','1.8',3),changed)[0]!;
+ assert.equal(first.state.active,true);assert.equal(first.state.recoveryCount,1);assert.equal(evaluateRisk([first.state],observation('OKX_MARGIN','1.8',4),changed)[0]?.kind,'END');
+});

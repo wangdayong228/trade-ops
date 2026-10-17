@@ -74,7 +74,7 @@ function compareMetric(subject:RiskSubject,metric:RiskMetric,threshold:string):n
 }
 
 function advance(old:AlertState, observation:RiskObservation,evidence:AlertState['evidence'],target:AlertState['recoveryTarget'],severity:RiskSeverity|null):AlertTransition {
-  const recoveryCount = target === null ? 0 : target === old.recoveryTarget && observation.generation === old.lastGeneration+1 ? old.recoveryCount+1 : 1;
+  const recoveryCount = target === null ? 0 : target === old.recoveryTarget && evidence.policyVersion === old.evidence.policyVersion && observation.generation === old.lastGeneration+1 ? old.recoveryCount+1 : 1;
   const state:AlertState={...old,evidence,lastObservedAtMs:observation.observedAtMs,lastGeneration:observation.generation,recoveryCount,recoveryTarget:target};
   let kind:AlertTransition['kind']='UPDATE';
   if (severity === 'CRITICAL' && old.severity === 'WARNING') {kind='UPGRADE';state.severity='CRITICAL';state.highestSeverity='CRITICAL';state.recoveryCount=0;state.recoveryTarget=null;}

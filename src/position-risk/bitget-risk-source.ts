@@ -43,7 +43,12 @@ export function normalizeBitgetReads(reads: readonly RawRiskRead[]): NormalizedR
       && ['crossed','isolated'].includes(String(row.marginMode)) && row.assetMode==='single';
     if (!supported || !identityValid) {fault('positions',`Bitget 持仓身份检查失败：期望 USDT/single、合法 symbol/holdSide/posMode/marginMode，实际 ${JSON.stringify({symbol:row.symbol,holdSide:row.holdSide,posMode:row.posMode,marginMode:row.marginMode,assetMode:row.assetMode,marginCoin:row.marginCoin})}`);completePositions=false;continue;}
     const key=subjectKey(['bitget',pr!.accountAlias,'USDT-FUTURES',row.symbol as string,'USDT',row.marginMode as string,row.holdSide as string,row.posMode as string]);
-    if (keys.has(key)) {fault('positions',`Bitget 持仓身份重复：${key}`);completePositions=false;continue;}keys.add(key);
+    if(keys.has(key)){
+      const reason=`Bitget 持仓身份重复：${key}`;
+      fault('positions',reason);completePositions=false;
+      for(const subject of subjects.filter(s=>s.key===key))for(const m of subject.metrics){m.state='INVALID';m.reason=reason;}
+      continue;
+    }keys.add(key);
     const mark=decimalText(row.markPrice), liq=decimalText(row.liquidationPrice);
     const proximity=metric(pr,'LIQUIDATION','markPrice/liquidationPrice',liq,'ratio',{remoteTime:row.uTime});
     if (!mark || !new Decimal(mark).gt(0)) {proximity.state='INVALID';proximity.reason=`markPrice 检查失败：期望正十进制字符串，实际 ${String(row.markPrice)}`;}

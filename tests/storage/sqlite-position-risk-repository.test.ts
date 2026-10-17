@@ -93,3 +93,26 @@ test('shared claim persists attempt before sending and restart preserves its unk
  const detail=repo.readAlert(item!.alertId,{limit:1});assert.ok(detail?.events.nextCursor);
  const next=repo.readAlert(item!.alertId,{limit:1,cursor:detail!.events.nextCursor!});assert.ok(next!.events.items[0]!.id<detail!.events.items[0]!.id);
 });
+test('restart recurrence remains a new instance even when wall time and generation repeat',t=>{
+ const {db,repo}=fixture();t.after(()=>db.close());const initial=normalizeRiskReads(bitgetRawReads({liquidationPrice:'90'},{rank:'0'}));repo.applyObservation(initial,policy);
+ const id=repo.readAlerts(query).items[0]!.id;const safe=normalizeRiskReads(bitgetRawReads({liquidationPrice:'50'},{rank:'0'}));repo.applyObservation({...safe,generation:2},policy);repo.applyObservation({...safe,generation:3},policy);
+ repo.resetForProcess();repo.applyObservation(initial,policy);const all=repo.readAlerts(query).items;assert.equal(all.length,2);assert.notEqual(all.find(a=>a.active)?.id,id);
+});
+test('stored thresholds are projected from a strict decimal whitelist',t=>{
+ const {db,repo}=fixture();t.after(()=>db.close());repo.applyObservation(normalizeRiskReads(okxRawReads()),policy);
+ db.exec("UPDATE hedge_alerts SET data_json=json_set(data_json,'$.evidence.evidence.thresholds.warning',123)");
+ assert.throws(()=>repo.readAlerts(query),/thresholds.warning/);
+});
+test('risk evidence cannot disagree with its common alert identity or indexed snapshot account',t=>{
+ const {db,repo}=fixture();t.after(()=>db.close());repo.applyObservation(normalizeRiskReads(okxRawReads()),policy);
+ db.exec("UPDATE hedge_alerts SET data_json=json_set(data_json,'$.evidence.active',json('false'))");assert.throws(()=>repo.readOverview(query,1700000000010),/active.*(expected|期望)/);
+});
+test('snapshot account corruption cannot be projected under another account',t=>{
+ const {db,repo}=fixture();t.after(()=>db.close());repo.applyObservation(normalizeRiskReads(okxRawReads()),policy);
+ db.exec("UPDATE position_risk_snapshots SET data_json=json_set(data_json,'$.observation.accountAlias','another-account')");assert.throws(()=>repo.readOverview(query,1700000000010),/(?:snapshot|subject).*accountAlias/);
+});
+test('overview aggregates delivery counts without loading historical notification bodies',t=>{
+ const {db,repo,now}=fixture();t.after(()=>db.close());repo.applyObservation(normalizeRiskReads(okxRawReads()),policy);const read=repo.shared.notifications.bind(repo.shared);
+ repo.shared.notifications=(id?:string)=>{assert.notEqual(id,undefined,'historical bodies must not be loaded for overview');return read(id);};
+ assert.equal(repo.readOverview(query,now()).channel.pendingCount,3);
+});

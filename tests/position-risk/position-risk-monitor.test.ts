@@ -43,3 +43,15 @@ test('authentication faults block only that source and do not retry every ten se
  })]});
  try{await f.monitor.runOnce('bitget');await f.clock.advance(10000);await f.monitor.runOnce('bitget');assert.equal(calls,1);assert.equal(f.monitor.health().blockedSources,1);}finally{await f.monitor.stop();f.db.close();}
 });
+test('unsupported OKX settings stop dependent reads before positions or balances',async()=>{
+ const calls:RiskPart[]=[];const f=fixture(clock=>[source('okx',clock,async(part,ctx)=>{calls.push(part);return {...okxRawReads({},'1').find(r=>r.part===part)!,generation:ctx.generation,startedAtMs:clock.wallMs(),finishedAtMs:clock.wallMs()};})]);
+ try{await f.monitor.runOnce('okx');assert.deepEqual(calls,['settings']);assert.ok(f.repo.readAlerts({limit:100}).items.some(a=>a.ruleId==='COVERAGE'));}finally{await f.monitor.stop();f.db.close();}
+});
+test('a real storage failure leaves durable coverage-gap evidence after recovery',async()=>{
+ const f=fixture(clock=>[source('okx',clock)]);try{
+  f.db.exec("CREATE TEMP TRIGGER fail_snapshot BEFORE INSERT ON position_risk_snapshots BEGIN SELECT RAISE(ABORT,'synthetic capacity failure'); END");
+  await f.monitor.runOnce('okx');assert.equal(f.monitor.health().status,'DEGRADED');assert.equal(f.repo.readAlerts({limit:100}).items.length,0);
+  await f.clock.advance(40000);f.db.exec('DROP TRIGGER fail_snapshot');await f.monitor.runOnce('okx');assert.equal(f.monitor.health().status,'READY');
+  const events=f.db.prepare("SELECT evidence_json FROM hedge_monitoring_events WHERE kind='monitoring_gap'").all();assert.ok(events.length>0);assert.match(JSON.stringify(events),/synthetic capacity failure/);
+ }finally{await f.monitor.stop();f.db.close();}
+});

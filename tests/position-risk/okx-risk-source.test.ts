@@ -52,3 +52,8 @@ test('OKX ADL is part of positions and never causes an extra request',async()=>{
  const source=new OkxRiskSource({privateGetAccountConfig:read,privateGetAccountPositions:read,privateGetAccountBalance:read});
  await assert.rejects(source.read('adl',{generation:1,signal:new AbortController().signal,deadlineMonoMs:100}),/adl.*settings.*positions.*pools/);assert.equal(calls,0);
 });
+test('duplicate position identities invalidate the affected metrics and numeric account modes are rejected',()=>{
+ const reads=okxRawReads();reads[1]=rawRead('okx','positions',[OKX_POSITION,{...OKX_POSITION,adl:'0',liqPx:'300'}]);const o=normalizeRiskReads(reads);
+ assert.ok(o.subjects.filter(s=>s.scope==='POSITION').flatMap(s=>s.metrics).every(m=>m.state!=='VALID'));
+ reads[0]=rawRead('okx','settings',[{acctLv:2,posMode:'net_mode'}]);assert.equal(normalizeRiskReads(reads).accountMode,null);
+});

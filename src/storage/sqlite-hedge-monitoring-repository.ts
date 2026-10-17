@@ -80,16 +80,53 @@ export class SqliteHedgeMonitoringRepository {
     return row?parseNotificationRow(row):null;
   }
 
+  notificationState(): NotificationState {
+    const invalid=this.database.prepare(`SELECT id FROM hedge_notification_outbox WHERE
+      id IS NOT json_extract(data_json,'$.id') OR alert_id IS NOT json_extract(data_json,'$.alertId') OR
+      sequence IS NOT json_extract(data_json,'$.sequence') OR status IS NOT json_extract(data_json,'$.status') OR
+      next_attempt_at IS NOT json_extract(data_json,'$.nextAttemptAt') OR superseded_by IS NOT json_extract(data_json,'$.supersededBy') OR
+      json_extract(data_json,'$.kind') IS NULL OR json_extract(data_json,'$.kind') NOT IN ('FIRST','UPGRADE','RECOVERY','REMINDER','SUMMARY') OR
+      (status='DELIVERED' AND (json_extract(data_json,'$.diagnostic.kind') IS NOT 'ACCEPTED' OR json_extract(data_json,'$.completedAt') IS NULL))
+      LIMIT 1`).get() as {id:string}|undefined;
+    if(invalid){this.notification(invalid.id);throw new Error(`notification ${invalid.id}: delivery aggregation integrity check failed; expected consistent identity and accepted evidence`);}
+    const row=this.database.prepare(`SELECT count(*) total,
+      coalesce(sum(superseded_by IS NULL AND status IN ('PENDING','SENDING')),0) pendingCount,
+      coalesce(sum(superseded_by IS NULL AND status='UNKNOWN'),0) retryUnknownCount,
+      coalesce(sum(superseded_by IS NOT NULL AND status='UNKNOWN'),0) historicalUnknownCount,
+      max(CASE WHEN status='DELIVERED' THEN json_extract(data_json,'$.completedAt') END) lastAccepted,
+      min(CASE WHEN superseded_by IS NULL AND status!='DELIVERED' THEN json_extract(data_json,'$.firstPendingAt') END) oldestPending,
+      min(CASE WHEN superseded_by IS NULL AND status!='DELIVERED' THEN next_attempt_at END) nextAttempt,
+      max(json_extract(data_json,'$.lastAttemptAt')) lastStart,
+      max(json_extract(data_json,'$.cooldownUntil')) cooldown
+      FROM hedge_notification_outbox`).get() as {total:number;pendingCount:number;retryUnknownCount:number;historicalUnknownCount:number;lastAccepted:string|null;oldestPending:string|null;nextAttempt:string|null;lastStart:string|null;cooldown:string|null};
+    const time=(value:string|null):number|null=>{if(value===null)return null;const ms=Date.parse(value);if(!Number.isFinite(ms))throw new Error(`notification timestamp aggregation: expected UTC timestamp; actual ${value}`);return ms;};
+    return {hasHistory:row.total>0,pendingCount:row.pendingCount,retryUnknownCount:row.retryUnknownCount,historicalUnknownCount:row.historicalUnknownCount,
+      lastAcceptedAtMs:time(row.lastAccepted),oldestPendingAtMs:time(row.oldestPending),nextAttemptAtMs:time(row.nextAttempt),lastStartMs:time(row.lastStart),cooldownUntilMs:time(row.cooldown)};
+  }
+
+  notificationsWithStatus(status:OutboxNotification['status']):OutboxNotification[] {
+    return (this.database.prepare('SELECT * FROM hedge_notification_outbox WHERE status=?').all(status) as NotificationRow[]).map(parseNotificationRow);
+  }
+
+  dueAlerts(now:string):HedgeAlert[] {
+    // A future retry chain holds its accumulated changes until its inherited due time.
+    const rows=this.database.prepare(`SELECT a.* FROM hedge_alerts a JOIN
+      (SELECT alert_id,max(next_attempt_at) due FROM hedge_notification_outbox WHERE superseded_by IS NULL AND status!='DELIVERED' GROUP BY alert_id) n
+      ON a.id=n.alert_id WHERE n.due<=? ORDER BY a.first_seen_at,a.id`).all(now) as AlertRow[];
+    return rows.map(parseAlertRow);
+  }
+
   claimDue(now:string):OutboxNotification|null {
     return this.database.transaction(()=>{
       if(this.database.prepare("SELECT id FROM hedge_notification_outbox WHERE status='SENDING' LIMIT 1").get())return null;
       const row=this.database.prepare(`SELECT n.id FROM hedge_notification_outbox n JOIN hedge_alerts a ON a.id=n.alert_id
         WHERE n.superseded_by IS NULL AND n.status IN ('PENDING','UNKNOWN') AND n.next_attempt_at<=?
+        AND NOT EXISTS (SELECT 1 FROM hedge_notification_outbox older WHERE older.alert_id=n.alert_id AND older.superseded_by IS NULL AND older.status!='DELIVERED' AND older.next_attempt_at>?)
         ORDER BY json_extract(n.data_json,'$.kind')='REMINDER',a.severity='CRITICAL' DESC,
-        json_extract(n.data_json,'$.firstPendingAt'),n.rowid LIMIT 1`).get(now) as {id:string}|undefined;
+        json_extract(n.data_json,'$.firstPendingAt'),n.rowid LIMIT 1`).get(now,now) as {id:string}|undefined;
       if(!row)return null;
       const item=this.notification(row.id)!;
-      const alert=this.alerts().find(a=>a.id===item.alertId);
+      const alert=this.alert(item.alertId);
       if(!alert||alert.revision!==item.alertRevision)throw new Error(`notification ${item.id}: expected current alert revision ${item.alertRevision}; actual ${alert?.revision??'missing'}`);
       const claimed:OutboxNotification={...item,status:'SENDING',attemptId:randomUUID(),attemptCount:item.attemptCount+1,lastAttemptAt:now};
       this.saveNotification(claimed);
@@ -104,7 +141,7 @@ export class SqliteHedgeMonitoringRepository {
       const item=this.notification(id);
       if(!item)throw new Error(`notification result ${id}: expected persisted item; actual missing`);
       if(item.attemptId===attemptId&&item.completedAt===endedAt&&JSON.stringify(item.diagnostic)===JSON.stringify(result))return;
-      const alert=this.alerts().find(a=>a.id===item.alertId);
+      const alert=this.alert(item.alertId);
       if(!alert)throw new Error(`notification result ${id}: expected alert ${item.alertId}; actual missing`);
       this.appendEvent({sourceKind:alert.sourceKind??'HEDGE',alertId:alert.id,strategyId:alert.strategyId,occurredAt:endedAt,kind:'notification_result',evidence:{notificationId:id,attemptId,result,
         conflict:item.attemptId!==attemptId,currentAttemptId:item.attemptId}});
@@ -135,7 +172,7 @@ export class SqliteHedgeMonitoringRepository {
 
   coalesce(alertId:string,atAllOnCritical=false,force=false,monitoringTrusted=true):void {
     this.database.transaction(()=>{
-      const alert=this.alerts().find(a=>a.id===alertId);
+      const alert=this.alert(alertId);
       if(!alert)return;
       const history=this.notifications(alertId);
       const queued=history.filter(n=>n.supersededBy===null&&n.status!=='DELIVERED');
@@ -184,5 +221,18 @@ function parseAlertRow(row:AlertRow):HedgeAlert {
     ['active',Boolean(row.active),alert.active],['severity',row.severity,alert.severity],['firstSeenAt',row.first_seen_at,alert.firstSeenAt],
     ['sourceKind',row.source_kind,alert.sourceKind??'HEDGE']
   ])if(expected!==actual)throw new Error(`monitoring alert ${row.id}.${field}: expected ${String(expected)}; actual ${String(actual)}`);
+  if(alert.sourceKind==='POSITION_RISK') {
+    const risk=validateRiskAlert(alert.evidence);
+    for(const [field,expected,actual]of [
+      ['id',alert.id,risk.id],['key',alert.key,risk.businessKey],['ruleCode',alert.ruleCode,risk.ruleId],
+      ['active',alert.active,risk.active],['severity',alert.severity,risk.severity],['highestSeverity',alert.highestSeverity,risk.highestSeverity],
+      ['firstSeenAt',alert.firstSeenAt,new Date(risk.firstSeenAtMs).toISOString()],['updatedAt',alert.updatedAt,new Date(risk.lastObservedAtMs).toISOString()]
+    ])if(expected!==actual)throw new Error(`risk alert ${alert.id}.${field}: expected ${String(expected)}; actual ${String(actual)}`);
+  }
   return alert;
+}
+
+export interface NotificationState {
+  hasHistory:boolean;pendingCount:number;retryUnknownCount:number;historicalUnknownCount:number;
+  lastAcceptedAtMs:number|null;oldestPendingAtMs:number|null;nextAttemptAtMs:number|null;lastStartMs:number|null;cooldownUntilMs:number|null;
 }

@@ -55,3 +55,6 @@ test('unsupported part fails before any client access',async()=>{
   await assert.rejects(source.read('settings',{generation:1,signal:new AbortController().signal,deadlineMonoMs:100}),/settings.*positions.*pools.*adl/);
   assert.equal(calls,0);
 });
+test('duplicate position identities cannot supply a trusted liquidation or margin sample',()=>{
+ const reads=bitgetRawReads();reads[1]=rawRead('bitget','positions',[BITGET_POSITION,BITGET_POSITION]);const o=normalizeRiskReads(reads);assert.ok(o.subjects.flatMap(s=>s.metrics).every(m=>m.state!=='VALID'));
+});

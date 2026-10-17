@@ -3033,3 +3033,7 @@ test('invalid risk configuration is visible without preventing service compositi
  const db=new Database(':memory:');const composition=composeService({env:{...VALID_ENV,TRADING_POSITION_RISK_ENABLED:'invalid'},databaseFactory:()=>db,gatewayFactory:id=>new FakeExchangeGateway(id),fundingRateSourceFactory:()=>[new FakeFundingRateSource('bitget',[]),new FakeFundingRateSource('okx',[])],logger:false});
  t.after(()=>closeCompositionForCleanup(composition));const r=await composition.server.inject({url:'/api/position-risk',headers:{host:'127.0.0.1:3000'}});assert.equal(r.statusCode,200);assert.match(r.body,/TRADING_POSITION_RISK_ENABLED.*invalid/);
 });
+test('DingTalk configuration evidence is visible while original service remains available',async t=>{
+ const db=new Database(':memory:');const composition=composeService({env:{...VALID_ENV,TRADING_DINGTALK_ACCESS_TOKEN:'synthetic-token-without-secret'},databaseFactory:()=>db,gatewayFactory:id=>new FakeExchangeGateway(id),fundingRateSourceFactory:()=>[new FakeFundingRateSource('bitget',[]),new FakeFundingRateSource('okx',[])],logger:false});t.after(()=>closeCompositionForCleanup(composition));
+ const response=await composition.server.inject({url:'/api/position-risk',headers:{host:'127.0.0.1:3000'}});assert.equal(response.statusCode,200);assert.match(response.body,/TRADING_DINGTALK_SECRET.*缺失/);assert.doesNotMatch(response.body,/synthetic-token-without-secret/);
+});

@@ -759,12 +759,13 @@ function composeRiskMonitoring(options:ComposeServiceOptions,database:Database.D
   const secretProvider=()=>configuredSecretValues(env);
   const degrade=(error:unknown)=>{fault=projectErrorEvidence(error,secretProvider(),false);log?.error('position_risk_failed',error);};
   const dingtalk=loadDingtalkConfig(env);
+  let lastChannelHealth='';
   try { ({enabled,policy}=readPositionRiskConfig(env,path=>readFileSync(path,'utf8'))); }
   catch(error){degrade(error);}
   try {
     const config={enabled,policy,accounts,nowMs:clock.wallMs,atAllOnCritical:dingtalk.status==='READY'&&dingtalk.atAllOnCritical};
     repository=options.monitoringRepositoryFactory?.(database,config)??new SqlitePositionRiskRepository(database,clock.wallMs,accounts,policy,enabled,config.atAllOnCritical);
-    repository.setModuleHealth(()=>({status:fault?'BLOCKED':!enabled?'DISABLED':monitor?.health().status??'STARTING',evidence:fault??monitor?.health().evidence??null}));
+    repository.setModuleHealth(()=>({status:fault?'BLOCKED':!enabled?'DISABLED':monitor?.health().status??'STARTING',evidence:fault??monitor?.health().evidence??null,notification:dispatcher?.health()??null}));
     if(enabled&&fault===null) {
       const sources=(options.riskSourceFactory??createCcxtRiskSources)(env);
       monitor=(options.positionRiskMonitorFactory??(o=>new PositionRiskMonitor(o)))({sources,repository,policy,clock,secrets:secretProvider()});
@@ -773,13 +774,15 @@ function composeRiskMonitoring(options:ComposeServiceOptions,database:Database.D
     const store=repository.shared;
     dispatcher=(options.notificationDispatcherFactory??(o=>new NotificationDispatcher(o)))({store,sender:options.notificationSender??client,
       nowMs:clock.wallMs,monotonicMs:clock.monoMs,random:options.notificationRandom??Math.random,configured:dingtalk.status,
+      configurationEvidence:dingtalk.status==='READY'?null:dingtalk.reason,
+      onHealthChange:health=>{const signature=JSON.stringify(health);if(signature!==lastChannelHealth){lastChannelHealth=signature;log?.warn('notification_channel_state',{reason:signature});}},
       atAllOnCritical:config.atAllOnCritical,...(client.configurationTag()?{configurationTag:client.configurationTag()!}:{}),secretProvider,
       canDispatch:()=>fault===null&&monitor?.health().status!=='DEGRADED',
       currentMonitoringTrusted:(_strategyId,alert)=>repository!.isAlertTrusted(alert)});
     repository.setChannelHealth(()=>{
       if(fault||monitor?.health().status==='DEGRADED')return 'STORAGE_UNAVAILABLE';
       const status=dispatcher?.health().status;
-      return status==='COOLDOWN'?'COOLING_DOWN':status==='READY'?'READY':status==='NOT_CONFIGURED'?'NOT_CONFIGURED':'BLOCKED';
+      return status==='STORAGE_UNAVAILABLE'?'STORAGE_UNAVAILABLE':status==='COOLDOWN'?'COOLING_DOWN':status==='READY'?'READY':status==='NOT_CONFIGURED'?'NOT_CONFIGURED':'BLOCKED';
     });
   }catch(error){degrade(error);}
   return { ...(repository?{repository}:{}),lifecycle:{

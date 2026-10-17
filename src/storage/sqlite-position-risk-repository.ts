@@ -5,7 +5,7 @@ import { DEFAULT_RISK_POLICY, type RiskPolicy } from '../position-risk/risk-poli
 import { evaluateRisk, type AlertState, type AlertTransition } from '../position-risk/risk-evaluator.js';
 import type { AlertDetail,Page,PageQuery,RiskOverview,SourceAge,ChannelView } from '../monitoring/monitoring-records.js';
 import { RiskQueryError, requireValue, validateRiskAlert, validateRiskObservation } from '../monitoring/monitoring-records.js';
-import type { MonitoringRepository } from '../monitoring/monitoring-repository.js';
+import type { MonitoringRepository,MonitoringGap } from '../monitoring/monitoring-repository.js';
 import type { HedgeAlert } from '../monitoring/hedge-monitoring-types.js';
 import { newNotification } from '../monitoring/hedge-monitoring.js';
 import { SqliteHedgeMonitoringRepository, parseMonitoringJson } from './sqlite-hedge-monitoring-repository.js';
@@ -35,7 +35,7 @@ export class SqlitePositionRiskRepository implements MonitoringRepository {
   return this.enabled&&!!snapshot&&this.refreshed.has(keyFor(snapshot))&&this.clock()-snapshot.observedAtMs<30000&&snapshot.sourceStates.every(s=>s.state==='VALID'&&(this.ages.get(JSON.stringify([risk.exchangeId,risk.accountAlias,s.part]))?.ageMs??0)<30000);
  }
  setChannelHealth(provider:()=>ChannelView['state']):void {this.channelHealth=provider;}
- applyObservation(input:RiskObservation,policy:RiskPolicy):void {
+ applyObservation(input:RiskObservation,policy:RiskPolicy,gap?:MonitoringGap):void {
   const o=validateRiskObservation(input),accountKey=keyFor(o);
   this.database.transaction(()=>{
    const priorSnapshot=this.snapshot(o.exchangeId,o.accountAlias);
@@ -56,6 +56,12 @@ export class SqlitePositionRiskRepository implements MonitoringRepository {
     }else transitions.push(this.coverageTransition(o.exchangeId,o.accountAlias,state.part,o.observedAtMs,o.generation,'WARNING',state.reason??`来源 ${state.state}`,old));
    }
    for(const transition of transitions)this.saveTransition(transition);
+   if(gap){
+    requireValue(Number.isFinite(gap.elapsedMs)&&gap.elapsedMs>=0,'monitoring gap.elapsedMs','非负单调时间',gap.elapsedMs);
+    const evidence={...gap,accountAlias:o.accountAlias,exchangeId:o.exchangeId,reason:'故障期间没有已持久化的可信监控，不补造健康历史'};
+    const alerts=this.riskAlerts().filter(a=>a.active&&a.accountAlias===o.accountAlias&&a.exchangeId===o.exchangeId);
+    for(const id of alerts.length?alerts.map(a=>a.id):[null])this.shared.appendEvent({sourceKind:'POSITION_RISK',alertId:id,strategyId:null,occurredAt:new Date(gap.endedAtMs).toISOString(),kind:'monitoring_gap',evidence});
+   }
    const activeKeys=new Set(this.riskAlerts().filter(a=>a.active&&a.subjectScope==='POSITION').map(a=>a.subjectKey));
    const visible=new Set(o.subjects.map(s=>s.key));
    const retained=(priorSnapshot?.observation.subjects??[]).filter(s=>!visible.has(s.key)&&(!o.completePositions||activeKeys.has(s.key)))
@@ -129,9 +135,9 @@ export class SqlitePositionRiskRepository implements MonitoringRepository {
    const rows=this.database.prepare(`SELECT id,kind,occurred_at,evidence_json FROM hedge_monitoring_events WHERE source_kind='POSITION_RISK' AND alert_id=? AND id<=? AND id<? ORDER BY id DESC LIMIT ?`)
     .all(id,upper,c?Number(c.after):Number.MAX_SAFE_INTEGER,query.limit+1) as {id:number;kind:string;occurred_at:string;evidence_json:string}[];
    const items=rows.slice(0,query.limit).map(r=>{
-    requireValue(['risk_open','risk_upgrade','risk_downgrade','risk_end','coverage_changed','notification_attempt','notification_result','notification_summary'].includes(r.kind),'risk event.kind','已定义事件',r.kind);
+    requireValue(['risk_open','risk_upgrade','risk_downgrade','risk_end','coverage_changed','monitoring_gap','notification_attempt','notification_result','notification_summary'].includes(r.kind),'risk event.kind','已定义事件',r.kind);
     const evidence=parseMonitoringJson<Record<string,unknown>>(r.evidence_json,'risk event');
-    return {id:r.id,kind:r.kind,observedAtMs:Date.parse(r.occurred_at),evidence:r.kind.startsWith('risk_')||r.kind==='coverage_changed'?{alert:validateRiskAlert(evidence.alert)}:notificationEvidence(evidence)};
+    return {id:r.id,kind:r.kind,observedAtMs:Date.parse(r.occurred_at),evidence:r.kind.startsWith('risk_')||r.kind==='coverage_changed'?{alert:validateRiskAlert(evidence.alert)}:r.kind==='monitoring_gap'?Object.fromEntries(['beganAtMs','endedAtMs','elapsedMs','accountAlias','exchangeId','reason','evidence'].map(k=>[k,evidence[k]])):notificationEvidence(evidence)};
    });
    const last=items.at(-1);
    const {cursor:_eventCursor,...notificationBase}=query;
@@ -151,7 +157,7 @@ export class SqlitePositionRiskRepository implements MonitoringRepository {
  private saveTransition(t:AlertTransition):void {
   const history=this.shared.alerts('POSITION_RISK');
   const prior=t.kind==='OPEN'?history.filter(a=>a.key===t.businessKey&&!a.active).at(-1):undefined;
-  const state=validateRiskAlert(prior?{...t.state,evidence:{...t.state.evidence,previousInstanceId:prior.id}}:t.state),old=history.find(a=>a.id===state.id),now=new Date(state.lastObservedAtMs).toISOString();
+  const state=validateRiskAlert(t.kind==='OPEN'?{...t.state,id:randomUUID(),evidence:{...t.state.evidence,previousInstanceId:prior?.id??null}}:t.state),old=history.find(a=>a.id===state.id),now=new Date(state.lastObservedAtMs).toISOString();
   const alert:HedgeAlert={sourceKind:'POSITION_RISK',id:state.id,strategyId:null,ruleCode:state.ruleId,key:state.businessKey,severity:state.severity,highestSeverity:state.highestSeverity,active:state.active,
    firstSeenAt:new Date(state.firstSeenAtMs).toISOString(),updatedAt:now,recoveredAt:state.active?null:now,revision:state.revision,evidence:state,lastDeliveredAt:old?.lastDeliveredAt??null};
   this.shared.saveAlert(alert);
@@ -166,8 +172,13 @@ export class SqlitePositionRiskRepository implements MonitoringRepository {
   return {businessKey,kind:!old?'OPEN':state.severity!==old.severity?'UPGRADE':'UPDATE',state,endReason:null};
  }
  private snapshot(exchangeId:string,alias:string):Snapshot|null {
-  const row=this.database.prepare('SELECT data_json FROM position_risk_snapshots WHERE exchange_id=? AND account_alias=?').get(exchangeId,alias) as {data_json:string}|undefined;
-  if(!row)return null;const value=parseMonitoringJson<Snapshot>(row.data_json,'risk snapshot');return {...value,observation:validateRiskObservation(value.observation)};
+  const row=this.database.prepare('SELECT observed_at,data_json FROM position_risk_snapshots WHERE exchange_id=? AND account_alias=?').get(exchangeId,alias) as {observed_at:string;data_json:string}|undefined;
+  if(!row)return null;
+  const value=parseMonitoringJson<Snapshot>(row.data_json,'risk snapshot'),observation=validateRiskObservation(value.observation);
+  requireValue(observation.exchangeId===exchangeId,'snapshot.exchangeId',exchangeId,observation.exchangeId);
+  requireValue(observation.accountAlias===alias,'snapshot.accountAlias',alias,observation.accountAlias);
+  requireValue(new Date(observation.observedAtMs).toISOString()===row.observed_at,'snapshot.observedAt',row.observed_at,observation.observedAtMs);
+  return {...value,observation};
  }
  private snapshots():Snapshot[] {
   const rows=this.database.prepare('SELECT exchange_id,account_alias FROM position_risk_snapshots ORDER BY exchange_id,account_alias').all() as {exchange_id:string;account_alias:string}[];
@@ -179,9 +190,8 @@ export class SqlitePositionRiskRepository implements MonitoringRepository {
   return {items,nextCursor:all.length>query.limit&&last?encodeCursor(query,'subjects',0,last.key):null};
  }
  private channelView():ChannelView {
-  const history=this.shared.notifications(),current=history.filter(n=>n.supersededBy===null&&n.status!=='DELIVERED'),accepted=history.filter(n=>n.status==='DELIVERED');
-  return {state:this.channelHealth(),pendingCount:current.filter(n=>n.status==='PENDING'||n.status==='SENDING').length,retryUnknownCount:current.filter(n=>n.status==='UNKNOWN').length,historicalUnknownCount:history.filter(n=>n.status==='UNKNOWN'&&n.supersededBy!==null).length,
-   lastAcceptedAtMs:accepted.length?Math.max(...accepted.map(n=>Date.parse(n.completedAt!))):null,oldestPendingAtMs:current.length?Math.min(...current.map(n=>Date.parse(n.firstPendingAt))):null,nextAttemptAtMs:current.length?Math.min(...current.map(n=>Date.parse(n.nextAttemptAt))):null};
+  const {hasHistory:_history,lastStartMs:_last,cooldownUntilMs:_cooldown,...state}=this.shared.notificationState();
+  return {state:this.channelHealth(),...state};
  }
 }
 function keyFor(o:RiskObservation):string{return JSON.stringify([o.exchangeId,o.accountAlias]);}

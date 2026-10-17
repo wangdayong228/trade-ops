@@ -57,13 +57,15 @@ export function validateRiskObservation(value:unknown):RiskObservation {
  requireValue(typeof o.completePositions==='boolean','observation.completePositions','boolean',o.completePositions);
  requireValue(o.accountMode===null||typeof o.accountMode==='string','observation.accountMode','模式字符串/null',o.accountMode);
  requireValue(Array.isArray(o.subjects)&&Array.isArray(o.sourceStates),'observation.sources','数组',typeof o.sourceStates);
+ const subjects=(o.subjects as unknown[]).map(validateRiskSubject);
+ for(const subject of subjects){requireValue(subject.exchangeId===o.exchangeId,'subject.exchangeId',String(o.exchangeId),subject.exchangeId);requireValue(subject.accountAlias===o.accountAlias,'subject.accountAlias',String(o.accountAlias),subject.accountAlias);}
  const sourceStates=(o.sourceStates as unknown[]).map(v=>{
   const s=requireRecord(v,'source');enumValue(s.part,'source.part',['settings','positions','pools','adl']);enumValue(s.state,'source.state',['VALID','UNAVAILABLE','NOT_APPLICABLE','UNSUPPORTED','INVALID']);
   if(s.lastSuccessAtMs!==null)timestamp(s.lastSuccessAtMs,'source.lastSuccessAtMs');
   requireValue(s.reason===null||typeof s.reason==='string','source.reason','文本/null',s.reason);
   return {part:s.part,state:s.state,lastSuccessAtMs:s.lastSuccessAtMs,reason:s.reason};
  });
- return {exchangeId:o.exchangeId,accountAlias:o.accountAlias,generation:o.generation,observedAtMs:o.observedAtMs,accountMode:o.accountMode,completePositions:o.completePositions,subjects:(o.subjects as unknown[]).map(validateRiskSubject),sourceStates} as RiskObservation;
+ return {exchangeId:o.exchangeId,accountAlias:o.accountAlias,generation:o.generation,observedAtMs:o.observedAtMs,accountMode:o.accountMode,completePositions:o.completePositions,subjects,sourceStates} as RiskObservation;
 }
 export function validateRiskAlert(value:unknown):AlertState {
  const a=requireRecord(value,'risk alert');enumValue(a.sourceKind,'alert.sourceKind',['POSITION_RISK']);enumValue(a.ruleId,'alert.ruleId',[...RISK_RULES,'COVERAGE']);
@@ -81,9 +83,14 @@ export function validateRiskAlert(value:unknown):AlertState {
   projected={part:evidence.part,reason:evidence.reason,currentValidity:evidence.currentValidity,ageMs:evidence.ageMs??null,policyVersion:evidence.policyVersion??null};
  }else{
   const metric=validateRiskMetric(evidence.metric),subject=validateRiskSubject(evidence.subject);
+  for(const field of ['key','exchangeId','accountAlias','scope'] as const){const expected=field==='key'?a.subjectKey:field==='scope'?a.subjectScope:a[field];requireValue(subject[field]===expected,`alert.subject.${field}`,String(expected),subject[field]);}
   requireValue(metric.ruleId===a.ruleId,'alert.metric.ruleId',String(a.ruleId),metric.ruleId);
   const trusted=evidence.lastTrusted===null?null:requireRecord(evidence.lastTrusted,'alert.lastTrusted');
-  projected={subject,metric,policyVersion:evidence.policyVersion,thresholds:evidence.thresholds,accountMode:evidence.accountMode,currentValidity:evidence.currentValidity,
+  text(evidence.policyVersion,'alert.policyVersion');
+  const thresholds=requireRecord(evidence.thresholds,'alert.thresholds');
+  const selectedThresholds:Record<string,string>={};
+  for(const field of ['warning','critical','downgrade','clear']){requireValue(decimalText(thresholds[field])!==null,`alert.thresholds.${field}`,'有限十进制字符串',thresholds[field]);selectedThresholds[field]=thresholds[field] as string;}
+  projected={subject,metric,policyVersion:evidence.policyVersion,thresholds:selectedThresholds,accountMode:evidence.accountMode,currentValidity:evidence.currentValidity,
    lastTrusted:trusted?{subject:validateRiskSubject(trusted.subject),metric:validateRiskMetric(trusted.metric)}:null};
  }
  enumValue(evidence.currentValidity,'alert.currentValidity',['CURRENT','VALID','UNAVAILABLE','NOT_APPLICABLE','UNSUPPORTED','INVALID','UNVERIFIED','STALE']);

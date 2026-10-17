@@ -31,3 +31,9 @@ test('late response cannot overwrite a newer account filter',async()=>{
  p.setFetch(async url=>{if(first){first=false;return new Promise(r=>{release=r;});}return {ok:true,status:200,json:async()=>url.includes('/alerts')?{items:[],nextCursor:null}:{...p.overview,pools:{items:[],nextCursor:null}}};});
  const pending=p.refresh();await p.settle();p.elements.get('risk-account')!.value='bitget';p.elements.get('risk-account')!.listeners.get('change')?.();await p.settle();release({ok:true,status:200,json:async()=>p.overview});await pending;assert.equal(p.text('risk-pools').includes('USDT'),false);
 });
+test('malformed combined response retains the entire previous visible snapshot',async()=>{
+ const p=await browser(),before=p.text('risk-pools');p.setFetch(async url=>({ok:true,status:200,json:async()=>url.includes('/alerts')?{items:null}:{...p.overview,pools:{items:[],nextCursor:null}}}));await p.refresh();assert.equal(p.text('risk-pools'),before);assert.equal(p.elements.get('risk-content')?.dataset.stale,'true');
+});
+test('a local read that never resolves times out and schedules the next refresh',async()=>{
+ const p=await browser();p.setFetch(async()=>new Promise(()=>{}));const pending=p.refresh();await p.settle();const timeout=[...p.timers.values()].find(t=>t.ms===10000);assert.ok(timeout);timeout.cb();await pending;assert.match(p.text('risk-message'),/超时/);assert.ok([...p.timers.values()].some(t=>t.ms===5000));
+});

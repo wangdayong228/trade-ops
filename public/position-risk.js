@@ -20,6 +20,7 @@ function subjects(id,page,append=false){
 function alerts(page,append=false){if(!Array.isArray(page.items))throw new Error('报警列表格式无效');if(!append){byId('risk-alerts').replaceChildren();displayedAlerts.clear();}for(const a of page.items){if(displayedAlerts.has(a.id))continue;displayedAlerts.add(a.id);const row=text('button',`${a.accountAlias} ${a.ruleId} ${a.active?'活动':'已结束'} ${a.severity}；${a.evidence.currentValidity}；${a.id}`);row.addEventListener('click',()=>{detailId=a.id;eventCursor=null;notificationCursor=null;void detail();});byId('risk-alerts').append(row);}alertCursor=page.nextCursor;byId('risk-more-alerts').disabled=!alertCursor;}
 async function detail(extra={}){if(!detailId)return;const epoch=generation,id=detailId;try{const d=await get(`/api/position-risk/alerts/${encodeURIComponent(id)}?${query(extra)}`,controller?.signal);if(epoch!==generation||id!==detailId)return;eventCursor=d.events.nextCursor;notificationCursor=d.notifications.nextCursor;byId('risk-detail').textContent=JSON.stringify(d,null,2);byId('risk-more-events').disabled=!eventCursor;byId('risk-more-notifications').disabled=!notificationCursor;}catch(e){if(epoch===generation)byId('risk-message').textContent=e.message;}}
 function render(o,a,append=false){
+ if(!a||!Array.isArray(a.items)||!o?.pools||!o?.positions||![o.pools,o.positions].every(p=>Array.isArray(p.items)&&p.items.every(s=>typeof s.key==='string'&&Array.isArray(s.metrics))))throw new Error('风险列表格式检查失败');
  if(!o||typeof o.enabled!=='boolean'||!Array.isArray(o.accounts)||!o.summary||!Object.hasOwn(channelLabels,o.channel?.state))throw new Error('风险概览格式检查失败');
  subjects('risk-pools',o.pools,append);subjects('risk-positions',o.positions,append);alerts(a);
  byId('risk-summary').textContent=`${o.monitor?`模块 ${o.monitor.status}；${o.monitor.evidence?JSON.stringify(o.monitor.evidence):''}`:''}；${o.enabled?'监控已启用':'监控未启用'}；活动报警 ${o.summary.activeAlerts}，严重 ${o.summary.criticalAlerts}，覆盖缺口 ${o.summary.coverageGaps}`;
@@ -29,10 +30,10 @@ function render(o,a,append=false){
  byId('risk-content').dataset.stale=String(o.accounts.some(a=>a.stale));byId('risk-message').textContent=`本地读取时间 ${new Date(o.serverTimeMs).toISOString()}；陈旧时不能推断风险已恢复。`;
 }
 async function refresh(extra={}){
- clearTimer();controller?.abort();if(disposed||document.hidden)return;const epoch=++generation;controller=new AbortController();
- try{const [o,a]=await Promise.all([get(`/api/position-risk?${query(extra)}`,controller.signal),get(`/api/position-risk/alerts?${query()}`,controller.signal)]);if(epoch!==generation||disposed||document.hidden)return;render(o,a,Boolean(extra.cursor));if(detailId)void detail();}
+ clearTimer();controller?.abort();if(disposed||document.hidden)return;const epoch=++generation;controller=new AbortController();const requestController=controller;let deadline=null;
+ try{const [o,a]=await Promise.race([Promise.all([get(`/api/position-risk?${query(extra)}`,controller.signal),get(`/api/position-risk/alerts?${query()}`,controller.signal)]),new Promise((_,reject)=>{deadline=setTimeout(()=>{requestController.abort();reject(new Error('本地监控读取超时：期望 10000ms 内完成'));},10000);})]);if(epoch!==generation||disposed||document.hidden)return;render(o,a,Boolean(extra.cursor));if(detailId)void detail();}
  catch(e){if(epoch===generation&&!disposed&&!document.hidden){byId('risk-content').dataset.stale='true';byId('risk-message').textContent=`数据陈旧，保留最后记录：${e.message}`;}}
- finally{if(epoch===generation&&!disposed&&!document.hidden)timer=setTimeout(()=>void refresh(),5000);}
+ finally{if(deadline!==null)clearTimeout(deadline);if(epoch===generation&&!disposed&&!document.hidden)timer=setTimeout(()=>void refresh(),5000);}
 }
 byId('risk-refresh').addEventListener('click',()=>refresh());
 byId('risk-account').addEventListener('change',()=>{detailId=null;byId('risk-detail').textContent='';void refresh();});

@@ -24,7 +24,7 @@ export function normalizeOkxReads(reads: readonly RawRiskRead[]): NormalizedRisk
   const sourceStates=(['settings','positions','pools'] as const).map(p=>sourceState(get(p),p));
   const fault=(part:RiskPart,reason:string)=>{const s=sourceStates.find(s=>s.part===part)!;s.state='INVALID';s.reason=reason;};
   const configs=sourceRows(cr),config=configs?.[0],acctLv=config?.acctLv;
-  const supported=configs?.length===1 && ['2','3','4'].includes(String(acctLv)) && ['net_mode','long_short_mode'].includes(String(config?.posMode));
+  const supported=configs?.length===1 && typeof acctLv==='string' && ['2','3','4'].includes(acctLv) && ['net_mode','long_short_mode'].includes(String(config?.posMode));
   const rows=sourceRows(pr);let completePositions=rows!==null&&supported;
   const subjects:RiskSubject[]=[],keys=new Set<string>();
   if(!supported)fault('settings',`OKX 模式检查失败：期望 acctLv=2/3/4 与 net_mode/long_short_mode，实际 ${JSON.stringify({acctLv,posMode:config?.posMode})}`);
@@ -39,7 +39,12 @@ export function normalizeOkxReads(reads: readonly RawRiskRead[]): NormalizedRisk
     if(!valid){fault('positions',`OKX 持仓身份检查失败：期望 USDT SWAP 与账户方向/保证金模式一致，实际 ${JSON.stringify({instId:row.instId,instType:row.instType,ccy:row.ccy,posSide:row.posSide,pos,mgnMode:row.mgnMode})}`);completePositions=false;continue;}
     const side=row.posSide==='net'?(new Decimal(pos).isNegative()?'short':'long'):row.posSide as 'long'|'short';
     const key=subjectKey(['okx',pr!.accountAlias,'SWAP',row.instId as string,'USDT',row.mgnMode as string,side,String(config?.posMode)]);
-    if(keys.has(key)){fault('positions',`OKX 持仓身份重复：${key}`);completePositions=false;continue;}keys.add(key);
+    if(keys.has(key)){
+      const reason=`OKX 持仓身份重复：${key}`;
+      fault('positions',reason);completePositions=false;
+      for(const subject of subjects.filter(s=>s.key===key))for(const m of subject.metrics){m.state='INVALID';m.reason=reason;}
+      continue;
+    }keys.add(key);
     const mark=decimalText(row.markPx),liq=decimalText(row.liqPx);
     const proximity=metric(pr,'LIQUIDATION','markPx/liqPx',row.liqPx,'ratio',{remoteTime:row.uTime});
     if(mark===null||!new Decimal(mark).gt(0)){proximity.state='INVALID';proximity.reason=`markPx 检查失败：期望正数，实际 ${String(row.markPx)}`;}

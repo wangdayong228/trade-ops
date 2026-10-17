@@ -3,9 +3,9 @@ import type { PositionRiskSource } from './position-risk-source.js';
 import type { RiskPolicy } from './risk-policy.js';
 import { normalizeRiskReads, type RiskPart, type RawRiskRead } from './risk-observation.js';
 import type { MonitoringRepository } from '../monitoring/monitoring-repository.js';
-import { SYSTEM_RISK_CLOCK,type RequestControl,type RiskClock } from '../exchanges/ccxt-request-control.js';
+import { SYSTEM_RISK_CLOCK,type RiskClock } from '../exchanges/ccxt-request-control.js';
 import { projectErrorEvidence } from '../errors/trade-ops-error.js';
-export interface PositionRiskMonitorOptions {sources:readonly PositionRiskSource[];repository:MonitoringRepository;policy:RiskPolicy;clock?:RiskClock;requestControl?:RequestControl;secrets?:readonly string[]}
+export interface PositionRiskMonitorOptions {sources:readonly PositionRiskSource[];repository:MonitoringRepository;policy:RiskPolicy;clock?:RiskClock;secrets?:readonly string[]}
 interface InFlight {promise:Promise<RawRiskRead>;abort:AbortController}
 export class PositionRiskMonitor {
  private readonly clock:RiskClock;
@@ -14,6 +14,7 @@ export class PositionRiskMonitor {
  private readonly successes=new Map<string,number>();
  private readonly blocked=new Map<string,string>();
  private readonly generations=new Map<string,number>();
+ private readonly gaps=new Map<string,{beganAtMs:number;beganMonoMs:number;evidence:unknown}>();
  private readonly shutdown=new AbortController();
  private loops:Promise<void>[]=[];private startedAt:number;private stopped=false;private fault:unknown=null;
  constructor(readonly options:PositionRiskMonitorOptions){this.clock=options.clock??SYSTEM_RISK_CLOCK;this.startedAt=this.clock.monoMs();}
@@ -29,16 +30,24 @@ export class PositionRiskMonitor {
   try{
    if(source.exchangeId==='okx'){
     const settings=await this.read(source,'settings',generation,roundEnd);reads.push(settings);
-    if(!settings.failure)reads.push(...await Promise.all((['positions','pools']as const).map(p=>this.read(source,p,generation,roundEnd))));
-    else for(const part of ['positions','pools']as const)reads.push(this.failure(source,part,generation,'本轮设置读取失败，依赖来源未启动'));
+    if(!settings.failure&&normalizeRiskReads([settings]).accountMode!==null)reads.push(...await Promise.all((['positions','pools']as const).map(p=>this.read(source,p,generation,roundEnd))));
+    else for(const part of ['positions','pools']as const)reads.push(this.failure(source,part,generation,'本轮设置未通过支持模式检查，依赖来源未启动'));
    }else reads.push(...await Promise.all((['positions','pools','adl']as const).map(p=>this.read(source,p,generation,roundEnd))));
    if(this.stopped)return;
    const observation=normalizeRiskReads(reads);
-   this.options.repository.applyObservation(observation,this.options.policy);
+   const gap=this.gaps.get(source.accountAlias);
+   this.options.repository.applyObservation(observation,this.options.policy,gap?{
+    beganAtMs:gap.beganAtMs,endedAtMs:this.clock.wallMs(),elapsedMs:this.clock.monoMs()-gap.beganMonoMs,evidence:gap.evidence
+   }:undefined);
+   this.gaps.delete(source.accountAlias);
    // Only current, validated source results renew monotonic freshness.
    for(const state of observation.sourceStates)if(state.state==='VALID')this.successes.set(sourceKey(source,state.part),this.clock.monoMs());
-   this.fault=null;
-  }catch(error){this.fault=projectErrorEvidence(error,this.options.secrets??[],false);}
+   this.fault=this.gaps.size?[...this.gaps.values()][0]!.evidence:null;
+  }catch(error){this.rememberGap(source.accountAlias,error);}
+ }
+ private rememberGap(accountAlias:string,error:unknown):void {
+  this.fault=projectErrorEvidence(error,this.options.secrets??[],false);
+  if(!this.gaps.has(accountAlias))this.gaps.set(accountAlias,{beganAtMs:this.clock.wallMs(),beganMonoMs:this.clock.monoMs(),evidence:this.fault});
  }
  private async read(source:PositionRiskSource,part:RiskPart,generation:number,roundEnd:number):Promise<RawRiskRead>{
   if(this.stopped)return this.failure(source,part,generation,'风险采集已停止');
@@ -73,7 +82,7 @@ export class PositionRiskMonitor {
  scanCoverage():void {
   try{const now=this.clock.monoMs();this.options.repository.applyCoverageTick(this.clock.wallMs(),this.options.sources.flatMap(source=>(source.exchangeId==='okx'?['settings','positions','pools']as const:['positions','pools','adl']as const).map(part=>{
    const last=this.successes.get(sourceKey(source,part));return {exchangeId:source.exchangeId,accountAlias:source.accountAlias,part,ageMs:now-(last??this.startedAt),awaitingRefresh:last===undefined};
-  })));}catch(error){this.fault=projectErrorEvidence(error,this.options.secrets??[],false);}
+  })));}catch(error){for(const source of this.options.sources)this.rememberGap(source.accountAlias,error);}
  }
  start():void {
   if(this.loops.length||this.stopped)return;this.options.repository.resetForProcess();this.startedAt=this.clock.monoMs();

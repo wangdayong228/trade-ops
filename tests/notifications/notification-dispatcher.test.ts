@@ -38,7 +38,7 @@ test('10:00 first, 10:05 upgrade, 10:10 recovery yields only current recovery su
 });
 test('summary creation and new revisions never bypass the original backoff',async t=>{
  const f=notificationFixture();t.after(f.close);f.sender.results.push({kind:'UNKNOWN',evidence:'synthetic'});const d=new NotificationDispatcher(f.options);await d.runOnce();
- f.advance(6100);f.observe('1.1');await d.runOnce();assert.equal(f.sender.calls.length,1);const summary=f.repo.shared.notifications().find(n=>n.kind==='SUMMARY')!;assert.equal(summary.failureCount,1);
+ f.advance(6100);f.observe('1.1');await d.runOnce();assert.equal(f.sender.calls.length,1);assert.equal(f.repo.shared.notifications().some(n=>n.kind==='SUMMARY'),false,'not due: do not accumulate summaries');
  f.advance(3899);await d.runOnce();assert.equal(f.sender.calls.length,1);f.advance(1);await d.runOnce();assert.equal(f.sender.calls.length,2);
 });
 test('a logical timeout cannot release a real request slot, and late acceptance belongs to its original attempt',async t=>{
@@ -98,4 +98,15 @@ test('recurrence links a distinct prior instance',async t=>{
 test('rule changes are explicit in recovery messages',async t=>{
  const f=notificationFixture();t.after(f.close);const changed={...f.repo.policy,version:'synthetic-policy-v2'};f.observe('1.8',changed);f.observe('1.8',changed);
  const recovery=f.repo.shared.notifications().filter(n=>n.kind==='RECOVERY').at(-1)!;assert.match(recovery.frozenPayload.text,/规则已变更/);assert.equal(recovery.frozenPayload.atAll,false);
+});
+test('channel health reports cooldown immediately and storage faults until persistence recovers',async t=>{
+ const f=notificationFixture();t.after(f.close);const states:unknown[]=[];f.sender.results.push({kind:'REJECTED',cooldownMs:600000,evidence:'synthetic rate limit'});
+ const options=Object.assign(f.options,{onHealthChange:(state:unknown)=>states.push(state)});const d=new NotificationDispatcher(options);await d.runOnce();assert.equal(d.health().status,'COOLDOWN');assert.ok(states.length);
+ const broken=notificationFixture();t.after(broken.close);broken.db.exec("CREATE TEMP TRIGGER fail_claim BEFORE UPDATE ON hedge_notification_outbox BEGIN SELECT RAISE(ABORT,'synthetic unavailable storage'); END");const b=new NotificationDispatcher(broken.options);await b.runOnce();assert.equal(b.health().status,'STORAGE_UNAVAILABLE');assert.equal(broken.sender.calls.length,0);
+ broken.db.exec('DROP TRIGGER fail_claim');await b.runOnce();await b.runOnce();assert.equal(b.health().status,'READY');
+});
+test('HEDGE and POSITION_RISK share the same sender and request spacing',async t=>{
+ const f=notificationFixture();t.after(f.close);const {newNotification}=await import('../../src/monitoring/hedge-monitoring.js');const now=new Date(f.now()).toISOString();
+ const alert={sourceKind:'HEDGE' as const,id:'synthetic-hedge-alert',strategyId:null,key:'synthetic-hedge-key',ruleCode:'CHECK_STALE',severity:'WARNING' as const,highestSeverity:'WARNING' as const,active:true,firstSeenAt:now,updatedAt:now,recoveredAt:null,revision:1,evidence:{reason:'synthetic stale check'},lastDeliveredAt:null};
+ f.repo.shared.commitObservation({alerts:[alert],notifications:[newNotification(alert,'FIRST',now,[])]});const d=new NotificationDispatcher(f.options);await d.runOnce();await d.runOnce();assert.equal(f.sender.calls.length,1);f.advance(6100);await d.runOnce();assert.equal(f.sender.calls.length,2);assert.ok(f.sender.calls.some(p=>p.title.includes('持仓风险')));assert.ok(f.sender.calls.some(p=>p.title.includes('对冲报警')));
 });
