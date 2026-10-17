@@ -969,9 +969,6 @@ function validateGtcMarketProof(
     if (order.snapshot === null || !['closed', 'canceled', 'rejected'].includes(order.status) || order.submissionDisposition !== 'REMOTE_OBSERVED') {
       return invalid(context, `GTC requires terminal market evidence; actual role=${order.role}, status=${order.status}, disposition=${order.submissionDisposition}`);
     }
-    if (new StorageDecimal(order.snapshot.filledBaseQuantity).gt(0) && order.snapshot.averagePrice === null) {
-      return invalid(context, `GTC requires actual fill price; actual role=${order.role}, averagePrice=null`);
-    }
     if (order.role === 'SPOT_MARKET') spotFill = order.snapshot.filledBaseQuantity;
     else contractFill = order.snapshot.filledBaseQuantity;
   }
@@ -981,6 +978,11 @@ function validateGtcMarketProof(
   const low = comparison > 0 ? contractFill : spotFill;
   if (comparison === 0 || role !== expectedRole || !exactSumEquals(high, low, request.baseQuantity, context)) {
     return invalid(context, `GTC must equal terminal market residual in the deficit direction; expected role=${expectedRole}, spotFill=${spotFill}, contractFill=${contractFill}; actual role=${role}, quantity=${request.baseQuantity}`);
+  }
+  const largerRole = comparison > 0 ? 'SPOT_MARKET' : 'CONTRACT_MARKET';
+  const referencePrice = priorOrders.find(({ role }) => role === largerRole)?.snapshot?.averagePrice ?? null;
+  if (referencePrice === null) {
+    return invalid(context, `GTC requires actual fill price; actual role=${largerRole}, averagePrice=null`);
   }
 }
 
@@ -2948,6 +2950,9 @@ export class SqliteStrategyRepository implements StrategyRepository {
     ) {
       return 'unchanged';
     }
+    // Keep the bytes read in this transaction: normalization may reorder legacy
+    // JSON properties, which must not look like a concurrent snapshot update.
+    const previousRow = this.selectOrder.get(order.id) as StrategyOrderDbRow;
     const snapshotJson = JSON.stringify(snapshot);
     const recordedAt = this.monotonicExecutionTimestamp(order.updatedAt);
     this.insertEvent.run({
@@ -2962,9 +2967,7 @@ export class SqliteStrategyRepository implements StrategyRepository {
       status: snapshot.status,
       updatedAt: recordedAt,
       previousStatus: order.status,
-      previousSnapshotJson: order.snapshot === null
-        ? null
-        : JSON.stringify(order.snapshot),
+      previousSnapshotJson: previousRow.snapshot_json,
       previousExchangeOrderId: order.exchangeOrderId,
       previousSubmissionDisposition: order.submissionDisposition,
       previousSubmissionFailureCode: order.submissionFailureCode,

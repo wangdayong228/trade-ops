@@ -1976,6 +1976,65 @@ test('sequential open market remains executing until terminal observation then h
   assert.equal(context.repository.getStrategy(context.strategyId).state, 'WAITING_HEDGE');
 });
 
+for (const largerRole of ['SPOT_MARKET', 'CONTRACT_MARKET'] as const) {
+  for (const existingHedge of [false, true]) {
+    test(`recovers ${existingHedge ? 'historical' : 'new'} GTC with ${largerRole} surplus and no smaller-side price`, async (t) => {
+      const context = setup(t, 'CONCURRENT');
+      const { repository, strategyId } = context;
+      assert.equal(repository.claimForExecution(strategyId), true);
+      for (const role of ['SPOT_MARKET', 'CONTRACT_MARKET'] as const) {
+        const larger = role === largerRole;
+        const order = repository.planOrder(strategyId, role, requestFor(strategyId, role, '1'));
+        const snapshot = snapshotFor(strategyId, role, '1', {
+          filledBaseQuantity: larger ? '1' : '0.6',
+          remainingBaseQuantity: larger ? '0' : '0.4',
+          averagePrice: larger ? '60000' : null
+        });
+        repository.attachOrderSnapshot(order.id, snapshot);
+        (role === 'SPOT_MARKET' ? context.spot : context.contract).seedObservedOrder(snapshot);
+      }
+      const role = largerRole === 'SPOT_MARKET' ? 'CONTRACT_HEDGE_GTC' : 'SPOT_HEDGE_GTC';
+      const gateway = role === 'SPOT_HEDGE_GTC' ? context.spot : context.contract;
+      const openHedge = snapshotFor(strategyId, role, '0.4', {
+        filledBaseQuantity: '0', remainingBaseQuantity: '0.4', averagePrice: null, status: 'open'
+      });
+      if (existingHedge) {
+        // This was a legal planned hedge under the approved pre-upgrade contract.
+        context.database.prepare(`
+          INSERT INTO strategy_orders (id, strategy_id, role, exchange_id, client_order_id,
+            exchange_order_id, request_json, snapshot_json, status,
+            submission_disposition, submission_failure_code, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, NULL, ?, NULL, 'planned', 'SUBMISSION_UNCERTAIN', NULL, ?, ?)
+        `).run('historical-gtc', strategyId, role, gateway.exchangeId,
+          openHedge.clientOrderId, JSON.stringify(requestFor(strategyId, role, '0.4')),
+          repository.getStrategy(strategyId).updatedAt, repository.getStrategy(strategyId).updatedAt);
+        repository.transition(strategyId, ['EXECUTING'], 'WAITING_HEDGE');
+        gateway.seedObservedOrder(openHedge);
+      } else {
+        assert.deepEqual(await context.reconciliation.run(strategyId), {
+          kind: 'need_gtc', role, baseQuantity: '0.4', referencePrice: '60000'
+        });
+        gateway.createResults.push(openHedge);
+      }
+      const reopened = new SqliteStrategyRepository(context.database);
+      const resumed = new HedgeCoordinator(context.registry, reopened,
+        new HedgeReconciliation(context.registry, reopened));
+      await resumed.confirmAndExecute(strategyId);
+      assert.equal(reopened.getStrategy(strategyId).state, 'WAITING_HEDGE');
+      assert.equal(reopened.listOrders(strategyId).at(-1)?.request.baseQuantity, '0.4');
+      gateway.seedObservedOrder({ ...openHedge, filledBaseQuantity: '0.4',
+        remainingBaseQuantity: '0', averagePrice: '60000', status: 'closed' });
+      const monitor = new OrderMonitor(reopened, resumed);
+      await monitor.reconcileStrategy(strategyId);
+      await resumed.confirmAndExecute(strategyId);
+      assert.equal(reopened.getStrategy(strategyId).state, 'HEDGED');
+      assert.equal(context.spot.createdRequests.length + context.contract.createdRequests.length,
+        existingHedge ? 0 : 1);
+      assert.equal(reopened.listOrders(strategyId).length, 3);
+    });
+  }
+}
+
 test('concurrent open markets progress asynchronously without an early GTC or terminal state', async (t) => {
   const context = setup(t, 'CONCURRENT');
   context.spot.createResults.push(snapshotFor(

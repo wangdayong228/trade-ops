@@ -183,12 +183,20 @@ test('legacy request and base events can promote once to remote quote evidence w
   const request = { ...order.request }; delete request.quoteBudget;
   c.database.prepare('UPDATE strategy_orders SET request_json = ? WHERE id = ?').run(JSON.stringify(request), order.id);
   const old: OrderSnapshot = { exchangeId: 'bitget', exchangeOrderId: 'spot-1', clientOrderId: order.clientOrderId, symbol: SYMBOL, kind: 'spot', type: 'market', side: 'buy', requestedBaseQuantity: '0.01', filledBaseQuantity: '0.006', remainingBaseQuantity: '0.004', averagePrice: '50000', status: 'open', updatedAt: clock().toISOString() };
-  c.repository.attachOrderSnapshot(order.id, old);
-  c.repository.attachOrderSnapshot(order.id, quoteFill(c.pending.id));
-  const events = c.repository.listOrderEvents(order.id);
+  // Preserve the exact JSON order written before quote snapshots existed.
+  const oldJson = JSON.stringify(old);
+  c.database.prepare('INSERT INTO order_events (strategy_order_id, snapshot_json, recorded_at) VALUES (?, ?, ?)').run(order.id, oldJson, order.updatedAt);
+  c.database.prepare("UPDATE strategy_orders SET exchange_order_id = ?, snapshot_json = ?, status = 'open', submission_disposition = 'REMOTE_OBSERVED' WHERE id = ?").run(old.exchangeOrderId, oldJson, order.id);
+  assert.deepEqual(c.repository.listOrderEvents(order.id), [old]);
+  assert.equal(c.repository.attachOrderSnapshot(order.id, quoteFill(c.pending.id)), 'attached');
+  assert.equal(c.repository.attachOrderSnapshot(order.id, quoteFill(c.pending.id)), 'unchanged');
+  const reopened = new SqliteStrategyRepository(c.database, clock);
+  const events = reopened.listOrderEvents(order.id);
   assert.equal(events[0]?.quantityBasis, undefined);
   assert.equal(events[1]?.quantityBasis, 'quote');
   assert.equal(c.repository.listOrders(c.pending.id)[0]?.request.quoteBudget, undefined);
+  const firstEvent = c.database.prepare('SELECT snapshot_json FROM order_events WHERE strategy_order_id = ? ORDER BY id LIMIT 1').get(order.id) as { snapshot_json: string };
+  assert.equal(firstEvent.snapshot_json, oldJson);
   assert.throws(() => c.repository.attachOrderSnapshot(order.id, { ...quoteFill(c.pending.id), requestedQuoteQuantity: '601', remainingQuoteQuantity: '1' }), /budget|quote/i);
   assert.throws(() => c.repository.attachOrderSnapshot(order.id, { ...old, status: 'closed', filledBaseQuantity: '0.01', remainingBaseQuantity: '0' }), /quote|basis/i);
 });

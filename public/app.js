@@ -56,6 +56,7 @@ const strategyFailureCodes = new Set([
   'MISSING_AVERAGE_PRICE',
   'HEDGE_ORDER_REJECTED',
   'HEDGE_ORDER_CANCELED',
+  'HEDGE_RESIDUAL_NOT_TRADABLE',
   'ORDER_RECONCILIATION_FAILED',
   'INCONSISTENT_ORDER_STATE'
 ]);
@@ -1295,12 +1296,14 @@ function gtcMatchesMarketProof(strategy, orders) {
     if (compareDecimals(market.request.baseQuantity, strategy.effectiveBaseQuantity) !== 0) return false;
     if (market.submissionDisposition === 'DEFINITELY_NOT_SUBMITTED' && market.snapshot === null) continue;
     if (market.snapshot === null || !['closed', 'canceled', 'rejected'].includes(market.snapshot.status)) return false;
-    if (compareDecimals(market.snapshot.filledBaseQuantity, '0') > 0 && market.snapshot.averagePrice === null) return false;
   }
   const spotFill = orderForRole(markets, 'SPOT_MARKET')?.snapshot?.filledBaseQuantity ?? '0';
   const contractFill = orderForRole(markets, 'CONTRACT_MARKET')?.snapshot?.filledBaseQuantity ?? '0';
   const comparison = compareDecimals(spotFill, contractFill);
+  const largerRole = comparison > 0 ? 'SPOT_MARKET' : 'CONTRACT_MARKET';
+  const referencePrice = orderForRole(markets, largerRole)?.snapshot?.averagePrice ?? null;
   return comparison !== 0
+    && referencePrice !== null
     && hedge.role === (comparison > 0 ? 'CONTRACT_HEDGE_GTC' : 'SPOT_HEDGE_GTC')
     && decimalPartsEqual(
       absoluteDecimalDifference(decimalParts(spotFill), decimalParts(contractFill)),
@@ -1316,11 +1319,11 @@ function isPendingHedge(order) {
   );
 }
 
-function isFullClosedHedge(order) {
+function isFullyFilledHedge(order) {
   const snapshot = order.snapshot;
   return (
     snapshot !== null
-    && snapshot.status === 'closed'
+    && (snapshot.status === 'closed' || snapshot.status === 'canceled')
     && compareDecimals(
       snapshot.filledBaseQuantity,
       order.request.baseQuantity
@@ -1359,7 +1362,7 @@ function orderExecutionMatchesStrategy(strategy, orders, actualFills) {
         actualFills.spotBuyBaseQuantity,
         actualFills.contractShortBaseQuantity
       ) !== 0
-      || (hedge !== undefined && !isFullClosedHedge(hedge))
+      || (hedge !== undefined && !isFullyFilledHedge(hedge))
     )
   ) {
     return false;

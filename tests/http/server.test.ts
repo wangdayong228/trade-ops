@@ -33,6 +33,7 @@ import {
   type OperationalLog
 } from '../../src/logging/logger.js';
 import { ConfirmationService } from '../../src/strategy/confirmation-service.js';
+import { HedgeReconciliation } from '../../src/strategy/hedge-reconciliation.js';
 import {
   PreflightService,
   type PreflightInput,
@@ -4719,6 +4720,180 @@ test('operator UI preserves a quote-basis fill with unavailable average evidence
   assert.equal(browser.element('spot-actual-fill').textContent, '1.2');
 });
 
+test('operator UI loads and refreshes actual untradable residual failures from HTTP', async (t) => {
+  const { server, repository } = setup(t);
+  const preview = preflight({ mode: 'SPOT_FIRST' });
+  const strategyId = repository.createPending(preview).id;
+  assert.equal(repository.claimForExecution(strategyId), true);
+  const request = requestFor(strategyId, 'SPOT_MARKET', '1');
+  const order = repository.planOrder(strategyId, 'SPOT_MARKET', request);
+  const snapshot = snapshotFor(request, 'bitget', {
+    filledBaseQuantity: '1.0005', averagePrice: '59970.014992503748125937', status: 'closed'
+  });
+  repository.attachOrderSnapshot(order.id, snapshot);
+  const spot = new FakeExchangeGateway('bitget');
+  const contract = new FakeExchangeGateway('okx');
+  spot.markets.set(`spot:${SYMBOL}`, preview.spotMarket);
+  contract.markets.set(`swap:${SYMBOL}`, preview.contractMarket);
+  contract.quantizedPrices.set(`swap:${SYMBOL}`, '59970.0');
+  spot.seedObservedOrder(snapshot);
+  const reconciliation = new HedgeReconciliation(
+    new ExchangeRegistry(new Map([['bitget', spot], ['okx', contract]])), repository
+  );
+  assert.deepEqual(await reconciliation.run(strategyId), {
+    kind: 'written', state: 'HEDGE_INCOMPLETE', failureCode: 'HEDGE_RESIDUAL_NOT_TRADABLE'
+  });
+  const response = await server.inject({ method: 'GET', url: `/api/hedges/${strategyId}`, headers: LOCAL_HEADERS });
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.json().strategy.failureCode, 'HEDGE_RESIDUAL_NOT_TRADABLE');
+  assert.equal(response.json().actualFills.unmatchedBaseQuantity, '1.0005');
+
+  const browser = await browserHarness();
+  browser.element('resume-strategy-id').value = strategyId;
+  browser.setFetch(async (url) => {
+    const result = await server.inject({ method: 'GET', url, headers: LOCAL_HEADERS });
+    return browserResponse(result.statusCode, result.json());
+  });
+  await browser.element('resume-form').emit('submit');
+  assert.equal(browser.element('strategy-state').textContent, 'HEDGE_INCOMPLETE');
+  assert.equal(browser.element('spot-actual-fill').textContent, '1.0005');
+  assert.equal(browser.element('unmatched-quantity').textContent, '1.0005');
+  assert.equal(browser.element('refresh-button').disabled, false);
+  await browser.element('refresh-button').emit('click');
+  assert.equal(browser.element('strategy-state').textContent, 'HEDGE_INCOMPLETE');
+  assert.equal(browser.element('unmatched-quantity').textContent, '1.0005');
+  browser.element('risk-ack').checked = true;
+  await browser.element('risk-ack').emit('change');
+  assert.equal(browser.element('confirm-button').disabled, true);
+  assert.equal(spot.createdRequests.length + contract.createdRequests.length, 0);
+});
+
+for (const largerRole of ['SPOT_MARKET', 'CONTRACT_MARKET'] as const) {
+  for (const fullyFilled of [true, false]) {
+    test(`operator UI renders reconciled canceled GTC with ${largerRole} surplus and full fill=${fullyFilled}`, async (t) => {
+      const { server, repository } = setup(t);
+      const preview = preflight({ mode: 'CONCURRENT' });
+      const strategyId = repository.createPending(preview).id;
+      assert.equal(repository.claimForExecution(strategyId), true);
+      const spot = new FakeExchangeGateway('bitget');
+      const contract = new FakeExchangeGateway('okx');
+      for (const role of ['SPOT_MARKET', 'CONTRACT_MARKET'] as const) {
+        const request = requestFor(strategyId, role, '1');
+        const order = repository.planOrder(strategyId, role, request);
+        const gateway = role === 'SPOT_MARKET' ? spot : contract;
+        const snapshot = {
+          ...snapshotFor(request, gateway.exchangeId, {
+            status: 'closed',
+            filledBaseQuantity: role === largerRole ? '1' : '0.6',
+            remainingBaseQuantity: role === largerRole ? '0' : '0.4'
+          }),
+          averagePrice: role === largerRole ? '60000' : null
+        };
+        repository.attachOrderSnapshot(order.id, snapshot);
+        gateway.seedObservedOrder(snapshot);
+      }
+      const hedgeRole = largerRole === 'SPOT_MARKET' ? 'CONTRACT_HEDGE_GTC' : 'SPOT_HEDGE_GTC';
+      const request = requestFor(strategyId, hedgeRole, '0.4');
+      const hedge = repository.planOrder(strategyId, hedgeRole, request);
+      const hedgeGateway = largerRole === 'SPOT_MARKET' ? contract : spot;
+      const snapshot = snapshotFor(request, hedgeGateway.exchangeId, {
+        status: 'canceled',
+        filledBaseQuantity: fullyFilled ? '0.4' : '0.1',
+        remainingBaseQuantity: fullyFilled ? '0' : '0.3',
+        averagePrice: '60000'
+      });
+      repository.attachOrderSnapshot(hedge.id, snapshot);
+      hedgeGateway.seedObservedOrder(snapshot);
+      const reconciliation = new HedgeReconciliation(
+        new ExchangeRegistry(new Map([['bitget', spot], ['okx', contract]])), repository
+      );
+      const state = fullyFilled ? 'HEDGED' : 'HEDGE_INCOMPLETE';
+      assert.deepEqual(await reconciliation.run(strategyId), fullyFilled
+        ? { kind: 'written', state: 'HEDGED' }
+        : { kind: 'written', state: 'HEDGE_INCOMPLETE', failureCode: 'HEDGE_ORDER_CANCELED' });
+      const response = await server.inject({ method: 'GET', url: `/api/hedges/${strategyId}`, headers: LOCAL_HEADERS });
+      assert.equal(response.statusCode, 200);
+      const body = response.json();
+      assert.equal(body.strategy.state, state);
+      assert.equal(body.actualFills.unmatchedBaseQuantity, fullyFilled ? '0' : '0.3');
+
+      const browser = await browserHarness();
+      browser.element('resume-strategy-id').value = strategyId;
+      browser.setFetch(async (url) => {
+        const result = await server.inject({ method: 'GET', url, headers: LOCAL_HEADERS });
+        return browserResponse(result.statusCode, result.json());
+      });
+      await browser.element('resume-form').emit('submit');
+      for (const refresh of [false, true]) {
+        if (refresh) await browser.element('refresh-button').emit('click');
+        assert.equal(browser.element('strategy-state').textContent, state);
+        assert.equal(browser.element('spot-actual-fill').textContent, body.actualFills.spotBuyBaseQuantity);
+        assert.equal(browser.element('contract-actual-fill').textContent, body.actualFills.contractShortBaseQuantity);
+        assert.equal(browser.element('unmatched-quantity').textContent, fullyFilled ? '0' : '0.3');
+        assert.equal(browser.element('refresh-button').disabled, false);
+      }
+      browser.element('risk-ack').checked = true;
+      await browser.element('risk-ack').emit('change');
+      assert.equal(browser.element('confirm-button').disabled, true);
+      assert.equal(spot.createdRequests.length + contract.createdRequests.length, 0);
+
+      if (!fullyFilled) {
+        body.strategy.state = 'HEDGED';
+        body.strategy.failureCode = null;
+        browser.setFetch(async () => browserResponse(200, body));
+        await browser.element('refresh-button').emit('click');
+        assert.equal(browser.element('strategy-state').textContent, '—');
+        assert.match(browser.element('operator-message').textContent, /status\.orders\.execution/u);
+        assert.equal(browser.element('confirm-button').disabled, true);
+      }
+    });
+  }
+}
+
+for (const largerRole of ['SPOT_MARKET', 'CONTRACT_MARKET'] as const) {
+  for (const state of ['WAITING_HEDGE', 'HEDGED'] as const) {
+    for (const missingPrice of ['smaller', 'larger'] as const) {
+      test(`operator UI ${state} requires only ${largerRole} surplus price with ${missingPrice} price missing`, async () => {
+        const strategyId = '123e4567-e89b-42d3-a456-426614174031';
+        const body = browserStatusResponse();
+        Object.assign(body.strategy as Record<string, unknown>, { id: strategyId, state });
+        const markets = (['SPOT_MARKET', 'CONTRACT_MARKET'] as const).map((role, index) => {
+          const order = browserOrderResponse(strategyId, role,
+            `223e4567-e89b-42d3-a456-42661417403${index}`);
+          const larger = role === largerRole;
+          setBrowserOrderSnapshot(order, { status: 'closed',
+            filledBaseQuantity: larger ? '1' : '0.6',
+            remainingBaseQuantity: larger ? '0' : '0.4',
+            averagePrice: larger === (missingPrice === 'larger') ? null : '60000' });
+          return order;
+        });
+        const hedge = browserOrderResponse(strategyId,
+          largerRole === 'SPOT_MARKET' ? 'CONTRACT_HEDGE_GTC' : 'SPOT_HEDGE_GTC',
+          '223e4567-e89b-42d3-a456-426614174032', '0.4');
+        if (state === 'HEDGED') setBrowserOrderSnapshot(hedge, { status: 'closed',
+          filledBaseQuantity: '0.4', remainingBaseQuantity: '0', averagePrice: '60000' });
+        body.orders = [...markets, hedge];
+        setBrowserActualFills(body,
+          state === 'HEDGED' || largerRole === 'SPOT_MARKET' ? '1' : '0.6',
+          state === 'HEDGED' || largerRole === 'CONTRACT_MARKET' ? '1' : '0.6',
+          state === 'HEDGED' ? '0' : '0.4');
+        const browser = await browserHarness();
+        browser.element('resume-strategy-id').value = strategyId;
+        browser.setFetch(async () => browserResponse(200, body));
+        await browser.element('resume-form').emit('submit');
+        if (missingPrice === 'larger') {
+          assert.equal(browser.element('strategy-state').textContent, '—');
+          assert.match(browser.element('operator-message').textContent, /status\.orders\.execution/u);
+        } else {
+          assert.equal(browser.element('strategy-state').textContent, state);
+          assert.equal(browser.element('unmatched-quantity').textContent, state === 'HEDGED' ? '0' : '0.4');
+        }
+        assert.equal(browser.element('confirm-button').disabled, true);
+      });
+    }
+  }
+}
+
 test('operator UI rejects quote quantity conflicts and unauthorised GTC evidence in every state', async (t) => {
   const cases: Array<[string, (body: Record<string, any>) => void, RegExp]> = [
     ['budget mismatch', (body) => { body.orders[0].snapshot.requestedQuoteQuantity = '601'; body.orders[0].snapshot.remainingQuoteQuantity = '51'; }, /requestedQuoteQuantity/u],
@@ -4735,10 +4910,8 @@ test('operator UI rejects quote quantity conflicts and unauthorised GTC evidence
     ['incomplete GTC lacks a required market', (body) => {
       body.strategy.state = 'HEDGE_INCOMPLETE'; body.strategy.failureCode = 'INCONSISTENT_ORDER_STATE'; body.orders.splice(1, 1);
     }, /status\.orders\.(?:execution|topology)/u],
-    ['GTC has a positive market fill without its average', (body) => {
-      body.orders[1].snapshot.filledBaseQuantity = '0.2'; body.orders[1].snapshot.remainingBaseQuantity = '0.8';
-      body.orders[2].request.baseQuantity = '1'; body.orders[2].snapshot.requestedBaseQuantity = '1'; body.orders[2].snapshot.remainingBaseQuantity = '1';
-      setBrowserActualFills(body, '1.2', '0.2', '1');
+    ['GTC has no average on its surplus market', (body) => {
+      body.orders[0].snapshot.averagePrice = null;
     }, /status\.orders\.execution/u],
     ['GTC derives from a market with a different local target', (body) => {
       body.orders[1].request.baseQuantity = '0.8'; body.orders[1].snapshot.requestedBaseQuantity = '0.8'; body.orders[1].snapshot.remainingBaseQuantity = '0.8';
@@ -4766,6 +4939,11 @@ test('operator UI rejects quote quantity conflicts and unauthorised GTC evidence
 test('operator UI retains quote budgets and derives GTC only from original market fills', async (t) => {
   const cases: Array<[string, (body: Record<string, any>) => void]> = [
     ['terminal canceled quote order may retain unspent budget', () => {}],
+    ['smaller market fill needs no average when the quote surplus has one', (body) => {
+      body.orders[1].snapshot.filledBaseQuantity = '0.2'; body.orders[1].snapshot.remainingBaseQuantity = '0.8';
+      body.orders[2].request.baseQuantity = '1'; body.orders[2].snapshot.requestedBaseQuantity = '1'; body.orders[2].snapshot.remainingBaseQuantity = '1';
+      setBrowserActualFills(body, '1.2', '0.2', '1');
+    }],
     ['historical quote snapshot needs no invented local budget', (body) => { delete body.orders[0].request.quoteBudget; }],
     ['spot-first second leg may exceed the local target', (body) => {
       body.strategy.mode = 'SPOT_FIRST'; body.preflight.mode = 'SPOT_FIRST'; body.orders.splice(1, 1);

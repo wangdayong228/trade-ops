@@ -2589,6 +2589,98 @@ test('rejects invalid semantic snapshot with a typed validation error and no wri
   assert.equal(persisted?.submissionDisposition, 'SUBMISSION_UNCERTAIN');
 });
 
+for (const largerRole of ['SPOT_MARKET', 'CONTRACT_MARKET'] as const) {
+  for (const missingPrice of ['smaller', 'larger'] as const) {
+    test(`GTC requires only the ${largerRole} surplus price, with ${missingPrice} price missing`, (t) => {
+      const { database, repository } = setup(t);
+      const strategyId = createExecutingStrategy(repository, preflight({ mode: 'CONCURRENT' }));
+      for (const role of ['SPOT_MARKET', 'CONTRACT_MARKET'] as const) {
+        const request = requestFor(strategyId, role);
+        const market = repository.planOrder(strategyId, role, request);
+        const larger = role === largerRole;
+        repository.attachOrderSnapshot(market.id, snapshotFor(request,
+          role === 'SPOT_MARKET' ? 'okx' : 'bitget', {
+            filledBaseQuantity: larger ? '1' : '0.6',
+            remainingBaseQuantity: larger ? '0' : '0.4',
+            averagePrice: larger === (missingPrice === 'larger') ? null : '60000',
+            status: 'closed'
+          }));
+      }
+      const hedgeRole = largerRole === 'SPOT_MARKET' ? 'CONTRACT_HEDGE_GTC' : 'SPOT_HEDGE_GTC';
+      const plan = () => repository.planOrder(strategyId, hedgeRole,
+        requestFor(strategyId, hedgeRole, { baseQuantity: '0.4' }));
+      if (missingPrice === 'larger') {
+        assert.throws(plan, /GTC requires actual fill price/);
+        assert.equal(repository.listOrders(strategyId).length, 2);
+        const hedgeRequest = requestFor(strategyId, hedgeRole, { baseQuantity: '0.4' });
+        const now = repository.getStrategy(strategyId).updatedAt;
+        database.prepare(`
+          INSERT INTO strategy_orders (id, strategy_id, role, exchange_id, client_order_id,
+            exchange_order_id, request_json, snapshot_json, status,
+            submission_disposition, submission_failure_code, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, NULL, ?, NULL, 'planned', 'SUBMISSION_UNCERTAIN', NULL, ?, ?)
+        `).run('invalid-historical-gtc', strategyId, hedgeRole,
+          hedgeRole === 'SPOT_HEDGE_GTC' ? 'okx' : 'bitget',
+          hedgeRequest.clientOrderId, JSON.stringify(hedgeRequest), now, now);
+        assert.throws(() => new SqliteStrategyRepository(database).listOrders(strategyId),
+          /GTC requires actual fill price/);
+      } else {
+        assert.equal(plan().request.baseQuantity, '0.4');
+        assert.equal(repository.listOrders(strategyId).length, 3);
+      }
+    });
+  }
+}
+
+for (const role of ['CONTRACT_MARKET', 'SPOT_HEDGE_GTC'] as const) {
+  for (const indentation of [undefined, 2]) {
+    test(`advances historical ${role} snapshots without rewriting event bytes (${indentation ?? 'compact'})`, (t) => {
+      const { database, repository } = setup(t);
+      const strategyId = createExecutingStrategy(repository);
+      if (role === 'SPOT_HEDGE_GTC') {
+        const request = requestFor(strategyId, 'CONTRACT_MARKET');
+        const market = repository.planOrder(strategyId, 'CONTRACT_MARKET', request);
+        repository.attachOrderSnapshot(market.id, snapshotFor(request, 'bitget', {
+          filledBaseQuantity: '1', remainingBaseQuantity: '0',
+          averagePrice: '60000', status: 'closed'
+        }));
+      }
+      const request = requestFor(strategyId, role);
+      const exchangeId = role === 'CONTRACT_MARKET' ? 'bitget' : 'okx';
+      const order = repository.planOrder(strategyId, role, request);
+      // snapshotFor retains the property order written by the pre-quote implementation.
+      // Insert the historical bytes directly so the current normalizer cannot rewrite them.
+      const historical = snapshotFor(request, exchangeId, {
+        filledBaseQuantity: '0.6', remainingBaseQuantity: '0.4', averagePrice: '60000'
+      });
+      const historicalJson = JSON.stringify(historical, null, indentation);
+      database.prepare(`
+        INSERT INTO order_events (strategy_order_id, snapshot_json, recorded_at)
+        VALUES (?, ?, ?)
+      `).run(order.id, historicalJson, order.updatedAt);
+      database.prepare(`
+        UPDATE strategy_orders SET exchange_order_id = ?, snapshot_json = ?,
+          status = 'open', submission_disposition = 'REMOTE_OBSERVED'
+        WHERE id = ?
+      `).run(historical.exchangeOrderId, historicalJson, order.id);
+      assert.deepEqual(repository.listOrderEvents(order.id), [historical]);
+
+      const completed = { ...historical, filledBaseQuantity: '1',
+        remainingBaseQuantity: '0', status: 'closed' as const,
+        updatedAt: '2026-07-26T00:02:00.000Z' };
+      assert.equal(repository.attachOrderSnapshot(order.id, completed), 'attached');
+      assert.equal(repository.attachOrderSnapshot(order.id, completed), 'unchanged');
+      const reopened = new SqliteStrategyRepository(database);
+      assert.deepEqual(reopened.listOrderEvents(order.id), [historical, completed]);
+      assert.deepEqual(reopened.listOrders(strategyId).at(-1)?.snapshot, completed);
+      const firstEvent = database.prepare(`
+        SELECT snapshot_json FROM order_events WHERE strategy_order_id = ? ORDER BY id LIMIT 1
+      `).get(order.id) as { snapshot_json: string };
+      assert.equal(firstEvent.snapshot_json, historicalJson);
+    });
+  }
+}
+
 test('rolls back semantic snapshot event and evidence after a CAS conflict', (t) => {
   const { database, repository } = setup(t);
   const strategyId = createExecutingStrategy(repository);
