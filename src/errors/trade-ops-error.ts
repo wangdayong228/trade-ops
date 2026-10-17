@@ -23,6 +23,12 @@ const ERROR_CODES = [
   'STRATEGY_NOT_FOUND',
   'STRATEGY_STATE_MISMATCH',
   'STRATEGY_OPERATION_BUSY',
+  'HEDGE_LOOP_NOT_FOUND',
+  'HEDGE_LOOP_STATE_MISMATCH',
+  'HEDGE_LOOP_OPERATION_BUSY',
+  'HEDGE_LOOP_CHILD_FAILED',
+  'HEDGE_LOOP_SHUTTING_DOWN',
+  'STRATEGY_LOOP_CONFIRMATION_REQUIRED',
   'EXCHANGE_NOT_CONFIGURED',
   'MARKET_UNAVAILABLE',
   'MARKET_IDENTITY_MISMATCH',
@@ -62,6 +68,7 @@ const SUBJECT_TYPES = [
   'market',
   'account',
   'strategy',
+  'hedge-loop',
   'database'
 ] as const;
 
@@ -120,6 +127,13 @@ export interface StrategyErrorSubject {
   readonly field?: string;
 }
 
+export interface HedgeLoopErrorSubject {
+  readonly type: 'hedge-loop';
+  readonly loopId: string;
+  readonly strategyId?: string;
+  readonly field?: string;
+}
+
 export interface DatabaseErrorSubject {
   readonly type: 'database';
   readonly path?: string;
@@ -136,6 +150,7 @@ export type ErrorSubject =
   | MarketErrorSubject
   | AccountErrorSubject
   | StrategyErrorSubject
+  | HedgeLoopErrorSubject
   | DatabaseErrorSubject;
 
 export interface ErrorInput {
@@ -172,6 +187,12 @@ const ERROR_DESCRIPTIONS: Readonly<Record<ErrorCode, string>> = {
   STRATEGY_NOT_FOUND: '策略存在性检查失败',
   STRATEGY_STATE_MISMATCH: '策略状态检查失败',
   STRATEGY_OPERATION_BUSY: '策略操作所有权检查失败',
+  HEDGE_LOOP_NOT_FOUND: '对冲循环存在性检查失败',
+  HEDGE_LOOP_STATE_MISMATCH: '对冲循环状态检查失败',
+  HEDGE_LOOP_OPERATION_BUSY: '对冲循环操作所有权检查失败',
+  HEDGE_LOOP_CHILD_FAILED: '对冲循环子任务完成检查失败',
+  HEDGE_LOOP_SHUTTING_DOWN: '对冲循环关停门禁检查失败',
+  STRATEGY_LOOP_CONFIRMATION_REQUIRED: '循环子任务确认入口检查失败',
   EXCHANGE_NOT_CONFIGURED: '交易所配置检查失败',
   MARKET_UNAVAILABLE: '市场可用性检查失败',
   MARKET_IDENTITY_MISMATCH: '市场身份检查失败',
@@ -452,7 +473,7 @@ function normalizeSecrets(secrets: readonly string[] | undefined): readonly stri
 function parseSubject(value: unknown, secrets: readonly string[]): ErrorSubject {
   const properties = recordProperties(value, 'subject', [
     'type', 'field', 'exchangeId', 'operation', 'symbol', 'kind',
-    'strategyId', 'path', 'table', 'recordId'
+    'strategyId', 'loopId', 'path', 'table', 'recordId'
   ]);
   if (!properties.has('type')) {
     invalid('subject.type', '必填对象类型', '字段缺失');
@@ -560,6 +581,23 @@ function parseSubject(value: unknown, secrets: readonly string[]): ErrorSubject 
           properties, 'strategyId', 'subject.strategy.strategyId',
           IDENTIFIER_LIMIT, secrets
         ),
+        ...(field === undefined ? {} : { field })
+      });
+    }
+    case 'hedge-loop': {
+      assertExactProperties(
+        properties, 'subject', ['type', 'loopId', 'strategyId', 'field'], ['type', 'loopId']
+      );
+      const strategyId = optionalStringProperty(
+        properties, 'strategyId', 'subject.hedge-loop.strategyId', IDENTIFIER_LIMIT, secrets
+      );
+      const field = optionalStringProperty(
+        properties, 'field', 'subject.hedge-loop.field', IDENTIFIER_LIMIT, secrets
+      );
+      return Object.freeze({
+        type,
+        loopId: stringProperty(properties, 'loopId', 'subject.hedge-loop.loopId', IDENTIFIER_LIMIT, secrets),
+        ...(strategyId === undefined ? {} : { strategyId }),
         ...(field === undefined ? {} : { field })
       });
     }
@@ -886,6 +924,12 @@ function describeSubject(subject: ErrorSubject): string {
         ...(subject.field === undefined
           ? []
           : [`字段 ${encodeMessageString(subject.field)}`])
+      ].join('、');
+    case 'hedge-loop':
+      return [
+        `对冲循环 ${encodeMessageString(subject.loopId)}`,
+        ...(subject.strategyId === undefined ? [] : [`子策略 ${encodeMessageString(subject.strategyId)}`]),
+        ...(subject.field === undefined ? [] : [`字段 ${encodeMessageString(subject.field)}`])
       ].join('、');
     case 'database': {
       const parts = [
