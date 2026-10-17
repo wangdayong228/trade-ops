@@ -52,6 +52,9 @@ export function validateHedgeAlert(value:HedgeAlert):HedgeAlert {
 export function validateOutbox(value:OutboxNotification):OutboxNotification {
   record(value,'notification');for(const key of ['id','alertId','retryChainId'] as const)text(value[key],'notification.'+key);
   requireValue(['PENDING','SENDING','DELIVERED','UNKNOWN','BLOCKED'].includes(value.status),'notification.status','known status',value.status);
+  requireValue(['FIRST','UPGRADE','RECOVERY','REMINDER','SUMMARY'].includes(value.kind),'notification.kind','known notification kind',value.kind);
+  if(value.monitoringTrusted!==undefined)requireValue(typeof value.monitoringTrusted==='boolean','notification.monitoringTrusted','boolean',value.monitoringTrusted);
+  if(value.coveredThroughEventId!==undefined)integer(value.coveredThroughEventId,'notification.coveredThroughEventId');
   for(const key of ['sequence','alertRevision','attemptCount','failureCount'] as const)integer(value[key],'notification.'+key);
   for(const key of ['firstPendingAt','nextAttemptAt'] as const)time(value[key],'notification.'+key);
   for(const key of ['lastAttemptAt','completedAt','cooldownUntil'] as const)time(value[key],'notification.'+key,true);

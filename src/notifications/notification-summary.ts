@@ -7,7 +7,7 @@ import { validateRiskAlert } from '../monitoring/monitoring-records.js';
 export function riskNotificationPayload(input:unknown):FrozenNotificationPayload {
  const alert=validateRiskAlert(input),subject=alert.evidence.subject as RiskSubject|undefined,metric=alert.evidence.metric as RiskMetric|undefined;
  const current=alert.evidence.currentValidity==='CURRENT';
- const status=!alert.active?'此前异常，现已恢复':!current?'最后已知风险，当前无法核实':'当前仍异常';
+ const status=!alert.active?'此前异常，现已恢复':alert.ruleId==='COVERAGE'?'当前数据覆盖异常':!current?'最后已知风险，当前无法核实':'当前仍异常';
  const limits=alert.evidence.thresholds as RiskThresholds|undefined;
  const lines=[status,`报警：${alert.id}`,`账户：${alert.accountAlias}；交易所：${alert.exchangeId}`,
   subject?`${subject.scope==='POOL'?'保证金池':'仓位'}：${subject.symbol??subject.marginCoin}；${subject.product}；${subject.mode}；${subject.side??'共享风险'}`:`数据来源：${String(alert.evidence.part)}`,
@@ -18,6 +18,8 @@ export function riskNotificationPayload(input:unknown):FrozenNotificationPayload
   `发生：${new Date(alert.firstSeenAtMs).toISOString()}；证据：${new Date(metric?.observedAtMs??alert.lastObservedAtMs).toISOString()}`,
   alert.active?'未验证已发生强平或 ADL':`结束依据：${endReason(alert)}`,
   `规则版本：${String(alert.evidence.policyVersion)}`,
+  ...(alert.evidence.policyChangedFrom?[`规则已变更：${String(alert.evidence.policyChangedFrom)} → ${String(alert.evidence.policyVersion)}；按新规则判断，不代表市场风险自行恢复`]:[]),
+  ...(alert.evidence.previousInstanceId?[`上次报警实例：${String(alert.evidence.previousInstanceId)}`]:[]),
   '请在 Trade Ops 持仓风险页按报警 ID 查看详情；本机页面地址不用于手机远程访问。'];
  return {title:`Trade Ops 持仓风险｜${!alert.active?'已结束':alert.severity==='CRITICAL'?'严重':'警告'}｜${alert.ruleId}`,text:lines.map(escapeMarkdown).join('\n'),atAll:false};
 }

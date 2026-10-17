@@ -23,7 +23,7 @@ export class SqlitePositionRiskRepository implements MonitoringRepository {
  private readonly refreshed=new Set<string>();
  private readonly ages=new Map<string,SourceAge>();
  private channelHealth:()=>ChannelView['state']=()=> 'NOT_CONFIGURED';
- constructor(readonly database:Database.Database,readonly clock=Date.now,readonly accounts:readonly string[]=[],readonly policy:RiskPolicy=DEFAULT_RISK_POLICY,readonly enabled=true){
+ constructor(readonly database:Database.Database,readonly clock=Date.now,readonly accounts:readonly string[]=[],readonly policy:RiskPolicy=DEFAULT_RISK_POLICY,readonly enabled=true,readonly atAllOnCritical=false){
   this.shared=new SqliteHedgeMonitoringRepository(database,()=>new Date(clock()).toISOString());
  }
  setChannelHealth(provider:()=>ChannelView['state']):void {this.channelHealth=provider;}
@@ -141,12 +141,14 @@ export class SqlitePositionRiskRepository implements MonitoringRepository {
  }
  private riskAlerts():AlertState[] {return this.shared.alerts('POSITION_RISK').map(a=>validateRiskAlert(a.evidence));}
  private saveTransition(t:AlertTransition):void {
-  const state=validateRiskAlert(t.state),old=this.shared.alerts('POSITION_RISK').find(a=>a.id===state.id),now=new Date(state.lastObservedAtMs).toISOString();
+  const history=this.shared.alerts('POSITION_RISK');
+  const prior=t.kind==='OPEN'?history.filter(a=>a.key===t.businessKey&&!a.active).at(-1):undefined;
+  const state=validateRiskAlert(prior?{...t.state,evidence:{...t.state.evidence,previousInstanceId:prior.id}}:t.state),old=history.find(a=>a.id===state.id),now=new Date(state.lastObservedAtMs).toISOString();
   const alert:HedgeAlert={sourceKind:'POSITION_RISK',id:state.id,strategyId:null,ruleCode:state.ruleId,key:state.businessKey,severity:state.severity,highestSeverity:state.highestSeverity,active:state.active,
    firstSeenAt:new Date(state.firstSeenAtMs).toISOString(),updatedAt:now,recoveredAt:state.active?null:now,revision:state.revision,evidence:state,lastDeliveredAt:old?.lastDeliveredAt??null};
   this.shared.saveAlert(alert);
   if(t.kind!=='UPDATE')this.shared.appendEvent({sourceKind:'POSITION_RISK',alertId:state.id,strategyId:null,occurredAt:now,kind:state.ruleId==='COVERAGE'?'coverage_changed':`risk_${t.kind.toLowerCase()}`,evidence:{alert:state}});
-  if(['OPEN','UPGRADE','END'].includes(t.kind))this.shared.saveNotification(newNotification(alert,t.kind==='OPEN'?'FIRST':t.kind==='UPGRADE'?'UPGRADE':'RECOVERY',now,this.shared.notifications(state.id)));
+  if(['OPEN','UPGRADE','END'].includes(t.kind))this.shared.saveNotification(newNotification(alert,t.kind==='OPEN'?'FIRST':t.kind==='UPGRADE'?'UPGRADE':'RECOVERY',now,this.shared.notifications(state.id),this.atAllOnCritical));
  }
  private coverageTransition(exchangeId:RiskObservation['exchangeId'],accountAlias:string,part:RiskPart,now:number,generation:number,severity:AlertState['severity'],reason:string,old?:AlertState,ageMs:number|null=null):AlertTransition {
   const businessKey=coverageKey(exchangeId,accountAlias,part),evidence={part,reason,currentValidity:'UNVERIFIED',ageMs,policyVersion:this.policy.version};

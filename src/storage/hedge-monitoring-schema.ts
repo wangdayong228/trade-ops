@@ -49,6 +49,7 @@ const additions = [
   )`},
   {name:'hedge_monitoring_events_alert_idx',sql:'CREATE INDEX hedge_monitoring_events_alert_idx ON hedge_monitoring_events(source_kind,alert_id,id)'},
   {name:'hedge_alerts_source_idx',sql:'CREATE INDEX hedge_alerts_source_idx ON hedge_alerts(source_kind,active,first_seen_at,id)'}
+  ,{name:'hedge_notification_summary_key_idx',sql:"CREATE UNIQUE INDEX hedge_notification_summary_key_idx ON hedge_notification_outbox(alert_id,json_extract(data_json,'$.alertRevision'),json_extract(data_json,'$.coveredThroughEventId')) WHERE json_extract(data_json,'$.kind')='SUMMARY'"}
 ];
 const sourceColumn = "source_kind TEXT NOT NULL DEFAULT 'HEDGE' CHECK(source_kind IN ('HEDGE','POSITION_RISK'))";
 export const MONITORING_SCHEMA_OBJECTS = [

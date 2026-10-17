@@ -27,6 +27,8 @@ export function evaluateRisk(previous: readonly AlertState[], observation: RiskO
     const valid = metric.state === 'VALID' && fresh && modeMatches;
     const evidence = {
       subject, metric, policyVersion:policy.version, thresholds:policy.rules[metric.ruleId],
+      previousInstanceId:old?.evidence.previousInstanceId??null,
+      policyChangedFrom:old&&old.evidence.policyVersion!==policy.version?old.evidence.policyVersion:old?.evidence.policyChangedFrom??null,
       accountMode:observation.accountMode, currentValidity:valid ? 'CURRENT' : fresh && modeMatches ? metric.state : 'UNVERIFIED',
       lastTrusted: valid ? {subject,metric} : old?.evidence.lastTrusted ?? null
     };

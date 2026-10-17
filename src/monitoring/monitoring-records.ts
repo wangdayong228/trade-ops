@@ -85,6 +85,10 @@ export function validateRiskAlert(value:unknown):AlertState {
    lastTrusted:trusted?{subject:validateRiskSubject(trusted.subject),metric:validateRiskMetric(trusted.metric)}:null};
  }
  enumValue(evidence.currentValidity,'alert.currentValidity',['CURRENT','VALID','UNAVAILABLE','NOT_APPLICABLE','UNSUPPORTED','INVALID','UNVERIFIED','STALE']);
+ for(const field of ['previousInstanceId','policyChangedFrom']) {
+  requireValue(evidence[field]===undefined||evidence[field]===null||typeof evidence[field]==='string',`alert.${field}`,'字符串/null',evidence[field]);
+  if(evidence[field]!==undefined)projected[field]=evidence[field];
+ }
  const {id,sourceKind,businessKey,ruleId,subjectKey,subjectScope,exchangeId,accountAlias,revision,active,severity,highestSeverity,firstSeenAtMs,lastObservedAtMs,recoveryCount,lastGeneration,recoveryTarget,endReason}=a;
  return {id,sourceKind,businessKey,ruleId,subjectKey,subjectScope,exchangeId,accountAlias,revision,active,severity,highestSeverity,firstSeenAtMs,lastObservedAtMs,recoveryCount,lastGeneration,recoveryTarget,endReason,evidence:projected} as AlertState;
 }

@@ -6,6 +6,7 @@ import { newNotification } from '../monitoring/hedge-monitoring.js';
 import type { DingtalkAttemptResult } from '../monitoring/hedge-monitoring-types.js';
 import { retryDelayMs } from '../notifications/notification-policy.js';
 import {validateMonitoringSnapshot,validateHedgeAlert,validateOutbox} from './hedge-monitoring-validation.js';
+import {validateRiskAlert} from '../monitoring/monitoring-records.js';
 
 export function parseMonitoringJson<T>(raw: unknown, context: string): T {
   if(typeof raw !== 'string') throw new Error(`${context}: expected JSON text; actual ${typeof raw}`);
@@ -43,9 +44,14 @@ export class SqliteHedgeMonitoringRepository {
   }
 
   saveNotification(item: OutboxNotification): void {
+    validateOutbox(item);
     const existing=this.notification(item.id);
-    if(existing && (JSON.stringify(existing.frozenPayload)!==JSON.stringify(item.frozenPayload) || existing.alertId!==item.alertId || existing.sequence!==item.sequence))
-      throw new Error(`notification ${item.id}: frozen parameters changed; expected original payload/alert/sequence`);
+    if(existing) {
+      for(const field of ['frozenPayload','alertId','sequence','kind','alertRevision','firstPendingAt','retryChainId','covers','coveredThroughEventId','monitoringTrusted'] as const)
+        if(JSON.stringify(existing[field])!==JSON.stringify(item[field]))throw new Error(`notification ${item.id}: frozen parameters changed at ${field}; expected original value`);
+      if(existing.status==='DELIVERED'&&JSON.stringify(existing)!==JSON.stringify(item))throw new Error(`notification ${item.id}: DELIVERED is terminal; actual attempted rewrite to ${item.status}`);
+      if(existing.supersededBy!==null&&existing.supersededBy!==item.supersededBy)throw new Error(`notification ${item.id}: supersededBy is immutable; expected ${existing.supersededBy}; actual ${item.supersededBy}`);
+    }
     this.database.prepare(`INSERT INTO hedge_notification_outbox VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
       status=excluded.status,next_attempt_at=excluded.next_attempt_at,superseded_by=excluded.superseded_by,data_json=excluded.data_json`)
       .run(item.id,item.alertId,item.sequence,item.status,item.nextAttemptAt,item.supersededBy,JSON.stringify(item));
@@ -64,14 +70,14 @@ export class SqliteHedgeMonitoringRepository {
 
   notifications(alertId?: string): OutboxNotification[] {
     const rows=alertId === undefined
-      ? this.database.prepare('SELECT data_json FROM hedge_notification_outbox ORDER BY rowid').all()
-      : this.database.prepare('SELECT data_json FROM hedge_notification_outbox WHERE alert_id=? ORDER BY sequence').all(alertId);
-    return (rows as Array<{data_json:unknown}>).map(row=>validateOutbox(parseMonitoringJson<OutboxNotification>(row.data_json,'notification outbox')));
+      ? this.database.prepare('SELECT * FROM hedge_notification_outbox ORDER BY rowid').all()
+      : this.database.prepare('SELECT * FROM hedge_notification_outbox WHERE alert_id=? ORDER BY sequence').all(alertId);
+    return (rows as NotificationRow[]).map(parseNotificationRow);
   }
 
   notification(id:string):OutboxNotification|null {
-    const row=this.database.prepare('SELECT data_json FROM hedge_notification_outbox WHERE id=?').get(id) as {data_json:unknown}|undefined;
-    return row?validateOutbox(parseMonitoringJson<OutboxNotification>(row.data_json,`notification ${id}`)):null;
+    const row=this.database.prepare('SELECT * FROM hedge_notification_outbox WHERE id=?').get(id) as NotificationRow|undefined;
+    return row?parseNotificationRow(row):null;
   }
 
   claimDue(now:string):OutboxNotification|null {
@@ -93,6 +99,7 @@ export class SqliteHedgeMonitoringRepository {
   }
 
   recordAttemptResult(id:string,attemptId:string,result:DingtalkAttemptResult,endedAt:string,random:()=>number):void {
+    let conflict:string|null=null;
     this.database.transaction(()=>{
       const item=this.notification(id);
       if(!item)throw new Error(`notification result ${id}: expected persisted item; actual missing`);
@@ -101,7 +108,8 @@ export class SqliteHedgeMonitoringRepository {
       if(!alert)throw new Error(`notification result ${id}: expected alert ${item.alertId}; actual missing`);
       this.appendEvent({sourceKind:alert.sourceKind??'HEDGE',alertId:alert.id,strategyId:alert.strategyId,occurredAt:endedAt,kind:'notification_result',evidence:{notificationId:id,attemptId,result,
         conflict:item.attemptId!==attemptId,currentAttemptId:item.attemptId}});
-      if(item.attemptId!==attemptId || item.status==='DELIVERED')return;
+      if(item.attemptId!==attemptId) {conflict=`notification ${id} attempt identity failed: expected ${item.attemptId}; actual ${attemptId}`;return;}
+      if(item.status==='DELIVERED')return;
       const failureCount=result.kind==='ACCEPTED'?item.failureCount:item.failureCount+1;
       const status=result.kind==='ACCEPTED'?'DELIVERED':result.kind==='BLOCKED'?'BLOCKED':result.kind==='UNKNOWN'?'UNKNOWN':'PENDING';
       const nextAttemptAt=result.kind==='ACCEPTED'?endedAt:new Date(Date.parse(endedAt)+retryDelayMs(failureCount,random)).toISOString();
@@ -109,25 +117,42 @@ export class SqliteHedgeMonitoringRepository {
       this.saveNotification({...item,status,completedAt:endedAt,failureCount,nextAttemptAt,cooldownUntil,diagnostic:result});
       if(result.kind==='ACCEPTED')this.saveAlert({...alert,lastDeliveredAt:endedAt});
     })();
+    if(conflict!==null)throw new Error(conflict);
   }
 
-  coalesce(alertId:string,atAllOnCritical=false):void {
+  enqueueRiskReminders(now:string,atAllOnCritical=false,trusted:(alert:HedgeAlert)=>boolean=()=>true):void {
+    this.database.transaction(()=>{
+      for(const alert of this.alerts('POSITION_RISK')) {
+        if(!alert.active||alert.lastDeliveredAt===null||Date.parse(now)-Date.parse(alert.lastDeliveredAt)<1800000||!trusted(alert))continue;
+        const risk=validateRiskAlert(alert.evidence);
+        if(risk.ruleId!=='COVERAGE'&&(risk.evidence.currentValidity!=='CURRENT'||Date.parse(now)-risk.lastObservedAtMs>=30000))continue;
+        const history=this.notifications(alert.id);
+        if(history.some(n=>n.supersededBy===null&&n.status!=='DELIVERED'))continue;
+        this.saveNotification(newNotification(alert,'REMINDER',now,history,atAllOnCritical));
+      }
+    })();
+  }
+
+  coalesce(alertId:string,atAllOnCritical=false,force=false,monitoringTrusted=true):void {
     this.database.transaction(()=>{
       const alert=this.alerts().find(a=>a.id===alertId);
       if(!alert)return;
       const history=this.notifications(alertId);
       const queued=history.filter(n=>n.supersededBy===null&&n.status!=='DELIVERED');
       if(queued.length===0||queued.some(n=>n.status==='SENDING'))return;
-      if(queued.length===1&&queued[0]!.alertRevision===alert.revision)return;
+      if(!force&&queued.length===1&&queued[0]!.alertRevision===alert.revision&&(queued[0]!.monitoringTrusted??true)===monitoringTrusted)return;
       const oldest=[...queued].sort((a,b)=>a.firstPendingAt.localeCompare(b.firstPendingAt))[0]!;
       const summary=newNotification(alert,'SUMMARY',this.clock(),history);
+      summary.coveredThroughEventId=(this.database.prepare('SELECT coalesce(max(id),0) n FROM hedge_monitoring_events WHERE alert_id=?').get(alertId) as {n:number}).n;
       summary.retryChainId=oldest.retryChainId;
       summary.failureCount=Math.max(...queued.map(n=>n.failureCount));
       summary.firstPendingAt=oldest.firstPendingAt;
       summary.nextAttemptAt=queued.map(n=>n.nextAttemptAt).sort().at(-1)!;
       summary.cooldownUntil=queued.map(n=>n.cooldownUntil).filter((s):s is string=>s!==null).sort().at(-1)??null;
       summary.covers=[...new Set(queued.flatMap(n=>[n.id,...n.covers]))];
-      summary.frozenPayload.atAll=atAllOnCritical&&alert.active&&alert.severity==='CRITICAL';
+      summary.frozenPayload.atAll=atAllOnCritical&&monitoringTrusted&&alert.active&&alert.severity==='CRITICAL';
+      summary.monitoringTrusted=monitoringTrusted;
+      if(!monitoringTrusted)summary.frozenPayload.text=`最后已知风险，当前无法核实。以下为最后记录的事实，不能据此推断当前已恢复。\n${summary.frozenPayload.text}`;
       const unknown=history.some(n=>(summary.covers.includes(n.id))&&n.status==='UNKNOWN');
       summary.frozenPayload.text+=`\n汇总 ${summary.covers.length} 条历史通知。${unknown?'此前通知可能已收到，重试可能重复。':'原项未发送或明确受阻，已汇总替代。'}`;
       this.saveNotification(summary);
@@ -145,6 +170,13 @@ export class SqliteHedgeMonitoringRepository {
 }
 
 interface AlertRow {id:string;strategy_id:string|null;stable_key:string;active:number;severity:string;first_seen_at:string;data_json:string;source_kind:string}
+interface NotificationRow {id:string;alert_id:string;sequence:number;status:string;next_attempt_at:string;superseded_by:string|null;data_json:string}
+function parseNotificationRow(row:NotificationRow):OutboxNotification {
+  const item=validateOutbox(parseMonitoringJson<OutboxNotification>(row.data_json,`notification ${row.id}`));
+  for(const [field,expected,actual]of [['id',row.id,item.id],['alertId',row.alert_id,item.alertId],['sequence',row.sequence,item.sequence],['status',row.status,item.status],['nextAttemptAt',row.next_attempt_at,item.nextAttemptAt],['supersededBy',row.superseded_by,item.supersededBy]])
+    if(expected!==actual)throw new Error(`notification ${row.id}.${field}: expected ${String(expected)}; actual ${String(actual)}`);
+  return item;
+}
 function parseAlertRow(row:AlertRow):HedgeAlert {
   const alert=validateHedgeAlert(parseMonitoringJson<HedgeAlert>(row.data_json,`monitoring alert ${row.id}`));
   for(const [field,expected,actual]of [

@@ -109,6 +109,8 @@ export type DingtalkAttemptResult = {
   repairTag?: string;
 };
 export interface OutboxNotification {
+  monitoringTrusted?: boolean;
+  coveredThroughEventId?: number;
   id: string;
   alertId: string;
   kind: 'FIRST' | 'UPGRADE' | 'RECOVERY' | 'REMINDER' | 'SUMMARY';
