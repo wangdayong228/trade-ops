@@ -1,6 +1,7 @@
 import { resolve } from 'node:path';
 import type { RuntimeStatus } from '../operations/runtime-status.js';
 import { registerStatusRoutes } from './status-routes.js';
+import { registerHedgeLoopRoutes } from './hedge-loop-routes.js';
 import { isNativeError, isProxy } from 'node:util/types';
 import staticPlugin from '@fastify/static';
 import { Decimal } from 'decimal.js';
@@ -26,6 +27,8 @@ import type {
 import { StrategyNotFoundError } from '../storage/strategy-repository.js';
 import type { HedgeCoordinator } from '../strategy/hedge-coordinator.js';
 import type { ConfirmationService } from '../strategy/confirmation-service.js';
+import type { HedgeLoopService } from '../strategy/hedge-loop-service.js';
+import type { HedgeLoopRepository } from '../storage/hedge-loop-repository.js';
 import type {
   PreflightInput,
   PreflightResult,
@@ -38,6 +41,7 @@ import {
   nonThrowingOperationalLog,
   redactText,
   utf8Prefix,
+  type OperationalFields,
   type OperationalLog
 } from '../logging/logger.js';
 import {
@@ -71,6 +75,7 @@ export interface BuildServerDependencies {
   readonly confirmationService: Pick<ConfirmationService, 'confirm'>;
   readonly repository: StrategyRepository;
   readonly coordinator: Pick<HedgeCoordinator, 'confirmAndExecute'>;
+  readonly hedgeLoops?: { readonly service: HedgeLoopService; readonly repository: HedgeLoopRepository };
   readonly logger?: FastifyServerOptions['logger'];
   readonly loggerInstance?: FastifyBaseLogger;
   readonly operationalLog?: OperationalLog;
@@ -745,6 +750,8 @@ const REQUEST_FIELDS = new Set([
   'contractExchangeId',
   'symbol',
   'requestedBaseQuantity',
+  'totalBaseQuantity',
+  'batchBaseQuantity',
   'mode',
   'riskAcknowledged',
   'id'
@@ -1046,7 +1053,7 @@ export function buildServer(
   const operationalLog = nonThrowingOperationalLog(
     dependencies.operationalLog
   );
-  const queuedStrategyIds = new Set<string>();
+  const queuedOperations = new Set<string>();
   const backgroundTasks = new Set<Promise<void>>();
   const requestLogStates = new WeakMap<FastifyRequest, RequestLogState>();
   const completedRequestLogs = new WeakSet<FastifyRequest>();
@@ -1230,28 +1237,50 @@ export function buildServer(
     );
   }
 
-  function queueConfirmation(strategyId: string): void {
-    if (queuedStrategyIds.has(strategyId)) {
+  function publicDetail(
+    strategy: Readonly<StrategyRecord>,
+    orders: readonly StrategyOrderRecord[]
+  ): Record<string, unknown> {
+    return {
+      strategy: publicStrategy(strategy, projectPersistedFailure(strategy.preflightFailure)),
+      preflight: publicPreflight(strategy.preflight),
+      orders: orders.map(publicOrder),
+      actualFills: actualFills(orders)
+    };
+  }
+
+  function queueOperation(
+    key: string,
+    operation: () => Promise<void>,
+    failureEvent: string,
+    fields: Readonly<OperationalFields>
+  ): void {
+    if (queuedOperations.has(key)) {
       return;
     }
-    queuedStrategyIds.add(strategyId);
+    queuedOperations.add(key);
     let task: Promise<void>;
     task = new Promise<void>((resolveTask) => {
       setImmediate(resolveTask);
     })
-      .then(async () => dependencies.coordinator.confirmAndExecute(strategyId))
+      .then(operation)
       .catch((error: unknown) => {
         operationalLog?.error(
-          'background_confirmation_failed',
+          failureEvent,
           error,
-          { strategyId }
+          fields
         );
       })
       .finally(() => {
-        queuedStrategyIds.delete(strategyId);
+        queuedOperations.delete(key);
         backgroundTasks.delete(task);
       });
     backgroundTasks.add(task);
+  }
+
+  function queueConfirmation(strategyId: string): void {
+    queueOperation(`strategy:${strategyId}`, () => dependencies.coordinator.confirmAndExecute(strategyId),
+      'background_confirmation_failed', { strategyId });
   }
 
   app.addHook('onRequest', async (request, reply) => {
@@ -1414,6 +1443,21 @@ export function buildServer(
   });
 
   registerStatusRoutes(app, dependencies.runtimeStatus);
+  if (dependencies.hedgeLoops !== undefined) {
+    const hedgeLoops = dependencies.hedgeLoops;
+    registerHedgeLoopRoutes(app, hedgeLoops, {
+      idParamsSchema: STRATEGY_ID_PARAMS_SCHEMA,
+      confirmBodySchema: CONFIRM_SCHEMA,
+      publicPreflight,
+      publicDetail,
+      projectPersistedFailure,
+      trustedFailure,
+      operationFailure,
+      sendHttpError,
+      queueAdvance: loopId => queueOperation(`loop:${loopId}`, () => hedgeLoops.service.advance(loopId),
+        'background_hedge_loop_failed', { phase: 'hedge-loop', reason: `loopId=${loopId}` })
+    });
+  }
 
   app.get('/api/exchanges', async () => ({
     exchanges: dependencies.registry.ids()
@@ -1503,14 +1547,10 @@ export function buildServer(
       try {
         const strategy = dependencies.repository.getStrategy(request.params.id);
         const orders = dependencies.repository.listOrders(strategy.id);
+        const loopId = dependencies.repository.getLoopIdForStrategy(strategy.id);
         return {
-          strategy: publicStrategy(
-            strategy,
-            projectPersistedFailure(strategy.preflightFailure)
-          ),
-          preflight: publicPreflight(strategy.preflight),
-          orders: orders.map(publicOrder),
-          actualFills: actualFills(orders)
+          ...publicDetail(strategy, orders),
+          ...(loopId === null ? {} : { loopId })
         };
       } catch (error) {
         if (isLegacyStrategyNotFound(error)) {

@@ -41,6 +41,9 @@ import { SqliteStrategyRepository } from '../src/storage/sqlite-strategy-reposit
 import type { PreflightResult } from '../src/strategy/preflight-service.js';
 import { FakeExchangeGateway } from './support/fake-exchange-gateway.js';
 import { FakeFundingRateSource } from './support/fake-funding-rate-source.js';
+import { HedgeLoopService } from '../src/strategy/hedge-loop-service.js';
+import { OrderMonitor } from '../src/strategy/order-monitor.js';
+import { hedgeLoopFixture, LOOP_INPUT } from './support/hedge-loop-fixture.js';
 
 const VALID_ENV = {
   TRADING_EXCHANGES: 'bitget,okx',
@@ -3013,4 +3016,110 @@ test('funding worker failure stays trade-isolated and remains the shutdown error
   assert.equal(fixture.counts().monitorTradingActions, 0);
   assert.equal(signals.listenerCount('SIGINT'), 0);
   assert.equal(signals.listenerCount('SIGTERM'), 0);
+});
+
+test('composition shares one loop service and SQLite repository between HTTP and monitor', async t => {
+  const f = hedgeLoopFixture(t);
+  const composition = composeService({ env: VALID_ENV, logger: false,
+    gatewayFactory: id => id === 'okx' ? f.spot : f.contract,
+    databaseFactory: () => new Database(':memory:') });
+  t.after(() => closeCompositionForCleanup(composition));
+  const service = Reflect.get(composition, 'hedgeLoopService') as unknown;
+  assert.ok(service instanceof HedgeLoopService, 'composition must expose the shared HedgeLoopService');
+  assert.equal(Reflect.get(composition.monitor, 'hedgeLoops'), service);
+  assert.equal(Reflect.get(service, 'dependencies').repository, composition.repository);
+  assert.equal(Reflect.get(service, 'dependencies').coordinator, composition.coordinator);
+  let creates = 0;
+  let recoveries = 0;
+  const create = service.create.bind(service);
+  service.create = async input => { creates += 1; return create(input); };
+  service.recover = async () => { recoveries += 1; };
+  const response = await composition.server.inject({ method: 'POST', url: '/api/hedge-loops/preflight',
+    headers: { host: 'localhost:80', origin: 'http://localhost:80' }, payload: LOOP_INPUT });
+  assert.equal(response.statusCode, 201);
+  assert.equal(composition.repository.getLoop(response.json().id).loop.id, response.json().id);
+  await composition.monitor.recover();
+  assert.equal(creates, 1);
+  assert.equal(recoveries, 1);
+  assert.deepEqual(f.spot.createdRequests, []);
+  assert.deepEqual(f.contract.createdRequests, []);
+});
+
+test('shutdown synchronously closes loop claims, then joins loop and HTTP before database close', async () => {
+  const events: string[] = [];
+  const fundingGate = manualGate<void>();
+  const loopGate = manualGate<void>();
+  const httpGate = manualGate<void>();
+  const base = fundingRunnableFixture(events, { stopGate: fundingGate.promise });
+  const composition = { ...base.composition,
+    hedgeLoopService: {
+      beginShutdown(): void { events.push('loop.beginShutdown'); },
+      async stop(): Promise<void> { events.push('loop.stop'); await loopGate.promise; }
+    },
+    server: { ...base.composition.server, async close(): Promise<void> {
+      events.push('http.background.join'); await httpGate.promise;
+      await base.composition.server.close();
+    } }
+  };
+  const started = await startService(composition, { signalTarget: new SignalTarget(), listen: async () => {} });
+  const closing = started.shutdown();
+  assert.deepEqual(events.slice(-2), ['loop.beginShutdown', 'funding.stop'], 'loop claims must close before the first shutdown await');
+  fundingGate.resolve();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(events.slice(-2), ['monitor.stop', 'loop.stop']);
+  assert.equal(base.counts().databaseCloses, 0);
+  loopGate.resolve();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(events.at(-1), 'http.background.join');
+  assert.equal(base.counts().databaseCloses, 0);
+  httpGate.resolve();
+  await closing;
+  assert.deepEqual(events.slice(-3), ['http.background.join', 'server.close', 'database.close']);
+});
+
+test('loop shutdown failures are aggregated while every remaining resource is released once', async () => {
+  const events: string[] = [];
+  const base = fundingRunnableFixture(events);
+  const composition = { ...base.composition, hedgeLoopService: {
+    beginShutdown(): void { events.push('loop.beginShutdown'); throw new Error('synthetic loop gate failure'); },
+    async stop(): Promise<void> { events.push('loop.stop'); throw new Error('synthetic loop join failure'); }
+  } };
+  const started = await startService(composition, { signalTarget: new SignalTarget(), listen: async () => {} });
+  const first = started.shutdown();
+  const second = started.shutdown();
+  assert.equal(first, second);
+  const error = await rejectedValue(first);
+  const evidence = JSON.stringify(projectTradeOpsError(error as TradeOpsError, [], true));
+  assert.match(evidence, /synthetic loop gate failure/u);
+  assert.match(evidence, /synthetic loop join failure/u);
+  assert.deepEqual(events.slice(-6), ['loop.beginShutdown', 'funding.stop', 'monitor.stop', 'loop.stop', 'server.close', 'database.close']);
+  assert.equal(base.counts().monitorStops, 1);
+  assert.equal(base.counts().serverCloses, 1);
+  assert.equal(base.counts().databaseCloses, 1);
+});
+
+test('shutdown joins an active child monitor scan without starting a rejected loop recovery', async t => {
+  const f = hedgeLoopFixture(t);
+  const entered = manualGate<void>();
+  const release = manualGate<void>();
+  const coordinator = { async confirmAndExecute(): Promise<void> { entered.resolve(); await release.promise; } };
+  const service = new HedgeLoopService({ repository: f.repository, preflight: f.preflight, coordinator });
+  const loop = await service.create(LOOP_INPUT);
+  await service.confirm(loop.loop.id);
+  const monitor = new OrderMonitor(f.repository, coordinator, undefined, service);
+  const events: string[] = [];
+  const composition = { config: { host: '127.0.0.1' as const, port: 3000 }, monitor,
+    hedgeLoopService: service,
+    fundingRateSync: { start(): void {}, async stop(): Promise<void> {} },
+    server: { async listen(): Promise<string> { throw new Error('fake listener must be injected'); },
+      async close(): Promise<void> { events.push('server.close'); } },
+    database: { close(): void { events.push('database.close'); f.database.close(); } } };
+  const started = await startService(composition, { signalTarget: new SignalTarget(), listen: async () => {} });
+  await entered.promise;
+  const closing = started.shutdown();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(events, []);
+  release.resolve();
+  await closing;
+  assert.deepEqual(events, ['server.close', 'database.close']);
 });

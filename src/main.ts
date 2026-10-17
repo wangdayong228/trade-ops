@@ -59,6 +59,7 @@ import { SqliteFundingRateRepository } from './storage/sqlite-funding-rate-repos
 import { claimSqliteProcessOwnership } from './storage/sqlite-process-owner.js';
 import { SqliteStrategyRepository } from './storage/sqlite-strategy-repository.js';
 import { HedgeCoordinator } from './strategy/hedge-coordinator.js';
+import { HedgeLoopService } from './strategy/hedge-loop-service.js';
 import { HedgeReconciliation } from './strategy/hedge-reconciliation.js';
 import { OrderMonitor } from './strategy/order-monitor.js';
 import { PreflightService } from './strategy/preflight-service.js';
@@ -128,12 +129,14 @@ export interface ServiceComposition {
   readonly repository: SqliteStrategyRepository;
   readonly preflightService: PreflightService;
   readonly coordinator: HedgeCoordinator;
+  readonly hedgeLoopService: HedgeLoopService;
   readonly monitor: OrderMonitor;
   readonly fundingRateSync: FundingRateSyncLifecycle;
   readonly server: FastifyInstance;
 }
 
 export interface RunnableComposition {
+  readonly hedgeLoopService?: Pick<HedgeLoopService, 'beginShutdown' | 'stop'>;
   readonly runtimeStatus?: Pick<RuntimeStatus, 'setPhase'>;
   readonly config: {
     readonly host: '127.0.0.1' | '::1';
@@ -678,8 +681,14 @@ export function composeService(
       ),
       componentContext('hedge-coordinator', 'constructed')
     );
+    const hedgeLoopService = runStartupBoundary(
+      () => new HedgeLoopService({ repository, preflight: preflightService, coordinator,
+        secretProvider: () => configuredSecretValues(env),
+        ...(operationalLog === undefined ? {} : { operationalLog }) }),
+      componentContext('hedge-loop-service', 'constructed')
+    );
     const monitor = runStartupBoundary(
-      () => new OrderMonitor(repository, coordinator, operationalLog),
+      () => new OrderMonitor(repository, coordinator, operationalLog, hedgeLoopService),
       componentContext('order-monitor', 'constructed')
     );
     const server = runStartupBoundary(
@@ -690,6 +699,7 @@ export function composeService(
         confirmationService,
         repository,
         coordinator,
+        hedgeLoops: { service: hedgeLoopService, repository },
         secretProvider: () => configuredSecretValues(env),
         ...(options.loggerInstance === undefined
           ? (options.logger === undefined ? {} : { logger: options.logger })
@@ -709,6 +719,7 @@ export function composeService(
       repository,
       preflightService,
       coordinator,
+      hedgeLoopService,
       monitor,
       fundingRateSync,
       server
@@ -791,6 +802,11 @@ export async function startService<T extends RunnableComposition>(
       failures.push(startupFailure(error, context));
     };
     try {
+      composition.hedgeLoopService?.beginShutdown();
+    } catch (error) {
+      rememberFailure(error, componentContext('hedge-loop-admission', 'stopped'));
+    }
+    try {
       await composition.fundingRateSync.stop();
     } catch (error) {
       rememberFailure(
@@ -802,6 +818,11 @@ export async function startService<T extends RunnableComposition>(
       await composition.monitor.stop();
     } catch (error) {
       rememberFailure(error, componentContext('order-monitor', 'stopped'));
+    }
+    try {
+      await composition.hedgeLoopService?.stop();
+    } catch (error) {
+      rememberFailure(error, componentContext('hedge-loop-service', 'stopped'));
     }
     try {
       await composition.server.close();
