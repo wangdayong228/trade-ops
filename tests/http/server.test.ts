@@ -12,6 +12,7 @@ import Database from 'better-sqlite3';
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import { makeClientOrderId } from '../../src/domain/client-order-id.js';
 import type {
+  BaseOrderSnapshot,
   OrderRequest,
   OrderRole,
   OrderSnapshot
@@ -395,7 +396,8 @@ function requestFor(
         ...common,
         kind: 'spot',
         type: 'market',
-        side: 'buy'
+        side: 'buy',
+        quoteBudget: '60000'
       };
     case 'CONTRACT_MARKET':
       return {
@@ -432,8 +434,32 @@ function requestFor(
 function snapshotFor(
   request: OrderRequest,
   exchangeId: string,
-  overrides: Partial<OrderSnapshot> = {}
+  overrides: Partial<BaseOrderSnapshot> = {}
 ): OrderSnapshot {
+  if (request.quoteBudget !== undefined) {
+    const filledBaseQuantity = overrides.filledBaseQuantity ?? '0';
+    const hasBaseFill = filledBaseQuantity !== '0';
+    return {
+      exchangeId,
+      exchangeOrderId: overrides.exchangeOrderId
+        ?? `${exchangeId}-${request.clientOrderId}`,
+      clientOrderId: overrides.clientOrderId ?? request.clientOrderId,
+      symbol: overrides.symbol ?? request.symbol,
+      kind: overrides.kind ?? request.kind,
+      type: overrides.type ?? request.type,
+      side: overrides.side ?? request.side,
+      quantityBasis: 'quote',
+      requestedBaseQuantity: null,
+      filledBaseQuantity,
+      remainingBaseQuantity: null,
+      requestedQuoteQuantity: request.quoteBudget,
+      filledQuoteQuantity: hasBaseFill ? request.quoteBudget : '0',
+      remainingQuoteQuantity: hasBaseFill ? '0' : request.quoteBudget,
+      averagePrice: hasBaseFill ? overrides.averagePrice ?? '60000' : null,
+      status: overrides.status ?? 'open',
+      updatedAt: overrides.updatedAt ?? '2026-07-31T00:01:00.000Z'
+    };
+  }
   return {
     exchangeId,
     exchangeOrderId: `${exchangeId}-${request.clientOrderId}`,
@@ -592,6 +618,8 @@ function browserOrderResponse(
   baseQuantity = '1'
 ): Record<string, unknown> {
   const request = requestFor(strategyId, role, baseQuantity);
+  // Browser fixtures retain the historical base-basis response contract unless a test opts into quote data.
+  delete request.quoteBudget;
   const exchangeId = role.startsWith('SPOT_') ? 'bitget' : 'okx';
   const snapshot = snapshotFor(request, exchangeId);
   return {
@@ -611,7 +639,7 @@ function browserOrderResponse(
 
 function setBrowserOrderSnapshot(
   order: Record<string, unknown>,
-  overrides: Partial<OrderSnapshot>
+  overrides: Partial<BaseOrderSnapshot>
 ): void {
   Object.assign(order.snapshot as Record<string, unknown>, overrides);
   if (overrides.status !== undefined) {
@@ -660,6 +688,48 @@ function browserStatusResponse(
     },
     ...overrides
   };
+}
+
+function browserQuoteHedgeStatus(): Record<string, unknown> {
+  const strategyId = '123e4567-e89b-42d3-a456-426614174026';
+  const status = browserStatusResponse();
+  Object.assign(status.strategy as Record<string, unknown>, {
+    id: strategyId,
+    mode: 'CONCURRENT',
+    state: 'WAITING_HEDGE'
+  });
+  const spot = browserOrderResponse(strategyId, 'SPOT_MARKET');
+  (spot.request as Record<string, unknown>).quoteBudget = '600';
+  spot.snapshot = {
+    exchangeId: 'bitget',
+    exchangeOrderId: spot.exchangeOrderId,
+    clientOrderId: spot.clientOrderId,
+    symbol: SYMBOL,
+    kind: 'spot',
+    type: 'market',
+    side: 'buy',
+    quantityBasis: 'quote',
+    requestedBaseQuantity: null,
+    filledBaseQuantity: '1.2',
+    remainingBaseQuantity: null,
+    requestedQuoteQuantity: '600',
+    filledQuoteQuantity: '550',
+    remainingQuoteQuantity: '50',
+    averagePrice: '458.333333333333333333',
+    status: 'canceled',
+    updatedAt: spot.updatedAt
+  };
+  spot.status = 'canceled';
+  const contract = browserOrderResponse(
+    strategyId, 'CONTRACT_MARKET', '223e4567-e89b-42d3-a456-426614174027'
+  );
+  setBrowserOrderSnapshot(contract, { status: 'closed' });
+  const hedge = browserOrderResponse(
+    strategyId, 'CONTRACT_HEDGE_GTC', '223e4567-e89b-42d3-a456-426614174028', '1.2'
+  );
+  status.orders = [spot, contract, hedge];
+  setBrowserActualFills(status, '1.2', '0', '1.2');
+  return status;
 }
 
 function browserContractFirstWaitingStatus(
@@ -3143,6 +3213,133 @@ test('status uses only latest snapshots and preserves exact high precision fills
   assert.match(response.headers['content-security-policy'] ?? '', /default-src 'self'/);
 });
 
+test('status projects quote-budget requests and quote-basis snapshots explicitly', async (t) => {
+  const { server, repository } = setup(t);
+  const strategy = repository.createPending(preflight());
+  assert.equal(repository.claimForExecution(strategy.id), true);
+  const request: OrderRequest = {
+    ...requestFor(strategy.id, 'SPOT_MARKET', '1'),
+    quoteBudget: '600'
+  };
+  const order = repository.planOrder(strategy.id, 'SPOT_MARKET', request);
+  const snapshot: OrderSnapshot = {
+    exchangeId: 'bitget',
+    exchangeOrderId: 'bitget-quote-order-1',
+    clientOrderId: request.clientOrderId,
+    symbol: request.symbol,
+    kind: 'spot',
+    type: 'market',
+    side: 'buy',
+    quantityBasis: 'quote',
+    requestedBaseQuantity: null,
+    filledBaseQuantity: '1.2',
+    remainingBaseQuantity: null,
+    requestedQuoteQuantity: '600',
+    filledQuoteQuantity: '600',
+    remainingQuoteQuantity: '0',
+    averagePrice: '500',
+    status: 'closed',
+    updatedAt: '2026-07-31T00:01:00.000Z'
+  };
+  assert.equal(repository.attachOrderSnapshot(order.id, snapshot), 'attached');
+
+  const response = await server.inject({
+    method: 'GET',
+    url: `/api/hedges/${strategy.id}`,
+    headers: LOCAL_HEADERS
+  });
+
+  assert.equal(response.statusCode, 200);
+  const projected = (response.json().orders as Array<Record<string, unknown>>)[0];
+  assert.deepEqual(projected?.request, {
+    symbol: SYMBOL,
+    kind: 'spot',
+    type: 'market',
+    side: 'buy',
+    baseQuantity: '1',
+    clientOrderId: request.clientOrderId,
+    quoteBudget: '600'
+  });
+  assert.deepEqual(projected?.snapshot, snapshot);
+  assert.deepEqual(response.json().actualFills, {
+    spotBuyBaseQuantity: '1.2',
+    contractShortBaseQuantity: '0',
+    unmatchedBaseQuantity: '1.2'
+  });
+});
+
+test('status and operator UI preserve a budgeted over-target fill and definite zero-fill GTC proof', async (t) => {
+  const f = setup(t);
+  const strategy = f.repository.createPending(preflight({ mode: 'CONCURRENT' }));
+  assert.equal(f.repository.claimForExecution(strategy.id), true);
+  const spotRequest = { ...requestFor(strategy.id, 'SPOT_MARKET', '1'), quoteBudget: '600' };
+  const contractRequest = requestFor(strategy.id, 'CONTRACT_MARKET', '1');
+  const [spot, contract] = f.repository.planOrdersAtomically(strategy.id, [
+    { role: 'SPOT_MARKET', request: spotRequest },
+    { role: 'CONTRACT_MARKET', request: contractRequest }
+  ]);
+  assert.ok(spot);
+  assert.ok(contract);
+  f.repository.attachOrderSnapshot(spot.id, snapshotFor(spotRequest, 'bitget', {
+    filledBaseQuantity: '1.2', averagePrice: '500', status: 'closed'
+  }));
+  assert.equal(f.repository.markDefinitelyNotSubmitted(contract.id, 'ORDER_SUBMISSION_FAILED'), true);
+  f.repository.planOrder(strategy.id, 'CONTRACT_HEDGE_GTC', requestFor(strategy.id, 'CONTRACT_HEDGE_GTC', '1.2'));
+  assert.equal(f.repository.transition(strategy.id, ['EXECUTING'], 'HEDGE_INCOMPLETE', 'INCONSISTENT_ORDER_STATE'), true);
+
+  const response = await f.server.inject({ url: `/api/hedges/${strategy.id}`, headers: LOCAL_HEADERS });
+  assert.equal(response.statusCode, 200);
+  const status = response.json();
+  assert.equal(status.orders[1].submissionDisposition, 'DEFINITELY_NOT_SUBMITTED');
+  assert.equal(status.orders[1].snapshot, null);
+  assert.equal(Object.hasOwn(status.orders[0], 'submissionDisposition'), false);
+  const browser = await browserHarness();
+  browser.element('resume-strategy-id').value = strategy.id;
+  browser.setFetch(async () => browserResponse(200, status));
+  await browser.element('resume-form').emit('submit');
+  assert.equal(browser.element('strategy-state').textContent, 'HEDGE_INCOMPLETE');
+  assert.equal(browser.element('effective-quantity').textContent, '1');
+  assert.equal(browser.element('spot-actual-fill').textContent, '1.2');
+  assert.match(browser.element('spot-order-ids').children[0]?.textContent ?? '', /目标基础币 1.*预算 600 USDT.*基础币剩余量 未知/u);
+  assert.match(browser.element('contract-order-ids').children[0]?.textContent ?? '', /确认未提交/u);
+  assert.equal(f.getConfirmationCount(), 0);
+  assert.equal(f.getExecutionCount(), 0);
+});
+
+test('status refuses persisted budget and GTC residual conflicts without writes or execution', async (t) => {
+  for (const conflict of ['quote budget', 'GTC residual'] as const) {
+    await t.test(conflict, async (subtest) => {
+      const database = new Database(':memory:');
+      const repository = new SqliteStrategyRepository(database);
+      const f = setup(subtest, { repository });
+      subtest.after(() => database.close());
+      const strategy = repository.createPending(preflight({ mode: 'SPOT_FIRST' }));
+      assert.equal(repository.claimForExecution(strategy.id), true);
+      const spotRequest = { ...requestFor(strategy.id, 'SPOT_MARKET', '1'), quoteBudget: '600' };
+      const spot = repository.planOrder(strategy.id, 'SPOT_MARKET', spotRequest);
+      repository.attachOrderSnapshot(spot.id, snapshotFor(spotRequest, 'bitget', {
+        filledBaseQuantity: '1.2', averagePrice: '500', status: 'closed'
+      }));
+      if (conflict === 'quote budget') {
+        database.prepare('UPDATE strategy_orders SET request_json = ? WHERE id = ?')
+          .run(JSON.stringify({ ...spotRequest, quoteBudget: '601' }), spot.id);
+      } else {
+        const hedgeRequest = requestFor(strategy.id, 'CONTRACT_HEDGE_GTC', '1.2');
+        const hedge = repository.planOrder(strategy.id, 'CONTRACT_HEDGE_GTC', hedgeRequest);
+        database.prepare('UPDATE strategy_orders SET request_json = ? WHERE id = ?')
+          .run(JSON.stringify({ ...hedgeRequest, baseQuantity: '1.3' }), hedge.id);
+      }
+      const before = database.prepare('SELECT total_changes() AS count').get();
+      const response = await f.server.inject({ url: `/api/hedges/${strategy.id}`, headers: LOCAL_HEADERS });
+      assert.equal(response.statusCode, 500);
+      assert.match(response.body, conflict === 'quote budget' ? /quote budget mismatch/u : /terminal market residual/u);
+      assert.deepEqual(database.prepare('SELECT total_changes() AS count').get(), before);
+      assert.equal(f.getConfirmationCount(), 0);
+      assert.equal(f.getExecutionCount(), 0);
+    });
+  }
+});
+
 test('status reports zero actual fills for orders without snapshots', async (t) => {
   const { server, repository } = setup(t);
   const strategy = repository.createPending(preflight());
@@ -4378,6 +4575,315 @@ test('operator UI trusts a concurrent difference when only the larger market has
   assert.equal(browser.element('strategy-state').textContent, 'WAITING_HEDGE');
   assert.equal(browser.element('spot-actual-fill').textContent, '0.7');
   assert.equal(browser.element('contract-actual-fill').textContent, '0');
+});
+
+test('operator UI accepts a quote-budget spot fill and its exact GTC residual', async () => {
+  const browser = await browserHarness();
+  const strategyId = '123e4567-e89b-42d3-a456-426614174021';
+  const status = browserStatusResponse();
+  Object.assign(status.strategy as Record<string, unknown>, {
+    id: strategyId,
+    mode: 'CONCURRENT',
+    state: 'WAITING_HEDGE'
+  });
+  const spot = browserOrderResponse(
+    strategyId,
+    'SPOT_MARKET',
+    '423e4567-e89b-42d3-a456-426614174021'
+  );
+  (spot.request as Record<string, unknown>).quoteBudget = '600';
+  spot.snapshot = {
+    exchangeId: 'bitget',
+    exchangeOrderId: `bitget-${(spot.request as Record<string, unknown>).clientOrderId}`,
+    clientOrderId: (spot.request as Record<string, unknown>).clientOrderId,
+    symbol: SYMBOL,
+    kind: 'spot',
+    type: 'market',
+    side: 'buy',
+    quantityBasis: 'quote',
+    requestedBaseQuantity: null,
+    filledBaseQuantity: '1.2',
+    remainingBaseQuantity: null,
+    requestedQuoteQuantity: '600',
+    filledQuoteQuantity: '600',
+    remainingQuoteQuantity: '0',
+    averagePrice: '500',
+    status: 'closed',
+    updatedAt: '2026-07-31T00:01:00.000Z'
+  };
+  spot.status = 'closed';
+  const contract = browserOrderResponse(
+    strategyId,
+    'CONTRACT_MARKET',
+    '423e4567-e89b-42d3-a456-426614174022'
+  );
+  setBrowserOrderSnapshot(contract, {
+    filledBaseQuantity: '0',
+    remainingBaseQuantity: '1',
+    averagePrice: null,
+    status: 'closed'
+  });
+  const hedge = browserOrderResponse(
+    strategyId,
+    'CONTRACT_HEDGE_GTC',
+    '423e4567-e89b-42d3-a456-426614174023',
+    '1.2'
+  );
+  status.orders = [spot, contract, hedge];
+  setBrowserActualFills(status, '1.2', '0', '1.2');
+  browser.element('resume-strategy-id').value = strategyId;
+  browser.setFetch(async (url) => {
+    assert.equal(url, `/api/hedges/${strategyId}`);
+    return browserResponse(200, status);
+  });
+
+  await browser.element('resume-form').emit('submit');
+
+  assert.equal(browser.element('strategy-state').textContent, 'WAITING_HEDGE');
+  assert.equal(browser.element('spot-actual-fill').textContent, '1.2');
+  assert.equal(browser.element('unmatched-quantity').textContent, '1.2');
+});
+
+test('operator UI rejects a base-basis snapshot for a budgeted spot request', async () => {
+  const browser = await browserHarness();
+  const strategyId = '123e4567-e89b-42d3-a456-426614174024';
+  const status = browserStatusResponse();
+  Object.assign(status.strategy as Record<string, unknown>, {
+    id: strategyId,
+    mode: 'CONCURRENT',
+    state: 'EXECUTING'
+  });
+  const spot = browserOrderResponse(
+    strategyId,
+    'SPOT_MARKET',
+    '423e4567-e89b-42d3-a456-426614174024'
+  );
+  (spot.request as Record<string, unknown>).quoteBudget = '600';
+  status.orders = [spot];
+  browser.element('resume-strategy-id').value = strategyId;
+  browser.setFetch(async () => browserResponse(200, status));
+
+  await browser.element('resume-form').emit('submit');
+
+  assert.equal(browser.element('strategy-state').textContent, '—');
+  assert.match(
+    browser.element('operator-message').textContent,
+    /orders\[0\]\.snapshot\.quantityBasis/u
+  );
+  assert.equal(browser.element('refresh-button').disabled, true);
+});
+
+test('operator UI preserves a quote-basis fill with unavailable average evidence', async () => {
+  const browser = await browserHarness();
+  const strategyId = '123e4567-e89b-42d3-a456-426614174025';
+  const status = browserStatusResponse();
+  Object.assign(status.strategy as Record<string, unknown>, {
+    id: strategyId,
+    mode: 'CONCURRENT',
+    state: 'EXECUTING'
+  });
+  const spot = browserOrderResponse(
+    strategyId,
+    'SPOT_MARKET',
+    '423e4567-e89b-42d3-a456-426614174025'
+  );
+  (spot.request as Record<string, unknown>).quoteBudget = '600';
+  spot.snapshot = {
+    exchangeId: 'bitget',
+    exchangeOrderId: `bitget-${(spot.request as Record<string, unknown>).clientOrderId}`,
+    clientOrderId: (spot.request as Record<string, unknown>).clientOrderId,
+    symbol: SYMBOL,
+    kind: 'spot',
+    type: 'market',
+    side: 'buy',
+    quantityBasis: 'quote',
+    requestedBaseQuantity: null,
+    filledBaseQuantity: '1.2',
+    remainingBaseQuantity: null,
+    requestedQuoteQuantity: '600',
+    filledQuoteQuantity: '600',
+    remainingQuoteQuantity: '0',
+    averagePrice: null,
+    status: 'closed',
+    updatedAt: '2026-07-31T00:01:00.000Z'
+  };
+  spot.status = 'closed';
+  status.orders = [spot];
+  setBrowserActualFills(status, '1.2', '0', '1.2');
+  browser.element('resume-strategy-id').value = strategyId;
+  browser.setFetch(async () => browserResponse(200, status));
+
+  await browser.element('resume-form').emit('submit');
+
+  assert.equal(browser.element('strategy-state').textContent, 'EXECUTING');
+  assert.equal(browser.element('spot-actual-fill').textContent, '1.2');
+});
+
+test('operator UI rejects quote quantity conflicts and unauthorised GTC evidence in every state', async (t) => {
+  const cases: Array<[string, (body: Record<string, any>) => void, RegExp]> = [
+    ['budget mismatch', (body) => { body.orders[0].snapshot.requestedQuoteQuantity = '601'; body.orders[0].snapshot.remainingQuoteQuantity = '51'; }, /requestedQuoteQuantity/u],
+    ['quote amounts do not conserve', (body) => { body.orders[0].snapshot.remainingQuoteQuantity = '49'; }, /filledQuoteQuantity/u],
+    ['base-only fill', (body) => { body.orders[0].snapshot.filledQuoteQuantity = '0'; body.orders[0].snapshot.remainingQuoteQuantity = '600'; }, /filledBaseQuantity/u],
+    ['quote-only fill', (body) => { body.orders[0].snapshot.filledBaseQuantity = '0'; setBrowserActualFills(body, '0', '0', '0'); }, /filledBaseQuantity/u],
+    ['unknown remaining base forged as zero', (body) => { body.orders[0].snapshot.remainingBaseQuantity = '0'; }, /remainingBaseQuantity/u],
+    ['quote branch on contract order', (body) => { body.orders[1].snapshot = { ...body.orders[0].snapshot, exchangeId: 'okx', exchangeOrderId: body.orders[1].exchangeOrderId, clientOrderId: body.orders[1].clientOrderId, kind: 'swap', side: 'sell', status: 'closed' }; }, /quantityBasis/u],
+    ['GTC precedes market evidence', (body) => { body.orders.unshift(body.orders.pop()); }, /status\.orders\.(?:execution|topology)/u],
+    ['failed GTC exceeds actual residual', (body) => {
+      body.strategy.state = 'FAILED'; body.strategy.failureCode = 'INCONSISTENT_ORDER_STATE';
+      body.orders[2].request.baseQuantity = '1.3'; body.orders[2].snapshot.requestedBaseQuantity = '1.3'; body.orders[2].snapshot.remainingBaseQuantity = '1.3';
+    }, /status\.orders\.execution/u],
+    ['incomplete GTC lacks a required market', (body) => {
+      body.strategy.state = 'HEDGE_INCOMPLETE'; body.strategy.failureCode = 'INCONSISTENT_ORDER_STATE'; body.orders.splice(1, 1);
+    }, /status\.orders\.(?:execution|topology)/u],
+    ['GTC has a positive market fill without its average', (body) => {
+      body.orders[1].snapshot.filledBaseQuantity = '0.2'; body.orders[1].snapshot.remainingBaseQuantity = '0.8';
+      body.orders[2].request.baseQuantity = '1'; body.orders[2].snapshot.requestedBaseQuantity = '1'; body.orders[2].snapshot.remainingBaseQuantity = '1';
+      setBrowserActualFills(body, '1.2', '0.2', '1');
+    }, /status\.orders\.execution/u],
+    ['GTC derives from a market with a different local target', (body) => {
+      body.orders[1].request.baseQuantity = '0.8'; body.orders[1].snapshot.requestedBaseQuantity = '0.8'; body.orders[1].snapshot.remainingBaseQuantity = '0.8';
+    }, /status\.orders\.execution/u],
+    ['uncertain planned market is not zero-fill proof', (body) => {
+      body.orders[1].status = 'planned'; body.orders[1].snapshot = null; body.orders[1].exchangeOrderId = null;
+    }, /status\.orders\.execution/u],
+    ['definite zero-fill proof cannot accompany a remote snapshot', (body) => { body.orders[1].submissionDisposition = 'DEFINITELY_NOT_SUBMITTED'; }, /submissionDisposition/u]
+  ];
+  for (const [name, mutate, expected] of cases) {
+    await t.test(name, async () => {
+      const body = browserQuoteHedgeStatus();
+      mutate(body);
+      const browser = await browserHarness();
+      browser.element('resume-strategy-id').value = (body.strategy as { id: string }).id;
+      browser.setFetch(async () => browserResponse(200, body));
+      await browser.element('resume-form').emit('submit');
+      assert.equal(browser.element('strategy-state').textContent, '—');
+      assert.match(browser.element('operator-message').textContent, expected);
+      assert.equal(browser.element('refresh-button').disabled, true);
+    });
+  }
+});
+
+test('operator UI retains quote budgets and derives GTC only from original market fills', async (t) => {
+  const cases: Array<[string, (body: Record<string, any>) => void]> = [
+    ['terminal canceled quote order may retain unspent budget', () => {}],
+    ['historical quote snapshot needs no invented local budget', (body) => { delete body.orders[0].request.quoteBudget; }],
+    ['spot-first second leg may exceed the local target', (body) => {
+      body.strategy.mode = 'SPOT_FIRST'; body.preflight.mode = 'SPOT_FIRST'; body.orders.splice(1, 1);
+    }],
+    ['concurrent second leg equals the difference from an already filled contract market', (body) => {
+      body.orders[1].snapshot.filledBaseQuantity = '1'; body.orders[1].snapshot.remainingBaseQuantity = '0'; body.orders[1].snapshot.averagePrice = '60010';
+      body.orders[2].request.baseQuantity = '0.2'; body.orders[2].snapshot.requestedBaseQuantity = '0.2'; body.orders[2].snapshot.remainingBaseQuantity = '0.2';
+      setBrowserActualFills(body, '1.2', '1', '0.2');
+    }],
+    ['GTC partial fill does not reduce its original authorised quantity', (body) => {
+      body.orders[2].snapshot.filledBaseQuantity = '0.4'; body.orders[2].snapshot.remainingBaseQuantity = '0.8'; body.orders[2].snapshot.averagePrice = '500';
+      setBrowserActualFills(body, '1.2', '0.4', '0.8');
+    }],
+    ['failed diagnostic retains rejected zero-fill market proof', (body) => {
+      body.strategy.state = 'HEDGE_INCOMPLETE'; body.strategy.failureCode = 'INCONSISTENT_ORDER_STATE';
+      body.orders[1].status = 'rejected'; body.orders[1].snapshot.status = 'rejected';
+    }],
+    ['failed diagnostic retains rejected sequential first-leg proof', (body) => {
+      body.strategy.state = 'HEDGE_INCOMPLETE'; body.strategy.failureCode = 'INCONSISTENT_ORDER_STATE';
+      body.strategy.mode = 'SPOT_FIRST'; body.preflight.mode = 'SPOT_FIRST'; body.orders.splice(1, 1);
+      body.orders[0].status = 'rejected'; body.orders[0].snapshot.status = 'rejected';
+    }],
+    ['canceled market and fully closed GTC support a valid HEDGED claim', (body) => {
+      body.strategy.state = 'HEDGED';
+      body.orders[2].status = 'closed';
+      Object.assign(body.orders[2].snapshot, { status: 'closed', filledBaseQuantity: '1.2', remainingBaseQuantity: '0', averagePrice: '500' });
+      setBrowserActualFills(body, '1.2', '1.2', '0');
+    }],
+    ['failed state preserves a GTC backed by the exact terminal market residual', (body) => {
+      body.strategy.state = 'FAILED'; body.strategy.failureCode = 'INCONSISTENT_ORDER_STATE';
+    }],
+    ['zero base and quote fills consistently authorise the other deficit direction', (body) => {
+      Object.assign(body.orders[0].snapshot, { filledBaseQuantity: '0', filledQuoteQuantity: '0', remainingQuoteQuantity: '600', averagePrice: null });
+      Object.assign(body.orders[1].snapshot, { filledBaseQuantity: '0.7', remainingBaseQuantity: '0.3', averagePrice: '60010' });
+      body.orders[2] = browserOrderResponse(body.strategy.id, 'SPOT_HEDGE_GTC', '223e4567-e89b-42d3-a456-426614174029', '0.7');
+      setBrowserActualFills(body, '0', '0.7', '0.7');
+    }]
+  ];
+  for (const [name, mutate] of cases) {
+    await t.test(name, async () => {
+      const body = browserQuoteHedgeStatus();
+      mutate(body);
+      const browser = await browserHarness();
+      browser.element('resume-strategy-id').value = (body.strategy as { id: string }).id;
+      browser.setFetch(async () => browserResponse(200, body));
+      await browser.element('resume-form').emit('submit');
+      assert.equal(browser.element('strategy-state').textContent, (body.strategy as { state: string }).state);
+      assert.equal(browser.element('effective-quantity').textContent, '1');
+      assert.equal(browser.element('spot-actual-fill').textContent, (body.actualFills as { spotBuyBaseQuantity: string }).spotBuyBaseQuantity);
+      assert.match(browser.element('spot-order-ids').children[0]?.textContent ?? '', /目标基础币 1.*预算 600 USDT.*基础币剩余量 未知/u);
+      assert.equal(browser.element('refresh-button').disabled, false);
+    });
+  }
+});
+
+test('operator UI rejects HEDGED claims backed by rejected or definitely unsubmitted markets', async (t) => {
+  const cases: Array<[string, (body: Record<string, any>) => void]> = [
+    ['equal positive rejected concurrent markets without GTC', (body) => {
+      body.orders.pop();
+      body.orders[0].status = 'rejected';
+      Object.assign(body.orders[0].snapshot, { status: 'rejected', filledBaseQuantity: '1' });
+      body.orders[1].status = 'rejected';
+      Object.assign(body.orders[1].snapshot, { status: 'rejected', filledBaseQuantity: '1', remainingBaseQuantity: '0', averagePrice: '60010' });
+      setBrowserActualFills(body, '1', '1', '0');
+    }],
+    ['rejected sequential first leg with a fully filled GTC', (body) => {
+      body.strategy.mode = 'SPOT_FIRST'; body.preflight.mode = 'SPOT_FIRST'; body.orders.splice(1, 1);
+      body.orders[0].status = 'rejected'; body.orders[0].snapshot.status = 'rejected';
+    }],
+    ['rejected concurrent zero-fill market with a fully filled GTC', (body) => {
+      body.orders[1].status = 'rejected'; body.orders[1].snapshot.status = 'rejected';
+    }],
+    ['definitely unsubmitted concurrent market with a fully filled GTC', (body) => {
+      Object.assign(body.orders[1], { status: 'planned', snapshot: null, exchangeOrderId: null, submissionDisposition: 'DEFINITELY_NOT_SUBMITTED' });
+    }]
+  ];
+  for (const [name, mutate] of cases) {
+    await t.test(name, async () => {
+      const body = browserQuoteHedgeStatus();
+      (body.strategy as Record<string, unknown>).state = 'HEDGED';
+      const hedge = (body.orders as Array<Record<string, any>>)[2]!;
+      hedge.status = 'closed';
+      Object.assign(hedge.snapshot, { status: 'closed', filledBaseQuantity: '1.2', remainingBaseQuantity: '0', averagePrice: '500' });
+      setBrowserActualFills(body, '1.2', '1.2', '0');
+      mutate(body);
+      const browser = await browserHarness();
+      browser.element('resume-strategy-id').value = (body.strategy as { id: string }).id;
+      browser.setFetch(async () => browserResponse(200, body));
+      await browser.element('resume-form').emit('submit');
+      assert.equal(browser.element('strategy-state').textContent, '—');
+      assert.match(browser.element('operator-message').textContent, /status\.orders\.execution/u);
+      assert.equal(browser.element('refresh-button').disabled, true);
+    });
+  }
+});
+
+test('operator UI requires successful terminal market evidence for active GTC strategies', async (t) => {
+  for (const state of ['EXECUTING', 'WAITING_HEDGE']) {
+    for (const proof of ['rejected', 'DEFINITELY_NOT_SUBMITTED']) {
+      await t.test(`${state} with ${proof} market predecessor`, async () => {
+        const body = browserQuoteHedgeStatus();
+        (body.strategy as Record<string, unknown>).state = state;
+        const contract = (body.orders as Array<Record<string, any>>)[1]!;
+        if (proof === 'rejected') {
+          contract.status = 'rejected'; contract.snapshot.status = 'rejected';
+        } else {
+          Object.assign(contract, { status: 'planned', snapshot: null, exchangeOrderId: null, submissionDisposition: proof });
+        }
+        const browser = await browserHarness();
+        browser.element('resume-strategy-id').value = (body.strategy as { id: string }).id;
+        browser.setFetch(async () => browserResponse(200, body));
+        await browser.element('resume-form').emit('submit');
+        assert.equal(browser.element('strategy-state').textContent, '—');
+        assert.match(browser.element('operator-message').textContent, /status\.orders\.execution/u);
+        assert.equal(browser.element('refresh-button').disabled, true);
+      });
+    }
+  }
 });
 
 test('operator UI rejects a concurrent difference when the larger market average is missing', async () => {
@@ -5651,7 +6157,7 @@ test('operator UI preserves every reachable or diagnostic mode-state topology', 
     readonly roles: readonly OrderRole[];
     readonly quantities?: Partial<Record<OrderRole, string>>;
     readonly snapshots?: Partial<
-      Record<OrderRole, Partial<OrderSnapshot>>
+      Record<OrderRole, Partial<BaseOrderSnapshot>>
     >;
     readonly actualFills?: {
       readonly spot: string;
@@ -5659,6 +6165,7 @@ test('operator UI preserves every reachable or diagnostic mode-state topology', 
       readonly unmatched: string;
     };
     readonly actionable: boolean;
+    readonly rejected?: boolean;
   };
   const cases: readonly TopologyCase[] = [
     {
@@ -5909,31 +6416,35 @@ test('operator UI preserves every reachable or diagnostic mode-state topology', 
       actionable: false
     },
     {
-      name: 'incomplete contract-first preserves a second-leg-only diagnostic',
+      name: 'incomplete contract-first rejects a second-leg-only diagnostic',
       mode: 'CONTRACT_FIRST',
       state: 'HEDGE_INCOMPLETE',
       roles: ['SPOT_HEDGE_GTC'],
+      rejected: true,
       actionable: false
     },
     {
-      name: 'failed spot-first preserves a second-leg-only diagnostic',
+      name: 'failed spot-first rejects a second-leg-only diagnostic',
       mode: 'SPOT_FIRST',
       state: 'FAILED',
       roles: ['CONTRACT_HEDGE_GTC'],
+      rejected: true,
       actionable: false
     },
     {
-      name: 'incomplete concurrent preserves a hedge-only diagnostic',
+      name: 'incomplete concurrent rejects a hedge-only diagnostic',
       mode: 'CONCURRENT',
       state: 'HEDGE_INCOMPLETE',
       roles: ['SPOT_HEDGE_GTC'],
+      rejected: true,
       actionable: false
     },
     {
-      name: 'failed concurrent preserves one market plus one hedge',
+      name: 'failed concurrent rejects one market plus one hedge',
       mode: 'CONCURRENT',
       state: 'FAILED',
       roles: ['SPOT_MARKET', 'CONTRACT_HEDGE_GTC'],
+      rejected: true,
       actionable: false
     },
     {
@@ -6002,6 +6513,12 @@ test('operator UI preserves every reachable or diagnostic mode-state topology', 
       });
 
       await browser.element('resume-form').emit('submit');
+      if (item.rejected) {
+        assert.equal(browser.element('strategy-state').textContent, '—');
+        assert.match(browser.element('operator-message').textContent, /status\.orders\.execution/u);
+        assert.equal(browser.element('refresh-button').disabled, true);
+        return;
+      }
       assert.equal(browser.element('strategy-state').textContent, item.state);
       assert.equal(browser.element('requested-quantity').textContent, '1');
       assert.equal(browser.element('refresh-button').disabled, false);
@@ -6382,7 +6899,20 @@ test('completion redacts credential-semantic body fields and decoded query keys'
     'ARRAY-CREDENTIAL-SENTINEL',
     'QUERY-APIKEY-SENTINEL',
     'QUERY-SECRET-SENTINEL',
-    'QUERY-CREDENTIALS-SENTINEL'
+    'QUERY-CREDENTIALS-SENTINEL',
+    'TOKEN-VALUE-SENTINEL',
+    'ACCESS-TOKEN-VALUE-SENTINEL',
+    'PRIVATE-KEY-VALUE-SENTINEL',
+    'SEED-VALUE-SENTINEL',
+    'PASSWD-VALUE-SENTINEL',
+    'NESTED-TOKEN-VALUE-SENTINEL',
+    'ARRAY-SEED-VALUE-SENTINEL',
+    'QUERY-TOKEN-FIRST-SENTINEL',
+    'QUERY-TOKEN-SECOND-SENTINEL',
+    'QUERY-ACCESS-TOKEN-SENTINEL',
+    'QUERY-PRIVATE-KEY-SENTINEL',
+    'QUERY-SEED-SENTINEL',
+    'QUERY-PASSWD-SENTINEL'
   ] as const;
   const body = {
     visible: 'ordinary-body-value',
@@ -6404,14 +6934,27 @@ test('completion redacts credential-semantic body fields and decoded query keys'
     },
     items: [
       { ordinary: 'ordinary-array-value' },
-      { secret: sensitiveValues[12] }
-    ]
+      { secret: sensitiveValues[12] },
+      { seed: sensitiveValues[21] }
+    ],
+    token: sensitiveValues[16],
+    access___token: sensitiveValues[17],
+    privateKey: sensitiveValues[18],
+    seed: sensitiveValues[19],
+    passwd: sensitiveValues[20],
+    nestedSensitive: { token: sensitiveValues[21] }
   };
   const url = '/test/credential-semantics'
     + '?visible=ordinary-query-value'
     + `&api%5Fkey=${sensitiveValues[13]}`
     + `&SeCrEt=${sensitiveValues[14]}`
     + `&credentials=${sensitiveValues[15]}`
+    + `&ToKeN=${sensitiveValues[22]}`
+    + `&token=${sensitiveValues[23]}`
+    + `&access%5F%5F%5Ftoken=${sensitiveValues[24]}`
+    + `&private%2Dkey=${sensitiveValues[25]}`
+    + `&seed=${sensitiveValues[26]}`
+    + `&passwd=${sensitiveValues[27]}`
     + '&ordinary=passwordHint';
 
   const response = await server.inject({
@@ -6437,7 +6980,8 @@ test('completion redacts credential-semantic body fields and decoded query keys'
   assert.equal(loggedBody.passwordHint, 'ordinary-passwordHint-value');
   for (const key of [
     'apiKey', 'api_key', 'api-key', 'SeCrEt', 'PASSWORD', 'PassPhrase',
-    'SiGnAtUrE', 'AuThOrIzAtIoN', 'CoOkIe', 'credentials', 'auth'
+    'SiGnAtUrE', 'AuThOrIzAtIoN', 'CoOkIe', 'credentials', 'auth',
+    'token', 'access___token', 'privateKey', 'seed', 'passwd'
   ]) {
     assert.equal(loggedBody[key], '[Redacted]', key);
   }
@@ -6448,8 +6992,10 @@ test('completion redacts credential-semantic body fields and decoded query keys'
   });
   assert.deepEqual(loggedBody.items, [
     { ordinary: 'ordinary-array-value' },
-    { secret: '[Redacted]' }
+    { secret: '[Redacted]' },
+    { seed: '[Redacted]' }
   ]);
+  assert.deepEqual(loggedBody.nestedSensitive, { token: '[Redacted]' });
   assert.equal(
     snapshot.originalByteLength,
     Buffer.byteLength(JSON.stringify(loggedBody), 'utf8')
@@ -6462,6 +7008,12 @@ test('completion redacts credential-semantic body fields and decoded query keys'
   assert.equal(loggedUrl.searchParams.get('api_key'), '[Redacted]');
   assert.equal(loggedUrl.searchParams.get('SeCrEt'), '[Redacted]');
   assert.equal(loggedUrl.searchParams.get('credentials'), '[Redacted]');
+  assert.deepEqual(loggedUrl.searchParams.getAll('ToKeN'), ['[Redacted]']);
+  assert.deepEqual(loggedUrl.searchParams.getAll('token'), ['[Redacted]']);
+  assert.equal(loggedUrl.searchParams.get('access___token'), '[Redacted]');
+  assert.equal(loggedUrl.searchParams.get('private-key'), '[Redacted]');
+  assert.equal(loggedUrl.searchParams.get('seed'), '[Redacted]');
+  assert.equal(loggedUrl.searchParams.get('passwd'), '[Redacted]');
   const serialized = JSON.stringify(completions);
   for (const value of sensitiveValues) {
     assert.equal(serialized.includes(value), false, value);

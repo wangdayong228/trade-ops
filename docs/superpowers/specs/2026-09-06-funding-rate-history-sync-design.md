@@ -8,7 +8,9 @@
 
 2026-10-05 补充：用户已批准 [Fail-fast 错误证据修订](2026-10-05-fail-fast-with-evidence-design.md)。请求耗尽错误保持名义类型与控制流，但必须保留原因；错误事件保留脱敏后的完整诊断，不再为简洁截断证据。本文的错误 code、任务状态、分页/覆盖证明、重试资格/次数和事务语义保持有效。
 
-除上述错误诊断修订外，本文件是“获取 Bitget 与 OKX 所有 active USDT 线性永续合约的已结算资金费率并存入 SQLite”任务适用的 design。仓库中其他 `docs/superpowers/specs/` 文件不适用于本任务，也不因本设计而失效。本设计没有替代既有资金费率 spec，因为仓库此前不存在该功能的 spec 或实现。
+2026-10-16 适用性指引：本文的响应结构变化 fail-closed 和非法页不作为完成证明的决定继续有效。[2026-10-16 review fixes 设计](2026-10-16-review-fixes-design.md) 第 8 节明确四个资金费率 endpoint 的精确根键集合；额外键（含非 enumerable 分页、cursor、截断或 metadata 键）属于合同变化。发现失败不得写完整发现；历史解析失败必须为 `SOURCE_RESPONSE_INVALID`，不得提交该页、checkpoint、穷尽证明、`CAUGHT_UP` 或 incremental `IDLE`，且不作为网络错误自动重试。
+
+除上述已批准补充外，本文件是“获取 Bitget 与 OKX 所有 active USDT 线性永续合约的已结算资金费率并存入 SQLite”任务适用的 design。仓库中其他 `docs/superpowers/specs/` 文件不适用于本任务，也不因本设计而失效。本设计没有替代既有资金费率 spec，因为仓库此前不存在该功能的 spec 或实现。
 
 后续 implementation plan、代码、测试和运维文档必须以本设计为目标行为依据。若实现需要扩大交易所、市场类型、数据口径、接口或页面范围，必须先修改本设计并重新确认。
 

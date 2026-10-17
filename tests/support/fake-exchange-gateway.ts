@@ -1,9 +1,11 @@
 import type {
   AccountSettings,
+  BaseOrderSnapshot,
   MarketKind,
   MarketRules,
   OrderRequest,
-  OrderSnapshot
+  OrderSnapshot,
+  OrderSubmissionReceipt
 } from '../../src/domain/types.js';
 import { decimal } from '../../src/domain/decimal.js';
 import {
@@ -69,6 +71,53 @@ function validateCreateMarginMode(request: OrderRequest): void {
   }
 }
 
+function isQuoteBuy(exchangeId: string, request: OrderRequest): boolean {
+  return exchangeId === 'bitget'
+    && request.kind === 'spot'
+    && request.type === 'market'
+    && request.side === 'buy';
+}
+
+function quoteSnapshot(
+  request: OrderRequest,
+  snapshot: OrderSnapshot
+): OrderSnapshot {
+  if (snapshot.quantityBasis === 'quote') return snapshot;
+  const budget = request.quoteBudget;
+  if (budget === undefined) {
+    throw new Error('Bitget quote buy requires a prepared quote budget');
+  }
+  const filled = decimal(snapshot.filledBaseQuantity);
+  const spent = filled.isZero()
+    ? decimal('0')
+    : snapshot.averagePrice === null
+      ? (() => { throw new Error('configured quote snapshot requires average price for a positive base fill'); })()
+      : filled.mul(decimal(snapshot.averagePrice));
+  const total = decimal(budget);
+  if (spent.gt(total)) {
+    throw new Error(`configured quote snapshot exceeds quote budget: expected at most ${budget}, received ${spent.toFixed()}`);
+  }
+  return {
+    exchangeId: snapshot.exchangeId,
+    exchangeOrderId: snapshot.exchangeOrderId,
+    clientOrderId: snapshot.clientOrderId,
+    symbol: snapshot.symbol,
+    kind: snapshot.kind,
+    type: snapshot.type,
+    side: snapshot.side,
+    quantityBasis: 'quote',
+    requestedBaseQuantity: null,
+    remainingBaseQuantity: null,
+    filledBaseQuantity: snapshot.filledBaseQuantity,
+    requestedQuoteQuantity: total.toFixed(),
+    filledQuoteQuantity: spent.toFixed(),
+    remainingQuoteQuantity: total.minus(spent).toFixed(),
+    averagePrice: snapshot.averagePrice,
+    status: snapshot.status,
+    updatedAt: snapshot.updatedAt
+  };
+}
+
 function validateIdentityField(
   context: 'create' | 'fetch' | 'observed',
   field: string,
@@ -99,7 +148,7 @@ function validateCreateSnapshot(
   validateIdentityField('create', 'kind', snapshot.kind, request.kind);
   validateIdentityField('create', 'type', snapshot.type, request.type);
   validateIdentityField('create', 'side', snapshot.side, request.side);
-  validateIdentityField(
+  if (snapshot.quantityBasis !== 'quote') validateIdentityField(
     'create',
     'requestedBaseQuantity',
     snapshot.requestedBaseQuantity,
@@ -142,6 +191,7 @@ export class FakeExchangeGateway implements ExchangeGateway {
   readonly createResults: OrderSnapshot[] = [];
   readonly createErrors = new Map<string, Error>();
   readonly fetchResults = new Map<string, OrderSnapshot[]>();
+  readonly #requestsByExchangeOrderId = new Map<string, OrderRequest>();
   freeUsdt = '100000';
   accountSettings: AccountSettings = {
     marginMode: 'isolated',
@@ -261,10 +311,28 @@ export class FakeExchangeGateway implements ExchangeGateway {
     return configured;
   }
 
-  async createOrder(request: OrderRequest): Promise<OrderSnapshot> {
+  async prepareOrder(request: OrderRequest): Promise<OrderRequest> {
+    if (isQuoteBuy(this.exchangeId, request)) {
+      const price = await this.fetchLastPrice(request.symbol, request.kind);
+      const budget = decimal(request.baseQuantity).mul(decimal(price));
+      if (!budget.isFinite() || budget.lte(0)) {
+        throw new Error(`invalid fake quote budget: expected finite positive base and price; actual base=${request.baseQuantity}, price=${price}`);
+      }
+      return { ...request, quoteBudget: budget.toFixed() };
+    }
+    if (request.quoteBudget !== undefined) {
+      throw new Error('quoteBudget requires a Bitget spot market buy');
+    }
+    return { ...request };
+  }
+
+  async createOrder(request: OrderRequest): Promise<OrderSubmissionReceipt> {
     try {
       validateCreateQuantity(request.baseQuantity);
       validateCreateMarginMode(request);
+      if (isQuoteBuy(this.exchangeId, request) && request.quoteBudget === undefined) {
+        throw new Error('Bitget quote buy requires a prepared quote budget');
+      }
     } catch {
       throw new NoOrderSubmittedError();
     }
@@ -273,14 +341,19 @@ export class FakeExchangeGateway implements ExchangeGateway {
     if (configured === undefined) {
       throw new Error(`missing create result for client order ${request.clientOrderId}`);
     }
-    validateCreateSnapshot(this.exchangeId, request, configured);
-    this.seedObservedOrder(configured);
+    const observed = isQuoteBuy(this.exchangeId, request)
+      ? quoteSnapshot(request, configured)
+      : configured;
+    validateCreateSnapshot(this.exchangeId, request, observed);
+    this.#requestsByExchangeOrderId.set(observed.exchangeOrderId, request);
+    this.seedObservedOrder(observed);
     const configuredError = this.createErrors.get(request.clientOrderId);
     if (configuredError !== undefined) {
       this.createErrors.delete(request.clientOrderId);
       throw configuredError;
     }
-    return configured;
+    const { exchangeId, exchangeOrderId, clientOrderId, symbol, kind, type, side } = observed;
+    return { exchangeId, exchangeOrderId, clientOrderId, symbol, kind, type, side };
   }
 
   async fetchOrder(
@@ -292,15 +365,19 @@ export class FakeExchangeGateway implements ExchangeGateway {
     if (configured === undefined) {
       throw new Error(`missing fetch result for exchange order ${exchangeOrderId}`);
     }
+    const request = this.#requestsByExchangeOrderId.get(exchangeOrderId);
+    const observed = request !== undefined && isQuoteBuy(this.exchangeId, request)
+      ? quoteSnapshot(request, configured)
+      : configured;
     validateFetchSnapshot(
       this.exchangeId,
       exchangeOrderId,
       symbol,
       kind,
-      configured
+      observed
     );
-    this.#observedOrders.push(configured);
-    return configured;
+    this.#observedOrders.push(observed);
+    return observed;
   }
 
   async findOrderByClientId(

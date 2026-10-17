@@ -259,9 +259,10 @@ export class BitgetFundingRateSource implements FundingRateSource {
     });
     const records = fundingResponseRecords('Bitget', response, {
       successCode: '00000',
-      requireRequestTime: true,
+      requestTime: 'required',
       maximumRecords: null,
-      context: 'discovery'
+      context: 'discovery',
+      endpoint: '/api/v2/mix/market/contracts'
     });
     return completeFundingMarketDiscovery(
       'Bitget',
@@ -290,9 +291,10 @@ export class BitgetFundingRateSource implements FundingRateSource {
     const response = await this.client.publicMixGetV2MixMarketHistoryFundRate(params);
     const rawRecords = fundingResponseRecords('Bitget', response, {
       successCode: '00000',
-      requireRequestTime: true,
+      requestTime: 'required',
       maximumRecords: this.pageSize,
-      context: 'history'
+      context: 'history',
+      endpoint: '/api/v2/mix/market/history-fund-rate'
     });
     const records = uniqueSettledPageRecords(
       'Bitget',

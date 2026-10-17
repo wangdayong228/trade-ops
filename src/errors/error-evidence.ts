@@ -12,10 +12,29 @@ export interface ErrorEvidence {
 }
 
 const DEFAULT_REDACTION = '[Redacted]';
-const SENSITIVE_KEY = '(?:api[_-]?key|secret|password|passwd|passphrase|token|access[_-]?token|authorization|signature|private[_-]?key|seed|cookie|credentials|auth)';
-const SENSITIVE_KEY_VALUE = new RegExp(`^${SENSITIVE_KEY}$`, 'iu');
+const SENSITIVE_KEY = '(?:api[_-]*key|secret|password|passwd|passphrase|token|access[_-]*token|authorization|signature|private[_-]*key|seed|cookie|credentials|auth)';
+const SENSITIVE_KEY_NAMES = new Set([
+  'apikey',
+  'secret',
+  'password',
+  'passwd',
+  'passphrase',
+  'token',
+  'accesstoken',
+  'authorization',
+  'signature',
+  'privatekey',
+  'seed',
+  'cookie',
+  'credentials',
+  'auth'
+]);
 const NATIVE_ERROR_CONSTRUCTOR = Error;
 const NATIVE_OBJECT_PROTOTYPE = Object.prototype;
+
+export function isSensitiveKey(key: string): boolean {
+  return SENSITIVE_KEY_NAMES.has(key.toLowerCase().replace(/[_-]/gu, ''));
+}
 
 function escapedPattern(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
@@ -119,7 +138,7 @@ function redactJsonValues(value: string, marker: string): string {
       index = tokenEnd;
       continue;
     }
-    if (typeof key !== 'string' || !SENSITIVE_KEY_VALUE.test(key)) {
+    if (typeof key !== 'string' || !isSensitiveKey(key)) {
       index = tokenEnd;
       continue;
     }
@@ -143,7 +162,7 @@ function redactUrlValues(value: string, marker: string): string {
       } catch {
         return matched;
       }
-      return SENSITIVE_KEY_VALUE.test(decodedKey)
+      return isSensitiveKey(decodedKey)
         ? `${separator}${rawKey}=${marker}`
         : matched;
     }

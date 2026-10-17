@@ -1,5 +1,9 @@
 # OKX 无有效空头时使用全仓设置
 
+## 适用性指引（2026-10-16）
+
+本文的 OKX flat-cross 读取分支和“不修改账户设置”决定继续有效。[2026-10-16 review fixes 设计](2026-10-16-review-fixes-design.md) 第 7 节补充 raw 与 unified 证据的绑定规则：原始 `mgnMode`、`posSide` 和 `lever` 必须能证明本市场的 cross 空头设置；缺失、未知或冲突时在既有首错顺序中停止，不能把其他方向、其他市场或默认值当作有效证据。
+
 ## 依据与范围
 
 本次用户明确要求：仅当 OKX `positionMode` 已确认为 `hedged` 且不存在 symbol 匹配、contracts 为有限正数、side 为 `short` 的持仓时，将保证金模式视为 `cross`，继续预检及合约开空；有有效空头时继续从持仓读取并校验一致性。不得自动修改账户或杠杆，Bitget、确认锁和漂移拦截保持。

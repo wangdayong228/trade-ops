@@ -92,6 +92,16 @@ function historyEnvelope(data: readonly unknown[]): object {
   };
 }
 
+function withNonEnumerableRootField(
+  response: object,
+  key: string,
+  value: unknown
+): object {
+  const result = { ...response };
+  Object.defineProperty(result, key, { value, enumerable: false });
+  return result;
+}
+
 function sourceFor(response: unknown): {
   readonly client: FakeOkxClient;
   readonly source: OkxFundingRateSource;
@@ -309,6 +319,45 @@ test('OKX validates its complete success envelope and maximum page size', async 
     (_, index) => historyRecord({ fundingTime: String(1_700_000_000_000 - index) })
   )));
   await rejectsWithLocation(/page|size|400/i, () => oversized.source.fetchPage(
+    market,
+    { exchangeId: 'okx', afterMs: null }
+  ));
+});
+
+test('OKX history rejects every extra root field and accepts reordered exact fields', async () => {
+  const exact = historyEnvelope([]);
+  const extraResponses = [
+    { ...exact, hasMore: true },
+    { ...exact, hasMore: false },
+    { ...exact, nextPageNo: 2 },
+    { ...exact, nextCursor: 'opaque' },
+    { ...exact, truncated: true },
+    { ...exact, metadata: {} },
+    { ...exact, requestTime: 1_788_595_200_000 },
+    withNonEnumerableRootField(exact, 'hiddenCursor', 'opaque')
+  ];
+
+  for (const response of extraResponses) {
+    const { source } = sourceFor(response);
+    await rejectsWithLocation(/history\.root|fields|keys/i, () => source.fetchPage(
+      market,
+      { exchangeId: 'okx', afterMs: null }
+    ));
+  }
+
+  const reordered = {
+    data: [{ ...historyRecord(), extraRecordMetadata: 'accepted' }],
+    msg: '',
+    code: '0'
+  };
+  const page = await sourceFor(reordered).source.fetchPage(
+    market,
+    { exchangeId: 'okx', afterMs: null }
+  );
+  assert.equal(page.records.length, 1);
+
+  const invalidKnownField = { ...exact, msg: 7, hasMore: true };
+  await rejectsWithLocation(/history\.msg/i, () => sourceFor(invalidKnownField).source.fetchPage(
     market,
     { exchangeId: 'okx', afterMs: null }
   ));

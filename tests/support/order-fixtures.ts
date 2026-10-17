@@ -1,6 +1,7 @@
+import type { BaseOrderSnapshot } from '../../src/domain/types.js';
 import type { OrderSnapshot } from '../../src/domain/types.js';
 
-export function order(overrides: Partial<OrderSnapshot> = {}): OrderSnapshot {
+export function order(overrides: Partial<BaseOrderSnapshot> = {}): BaseOrderSnapshot {
   return {
     exchangeId: 'test-exchange',
     exchangeOrderId: 'order-1',

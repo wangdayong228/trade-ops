@@ -12,6 +12,33 @@ import {
   type ErrorEvidence
 } from '../errors/error-evidence.js';
 
+export interface OwnDataProperty {
+  readonly readable: boolean;
+  readonly value: unknown;
+}
+
+export function ownDataProperty(
+  value: unknown,
+  key: string
+): OwnDataProperty {
+  if (typeof value !== 'object' || value === null || isProxy(value)) {
+    return { readable: false, value: undefined };
+  }
+  try {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (descriptor === undefined || !('value' in descriptor)) {
+      return { readable: false, value: undefined };
+    }
+    return { readable: true, value: descriptor.value };
+  } catch {
+    return { readable: false, value: undefined };
+  }
+}
+
+export function ownDataArray(value: unknown): readonly unknown[] | null {
+  return !isProxy(value) && Array.isArray(value) ? value : null;
+}
+
 export function accountFieldEvidence(
   response: unknown,
   field: string

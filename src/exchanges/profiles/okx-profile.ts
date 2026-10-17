@@ -15,6 +15,8 @@ import {
   accountFieldEvidence,
   accountSettingsEvidence,
   buildCreateOrderParams,
+  ownDataArray,
+  ownDataProperty,
   type ExchangeProfile
 } from '../exchange-profile.js';
 
@@ -37,6 +39,17 @@ function safeLeverageActual(value: unknown): SafeDiagnosticValue {
     }
   }
   return `${typeof value} value`;
+}
+
+function positiveDecimal(value: unknown): string | null {
+  if (typeof value !== 'number' && typeof value !== 'string') return null;
+  if (typeof value === 'string' && value.trim() === '') return null;
+  try {
+    const parsed = decimal(String(value));
+    return parsed.isFinite() && parsed.gt(0) ? parsed.toFixed() : null;
+  } catch {
+    return null;
+  }
 }
 
 function invalidLeverage(
@@ -71,38 +84,30 @@ function optionalPositive(
   exchangeSymbol: string,
   field: 'leverage' | 'shortLeverage' = 'leverage'
 ): string | null {
-  const value = position[field];
+  const value = ownDataProperty(position, field).value;
   if (value === undefined || value === null || value === '') {
     return null;
   }
-  if (typeof value !== 'number' && typeof value !== 'string') {
-    return invalidLeverage(exchangeSymbol, value, position, field);
-  }
-  let parsed: ReturnType<typeof decimal>;
-  try {
-    parsed = decimal(String(value));
-  } catch (error) {
-    return invalidLeverage(exchangeSymbol, value, position, field, { cause: error });
-  }
-  return !parsed.isFinite() || parsed.lte(0)
+  const parsed = positiveDecimal(value);
+  return parsed === null
     ? invalidLeverage(exchangeSymbol, value, position, field)
-    : parsed.toFixed();
+    : parsed;
 }
 
 function positionMarginMode(
   position: Record<string, unknown>
 ): AccountSettings['marginMode'] {
-  if (position.marginMode === 'cross') {
+  if (ownDataProperty(position, 'marginMode').value === 'cross') {
     return 'cross';
   }
-  if (position.marginMode === 'isolated') {
+  if (ownDataProperty(position, 'marginMode').value === 'isolated') {
     return 'isolated';
   }
   return 'unknown';
 }
 
 function isOpenPosition(position: Record<string, unknown>): boolean {
-  const { contracts } = position;
+  const contracts = ownDataProperty(position, 'contracts').value;
   if (
     (typeof contracts !== 'number' && typeof contracts !== 'string')
     || contracts === ''
@@ -149,7 +154,8 @@ async function flatCrossSettings(
   const response = await exchange.fetchLeverage(exchangeSymbol, {
     marginMode: 'cross'
   });
-  if (response.symbol !== exchangeSymbol) {
+  const responseSymbol = ownDataProperty(response, 'symbol').value;
+  if (responseSymbol !== exchangeSymbol) {
     throw createTradeOpsError({
       code: 'ACCOUNT_SETTINGS_CONFLICT',
       phase: 'preflight',
@@ -157,7 +163,7 @@ async function flatCrossSettings(
         type: 'account', exchangeId: 'okx', symbol: exchangeSymbol, field: 'symbol'
       },
       expected: exchangeSymbol,
-      actual: diagnosticValue(response.symbol),
+      actual: diagnosticValue(responseSymbol),
       evidence: accountSettingsEvidence(
         'okx', exchangeSymbol, '全仓杠杆 symbol', exchangeSymbol,
         `${accountFieldEvidence(response, 'symbol')}; ${accountFieldEvidence(response, 'info.0.instId')}`
@@ -165,9 +171,9 @@ async function flatCrossSettings(
     });
   }
   // CCXT can substitute the requested symbol for an unknown raw instId.
-  const rows = response.info;
-  if (!Array.isArray(rows) || rows.length === 0) {
-    const actual = Array.isArray(rows) ? 'array length=0' : diagnosticValue(rows);
+  const rows = ownDataArray(ownDataProperty(response, 'info').value);
+  if (rows === null || rows.length === 0) {
+    const actual = rows === null ? diagnosticValue(ownDataProperty(response, 'info').value) : 'array length=0';
     throw createTradeOpsError({
       code: 'ACCOUNT_SETTINGS_CONFLICT',
       phase: 'preflight',
@@ -182,10 +188,11 @@ async function flatCrossSettings(
       )
     });
   }
+  const rawRows: unknown[] = [];
   for (let index = 0; index < rows.length; index += 1) {
-    const row = rows[index];
-    const instId: unknown = typeof row === 'object' && row !== null
-      ? row.instId : undefined;
+    const row = ownDataProperty(rows, String(index)).value;
+    rawRows.push(row);
+    const instId = ownDataProperty(row, 'instId').value;
     if (instId !== exchangeMarketId) {
       throw createTradeOpsError({
         code: 'ACCOUNT_SETTINGS_CONFLICT',
@@ -202,7 +209,26 @@ async function flatCrossSettings(
       });
     }
   }
-  if (response.marginMode !== 'cross') {
+  for (const [index, row] of rawRows.entries()) {
+    const rawMarginMode = ownDataProperty(row, 'mgnMode').value;
+    if (rawMarginMode !== 'cross') {
+      throw createTradeOpsError({
+        code: 'ACCOUNT_MARGIN_MODE_MISMATCH',
+        phase: 'preflight',
+        subject: {
+          type: 'account', exchangeId: 'okx', symbol: exchangeSymbol, field: `info.${index}.mgnMode`
+        },
+        expected: 'cross',
+        actual: diagnosticValue(rawMarginMode),
+        evidence: accountSettingsEvidence(
+          'okx', exchangeSymbol, `全仓杠杆 info.${index}.mgnMode`, 'cross',
+          accountFieldEvidence(response, `info.${index}.mgnMode`)
+        )
+      });
+    }
+  }
+  const unifiedMarginMode = ownDataProperty(response, 'marginMode').value;
+  if (unifiedMarginMode !== 'cross') {
     throw createTradeOpsError({
       code: 'ACCOUNT_MARGIN_MODE_MISMATCH',
       phase: 'preflight',
@@ -210,16 +236,60 @@ async function flatCrossSettings(
         type: 'account', exchangeId: 'okx', symbol: exchangeSymbol, field: 'marginMode'
       },
       expected: 'cross',
-      actual: diagnosticValue(response.marginMode),
+      actual: diagnosticValue(unifiedMarginMode),
       evidence: accountSettingsEvidence(
         'okx', exchangeSymbol, '全仓杠杆 marginMode', 'cross',
         `${accountFieldEvidence(response, 'marginMode')}; ${accountFieldEvidence(response, 'info.0.mgnMode')}`
       )
     });
   }
+  const candidates: string[] = [];
+  for (const [index, row] of rawRows.entries()) {
+    const positionSide = ownDataProperty(row, 'posSide').value;
+    if (positionSide === 'short' || positionSide === 'net' || positionSide === '') {
+      const rawLeverage = ownDataProperty(row, 'lever').value;
+      const leverage = positiveDecimal(rawLeverage);
+      if (leverage === null) {
+        return invalidLeverage(
+          exchangeSymbol, rawLeverage,
+          row as Record<string, unknown>, 'leverage'
+        );
+      }
+      candidates.push(leverage);
+    } else if (positionSide !== 'long') {
+      throw createTradeOpsError({
+        code: 'ACCOUNT_SETTINGS_CONFLICT',
+        phase: 'preflight',
+        subject: {
+          type: 'account', exchangeId: 'okx', symbol: exchangeSymbol, field: `info.${index}.posSide`
+        },
+        expected: 'short, net, long, or an explicit empty string',
+        actual: diagnosticValue(positionSide),
+        evidence: accountSettingsEvidence(
+          'okx', exchangeSymbol, `全仓杠杆 info.${index}.posSide`,
+          'short、net、long 或显式空字符串',
+          accountFieldEvidence(response, `info.${index}.posSide`)
+        )
+      });
+    }
+  }
+  const rawLeverage = oneValue(
+    candidates,
+    'leverage',
+    exchangeSymbol,
+    'one consistent positive raw short or net leverage'
+  );
+  if (rawLeverage === undefined) {
+    return invalidLeverage(exchangeSymbol, undefined, response, 'shortLeverage');
+  }
   const leverage = optionalPositive(response, exchangeSymbol, 'shortLeverage');
-  if (leverage === null) {
-    return invalidLeverage(exchangeSymbol, response.shortLeverage, response, 'shortLeverage');
+  if (leverage === null || decimal(rawLeverage).eq(leverage) === false) {
+    return invalidLeverage(
+      exchangeSymbol,
+      ownDataProperty(response, 'shortLeverage').value,
+      response,
+      'shortLeverage'
+    );
   }
   return { marginMode: 'cross', positionMode: 'hedged', leverage };
 }
@@ -266,9 +336,10 @@ export class OkxProfile implements ExchangeProfile {
   ): Promise<AccountSettings> {
     const mode = await exchange.fetchPositionMode(exchangeSymbol);
     let positionMode: AccountSettings['positionMode'] = 'unknown';
-    if (mode.hedged === true) {
+    const hedged = ownDataProperty(mode, 'hedged').value;
+    if (hedged === true) {
       positionMode = 'hedged';
-    } else if (mode.hedged === false) {
+    } else if (hedged === false) {
       positionMode = 'one-way';
     }
     if (positionMode !== 'hedged') {
@@ -290,11 +361,11 @@ export class OkxProfile implements ExchangeProfile {
     }> = [];
     const matchingPositions = positions.filter((position, index) => {
       observedPositions.push({ position, index });
-      return position.symbol === exchangeSymbol;
+      return ownDataProperty(position, 'symbol').value === exchangeSymbol;
     });
     const openPositions = matchingPositions.filter(isOpenPosition);
     const shortPositions = openPositions.filter(
-      (position) => position.side === 'short'
+      (position) => ownDataProperty(position, 'side').value === 'short'
     );
     if (shortPositions.length === 0) {
       return flatCrossSettings(exchange, exchangeSymbol, exchangeMarketId);

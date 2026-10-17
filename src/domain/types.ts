@@ -48,6 +48,8 @@ export interface OrderRequest {
   type: OrderType;
   side: OrderSide;
   baseQuantity: string;
+  /** Exact USDT budget, fixed before a Bitget spot market buy is submitted. */
+  quoteBudget?: string;
   price?: string;
   timeInForce?: 'GTC';
   clientOrderId: string;
@@ -55,7 +57,7 @@ export interface OrderRequest {
   marginMode?: 'isolated' | 'cross';
 }
 
-export interface OrderSnapshot {
+export interface OrderSubmissionReceipt {
   exchangeId: string;
   exchangeOrderId: string;
   clientOrderId: string;
@@ -63,10 +65,29 @@ export interface OrderSnapshot {
   kind: MarketKind;
   type: OrderType;
   side: OrderSide;
-  requestedBaseQuantity: string;
+}
+
+interface OrderSnapshotFields extends OrderSubmissionReceipt {
   filledBaseQuantity: string;
-  remainingBaseQuantity: string;
   averagePrice: string | null;
   status: 'open' | 'closed' | 'canceled' | 'rejected' | 'unknown';
   updatedAt: string;
 }
+
+export interface BaseOrderSnapshot extends OrderSnapshotFields {
+  quantityBasis?: never;
+  requestedBaseQuantity: string;
+  remainingBaseQuantity: string;
+}
+
+export interface QuoteOrderSnapshot extends OrderSnapshotFields {
+  quantityBasis: 'quote';
+  requestedBaseQuantity: null;
+  remainingBaseQuantity: null;
+  requestedQuoteQuantity: string;
+  filledQuoteQuantity: string;
+  /** Unspent budget, including after cancellation or completion. */
+  remainingQuoteQuantity: string;
+}
+
+export type OrderSnapshot = BaseOrderSnapshot | QuoteOrderSnapshot;

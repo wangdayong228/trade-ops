@@ -269,9 +269,19 @@ function remoteEvidenceMismatch(
     return scalarMismatch('side', order.request.side, snapshot.side);
   }
 
+  if (snapshot.quantityBasis === 'quote') {
+    if (order.exchangeId !== 'bitget' || order.request.kind !== 'spot' || order.request.type !== 'market' || order.request.side !== 'buy') {
+      return scalarMismatch('quantityBasis', 'base', 'quote');
+    }
+    if (order.request.quoteBudget !== undefined && !decimalEquals(snapshot.requestedQuoteQuantity, order.request.quoteBudget)) {
+      return scalarMismatch('requestedQuoteQuantity', order.request.quoteBudget, snapshot.requestedQuoteQuantity);
+    }
+  } else if (order.request.quoteBudget !== undefined) {
+    return scalarMismatch('quantityBasis', 'quote', 'base');
+  }
   const requested = parsedDecimal(snapshot.requestedBaseQuantity);
   if (
-    requested !== null
+    snapshot.quantityBasis !== 'quote' && requested !== null
     && !decimalEquals(
       snapshot.requestedBaseQuantity,
       order.request.baseQuantity

@@ -7,6 +7,7 @@ import type {
   OrderRole,
   OrderSide,
   OrderSnapshot,
+  OrderSubmissionReceipt,
   OrderType,
   StrategyState
 } from '../domain/types.js';
@@ -41,6 +42,10 @@ export interface TradeEvent {
   readonly requestedBaseQuantity: string;
   readonly filledBaseQuantity?: string;
   readonly remainingBaseQuantity?: string;
+  readonly quantityBasis?: 'quote';
+  readonly quoteBudget?: string;
+  readonly filledQuoteQuantity?: string;
+  readonly remainingQuoteQuantity?: string;
   readonly price?: string;
   readonly averagePrice?: string | null;
   readonly timeInForce?: 'GTC';
@@ -54,6 +59,7 @@ export interface TradeEvent {
 }
 
 export interface OrderEventDetails {
+  readonly receipt?: Readonly<OrderSubmissionReceipt>;
   readonly mode?: ExecutionMode;
   readonly strategyState?: StrategyState;
   readonly failureCode?: StrategyFailureCode;
@@ -138,7 +144,7 @@ export function orderEvent(
   optionalField(
     output,
     'exchangeOrderId',
-    effectiveSnapshot?.exchangeOrderId ?? order.exchangeOrderId ?? undefined
+    details.receipt?.exchangeOrderId ?? effectiveSnapshot?.exchangeOrderId ?? order.exchangeOrderId ?? undefined
   );
   optionalField(
     output,
@@ -148,8 +154,15 @@ export function orderEvent(
   optionalField(
     output,
     'remainingBaseQuantity',
-    effectiveSnapshot?.remainingBaseQuantity
+    effectiveSnapshot?.remainingBaseQuantity ?? undefined
   );
+  optionalField(output, 'quoteBudget', order.request.quoteBudget);
+  if (effectiveSnapshot?.quantityBasis === 'quote') {
+    output.quantityBasis = 'quote';
+    output.quoteBudget = effectiveSnapshot.requestedQuoteQuantity;
+    output.filledQuoteQuantity = effectiveSnapshot.filledQuoteQuantity;
+    output.remainingQuoteQuantity = effectiveSnapshot.remainingQuoteQuantity;
+  }
   optionalField(output, 'price', order.request.price);
   if (effectiveSnapshot !== null && effectiveSnapshot !== undefined) {
     output.averagePrice = effectiveSnapshot.averagePrice;
@@ -204,6 +217,10 @@ function allowlistedEvent(
   if (event.remainingBaseQuantity !== undefined) {
     output.remainingBaseQuantity = event.remainingBaseQuantity;
   }
+  if (event.quantityBasis !== undefined) output.quantityBasis = event.quantityBasis;
+  if (event.quoteBudget !== undefined) output.quoteBudget = event.quoteBudget;
+  if (event.filledQuoteQuantity !== undefined) output.filledQuoteQuantity = event.filledQuoteQuantity;
+  if (event.remainingQuoteQuantity !== undefined) output.remainingQuoteQuantity = event.remainingQuoteQuantity;
   if (event.price !== undefined) output.price = event.price;
   if (event.averagePrice !== undefined) {
     output.averagePrice = event.averagePrice;

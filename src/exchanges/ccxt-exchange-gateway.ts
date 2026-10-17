@@ -1,4 +1,5 @@
 import { diagnosticValue } from '../errors/error-evidence.js';
+import { isProxy } from 'node:util/types';
 import { Decimal } from 'decimal.js';
 import {
   OrderNotFound,
@@ -17,6 +18,8 @@ import type {
   OrderRequest,
   OrderSide,
   OrderSnapshot,
+  OrderSubmissionReceipt,
+  QuoteOrderSnapshot,
   OrderType
 } from '../domain/types.js';
 import {
@@ -111,6 +114,7 @@ export interface CcxtExchangeLike {
   loadMarkets(reload?: boolean): Promise<Record<string, CcxtMarket>>;
   amountToPrecision(symbol: string, amount: number): string;
   priceToPrecision(symbol: string, price: number): string;
+  costToPrecision?(symbol: string, cost: number): string;
   fetchBalance(
     params?: Record<string, unknown>
   ): Promise<Record<string, unknown>>;
@@ -518,7 +522,12 @@ function exactSum(left: string, right: string): string {
 function exactDifference(left: string, right: string): string {
   const leftValue = decimal(left);
   const rightValue = decimal(right);
-  const requiredPrecision = leftValue.sd() + rightValue.sd() + 4;
+  const highestExponent = Math.max(leftValue.e, rightValue.e);
+  const lowestSignificantExponent = Math.min(
+    leftValue.e - leftValue.sd() + 1,
+    rightValue.e - rightValue.sd() + 1
+  );
+  const requiredPrecision = highestExponent - lowestSignificantExponent + 5;
   if (!Number.isSafeInteger(requiredPrecision) || requiredPrecision > 1_000_000) {
     throw new Error(`order quantity required precision ${requiredPrecision} exceeds supported maximum 1000000; left=${left}, right=${right}`);
   }
@@ -1350,7 +1359,41 @@ export class CcxtExchangeGateway implements ExchangeGateway {
     return decimalString(ticker.last, 'last price');
   }
 
-  async createOrder(request: OrderRequest): Promise<OrderSnapshot> {
+  private isQuoteBuy(request: Pick<OrderRequest, 'kind' | 'type' | 'side'>): boolean {
+    return this.exchangeId === 'bitget' && request.kind === 'spot'
+      && request.type === 'market' && request.side === 'buy';
+  }
+
+  private validateQuoteBudget(budget: string, rules: MarketRules): void {
+    if (rules.minQuoteNotional !== undefined && decimal(budget).lt(rules.minQuoteNotional)) {
+      throw new UntradableOrderRequestError(`quote budget below minimum: expected at least ${rules.minQuoteNotional}; actual ${budget}`);
+    }
+    if (rules.maxQuoteNotional !== undefined && decimal(budget).gt(rules.maxQuoteNotional)) {
+      throw new UntradableOrderRequestError(`quote budget above maximum: expected at most ${rules.maxQuoteNotional}; actual ${budget}`);
+    }
+  }
+
+  async prepareOrder(request: OrderRequest): Promise<OrderRequest> {
+    if (!this.isQuoteBuy(request)) {
+      if (request.quoteBudget !== undefined) throw new Error('quoteBudget requires a Bitget spot market buy');
+      return { ...request };
+    }
+    const { market, rules } = await this.resolveMarket(request.symbol, request.kind);
+    validateBaseAmount(decimalString(request.baseQuantity, 'base quantity'), rules);
+    if (this.exchange.costToPrecision === undefined) throw new Error('Bitget quote preparation requires costToPrecision');
+    const price = request.quoteBudget === undefined
+      ? await this.profile.prepareSubmissionPrice(request, this.exchange, market.symbol, undefined)
+      : undefined;
+    const unformatted = request.quoteBudget === undefined
+      ? exactProduct(request.baseQuantity, decimalString(price, 'quote conversion price'), 'quote budget')
+      : decimalString(request.quoteBudget, 'quote budget');
+    const budget = decimalString(this.exchange.costToPrecision(market.symbol, unformatted as unknown as number), 'formatted quote budget');
+    if (decimal(budget).gt(unformatted)) throw new Error(`quote budget precision increased amount: expected at most ${unformatted}; actual ${budget}`);
+    this.validateQuoteBudget(budget, rules);
+    return { ...request, quoteBudget: budget };
+  }
+
+  async createOrder(request: OrderRequest): Promise<OrderSubmissionReceipt> {
     let prepared: PreparedCcxtOrder;
     try {
       prepared = await this.prepareCreateOrder(request);
@@ -1370,12 +1413,57 @@ export class CcxtExchangeGateway implements ExchangeGateway {
       prepared.submissionPrice as unknown as number | undefined,
       prepared.params
     );
-    return this.normalizeOrder(
-      order,
-      prepared.market,
-      prepared.rules,
-      { request }
-    );
+    if (typeof order.id !== 'string' || order.id.trim() === '') {
+      throw new Error(`malformed order receipt: expected nonempty exchange order id; actual ${diagnosticValue(order.id)}`);
+    }
+    const clientOrderId = order.clientOrderId ?? request.clientOrderId;
+    if (clientOrderId !== request.clientOrderId) throw new Error(`malformed order receipt: client order id mismatch; expected ${request.clientOrderId}; actual ${clientOrderId}`);
+    if (order.symbol !== undefined && order.symbol !== prepared.market.symbol) throw new Error(`malformed order receipt: symbol mismatch; expected ${prepared.market.symbol}; actual ${order.symbol}`);
+    for (const field of ['type', 'side'] as const) {
+      if (order[field] !== undefined && order[field] !== request[field]) throw new Error(`malformed order receipt: ${field} mismatch; expected ${request[field]}; actual ${order[field]}`);
+    }
+    if (!this.isQuoteBuy(request) && order.amount !== undefined) {
+      const expected = request.kind === 'swap'
+        ? baseToCcxtAmount(request.baseQuantity, prepared.rules.contractSize)
+        : decimalString(request.baseQuantity, 'requested base quantity');
+      const actual = decimalString(order.amount, 'receipt order amount');
+      if (!decimal(actual).eq(expected)) throw new Error(`malformed order receipt: requested quantity mismatch; expected ${expected}; actual ${actual}`);
+    }
+    if (!this.isQuoteBuy(request) && order.amount !== undefined && order.filled !== undefined && order.remaining !== undefined) {
+      this.normalizeOrder(order, prepared.market, prepared.rules, { request });
+    }
+    if (this.isQuoteBuy(request) && order.info !== undefined) {
+      if (typeof order.info !== 'object' || order.info === null
+        || Array.isArray(order.info) || isProxy(order.info)) {
+        throw new Error('malformed quote order receipt: expected raw info object');
+      }
+      const rawField = (key: string): unknown | undefined => {
+        const descriptor = Object.getOwnPropertyDescriptor(order.info, key);
+        if (descriptor === undefined) return undefined;
+        if (!('value' in descriptor)) {
+          throw new Error(`malformed quote order receipt: raw ${key} is unreadable`);
+        }
+        return descriptor.value;
+      };
+      for (const [key, expected] of [
+        ['symbol', prepared.market.id],
+        ['orderId', order.id],
+        ['clientOid', clientOrderId],
+        ['orderType', request.type],
+        ['side', request.side]
+      ] as const) {
+        const actual = rawField(key);
+        if (actual !== undefined && actual !== expected) {
+          throw new Error(`malformed quote order receipt: ${key} mismatch; expected ${expected}; actual ${diagnosticValue(actual)}`);
+        }
+      }
+      const size = rawField('size');
+      if (size !== undefined) {
+        const actual = decimalString(size, 'receipt quote budget');
+        if (!decimal(actual).eq(request.quoteBudget!)) throw new Error(`receipt quote budget mismatch: expected ${request.quoteBudget}; actual ${actual}`);
+      }
+    }
+    return { exchangeId: this.exchangeId, exchangeOrderId: order.id, clientOrderId, symbol: request.symbol, kind: request.kind, type: request.type, side: request.side };
   }
 
   private async prepareCreateOrder(
@@ -1431,12 +1519,16 @@ export class CcxtExchangeGateway implements ExchangeGateway {
         'formatted price'
       );
     }
-    const submissionPrice = await this.profile.prepareSubmissionPrice(
-      request,
-      this.exchange,
-      market.symbol,
-      formattedPrice
-    );
+    if (request.quoteBudget !== undefined && !this.isQuoteBuy(request)) throw new Error('quoteBudget requires a Bitget spot market buy');
+    if (this.isQuoteBuy(request)) {
+      const budget = decimalString(request.quoteBudget, 'persisted quote budget');
+      if (this.exchange.costToPrecision === undefined) throw new Error('Bitget submission requires costToPrecision');
+      const formatted = decimalString(this.exchange.costToPrecision(market.symbol, budget as unknown as number), 'formatted quote budget');
+      if (!decimal(formatted).eq(budget)) throw new UntradableOrderRequestError(`quote budget precision mismatch: expected ${budget}; actual ${formatted}`);
+      this.validateQuoteBudget(budget, rules);
+      return { market, rules, formattedAmount: budget, submissionPrice: undefined, params: { ...this.profile.buildCreateOrderParams(request), createMarketBuyOrderRequiresPrice: false } };
+    }
+    const submissionPrice = await this.profile.prepareSubmissionPrice(request, this.exchange, market.symbol, formattedPrice);
     const hasQuoteNotionalLimit = rules.minQuoteNotional !== undefined
       || rules.maxQuoteNotional !== undefined;
     if (hasQuoteNotionalLimit) {
@@ -1591,6 +1683,10 @@ export class CcxtExchangeGateway implements ExchangeGateway {
       }
     }
 
+    if (this.isQuoteBuy({ kind: rules.kind, type, side })) {
+      return this.normalizeQuoteOrder(order, market, rules, clientOrderId);
+    }
+
     const fallbackExchangeAmount = request === undefined
       ? undefined
       : rules.kind === 'swap'
@@ -1693,6 +1789,62 @@ export class CcxtExchangeGateway implements ExchangeGateway {
       averagePrice,
       status: normalizedStatus(order.status),
       updatedAt: timestampToIso(order)
+    };
+  }
+
+  private normalizeQuoteOrder(order: CcxtOrder, market: CcxtMarket, rules: MarketRules, clientOrderId: string): QuoteOrderSnapshot {
+    const info = order.info;
+    if (typeof info !== 'object' || info === null || Array.isArray(info) || isProxy(info)) throw new Error('Bitget quote snapshot: expected raw Classic order info object');
+    const field = (key: string): unknown => {
+      const descriptor = Object.getOwnPropertyDescriptor(info, key);
+      if (descriptor === undefined || !('value' in descriptor)) throw new Error(`Bitget quote snapshot info.${key}: expected own data field; actual missing or unreadable`);
+      return descriptor.value;
+    };
+    for (const [key, expected] of [['symbol', market.id], ['orderId', order.id], ['clientOid', clientOrderId], ['orderType', 'market'], ['side', 'buy']] as const) {
+      const actual = field(key);
+      if (actual !== expected) throw new Error(`Bitget quote snapshot info.${key}: expected ${expected}; actual ${diagnosticValue(actual)}`);
+    }
+    const rawDecimal = (key: string, allowZero: boolean): string => {
+      const value = field(key);
+      if (typeof value !== 'string') throw new Error(`Bitget quote snapshot info.${key}: expected decimal string; actual ${diagnosticValue(value)}`);
+      return decimalString(value, `Bitget quote snapshot info.${key}`, allowZero ? 'non-negative' : 'positive');
+    };
+    const budget = rawDecimal('size', false);
+    const base = rawDecimal('baseVolume', true);
+    const cost = rawDecimal('quoteVolume', true);
+    if (decimal(cost).gt(budget)) throw new Error(`Bitget quote snapshot quoteVolume exceeds size: expected at most ${budget}; actual ${cost}`);
+    if (decimal(base).isZero() !== decimal(cost).isZero()) throw new Error(`Bitget quote snapshot fill mismatch: expected baseVolume and quoteVolume both zero or positive; actual baseVolume=${base}, quoteVolume=${cost}`);
+    const status = normalizedStatus(order.status);
+    const rawStatus = field('status');
+    const rawStatuses: Record<string, OrderSnapshot['status']> = { new: 'open', init: 'open', live: 'open', partial_fill: 'open', partially_fill: 'open', partially_filled: 'open', filled: 'closed', full_fill: 'closed', cancel: 'canceled', cancelled: 'canceled', canceled: 'canceled' };
+    if (typeof rawStatus !== 'string' || (rawStatuses[rawStatus] ?? normalizedStatus(rawStatus)) !== status) throw new Error(`Bitget quote snapshot status mismatch: expected ${status}; actual ${diagnosticValue(rawStatus)}`);
+    const rawUpdatedAt = field('uTime');
+    const milliseconds = typeof rawUpdatedAt === 'string' && /^\d+$/.test(rawUpdatedAt)
+      ? Number(rawUpdatedAt) : NaN;
+    if (!Number.isSafeInteger(milliseconds) || milliseconds < 0 || !Number.isFinite(new Date(milliseconds).getTime())) {
+      throw new Error(`Bitget quote snapshot info.uTime: expected valid non-negative integer milliseconds string; actual ${diagnosticValue(rawUpdatedAt)}`);
+    }
+    // Raw Classic amounts retain precision that the unified numeric fields can lose.
+    const average = decimal(base).gt(0)
+      ? exactPositiveQuotient(cost, base, 'Bitget actual average') : null;
+    return {
+      exchangeId: this.exchangeId,
+      exchangeOrderId: order.id!,
+      clientOrderId,
+      symbol: rules.symbol,
+      kind: 'spot',
+      type: 'market',
+      side: 'buy',
+      quantityBasis: 'quote',
+      requestedBaseQuantity: null,
+      remainingBaseQuantity: null,
+      filledBaseQuantity: base,
+      requestedQuoteQuantity: budget,
+      filledQuoteQuantity: cost,
+      remainingQuoteQuantity: exactDifference(budget, cost),
+      averagePrice: average,
+      status,
+      updatedAt: new Date(milliseconds).toISOString()
     };
   }
 }

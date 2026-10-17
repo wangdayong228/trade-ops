@@ -7,6 +7,7 @@ import { Decimal } from 'decimal.js';
 import { makeClientOrderId } from '../../src/domain/client-order-id.js';
 import type {
   AccountSettings,
+  BaseOrderSnapshot,
   ExecutionMode,
   MarketKind,
   MarketRules,
@@ -147,16 +148,16 @@ function reconciliationPreflight(
   effectiveBaseQuantity = '1'
 ): PreflightResult {
   return {
-    spotExchangeId: 'bitget',
-    contractExchangeId: 'okx',
+    spotExchangeId: 'okx',
+    contractExchangeId: 'bitget',
     symbol: SYMBOL,
     requestedBaseQuantity: effectiveBaseQuantity,
     effectiveBaseQuantity,
     mode,
     spotMarket: {
-      exchangeId: 'bitget',
+      exchangeId: 'okx',
       symbol: SYMBOL,
-      marketId: 'BTCUSDT',
+      marketId: 'BTC-USDT',
       kind: 'spot',
       base: 'BTC',
       quote: 'USDT',
@@ -168,9 +169,9 @@ function reconciliationPreflight(
       priceStep: '0.1'
     },
     contractMarket: {
-      exchangeId: 'okx',
+      exchangeId: 'bitget',
       symbol: SYMBOL,
-      marketId: 'BTC-USDT-SWAP',
+      marketId: 'BTCUSDT-SWAP',
       kind: 'swap',
       base: 'BTC',
       quote: 'USDT',
@@ -253,7 +254,7 @@ function snapshotForOrder(
   order: Readonly<StrategyOrderRecord>,
   overrides: Partial<OrderSnapshot> = {}
 ): OrderSnapshot {
-  return {
+  const snapshot: BaseOrderSnapshot = {
     exchangeId: order.exchangeId,
     exchangeOrderId: `${order.role.toLowerCase()}-remote`,
     clientOrderId: order.clientOrderId,
@@ -267,11 +268,13 @@ function snapshotForOrder(
     averagePrice: '60000',
     status: 'closed',
     updatedAt: OBSERVED_AT,
-    ...overrides
+    ...(overrides as Partial<BaseOrderSnapshot>)
   };
+  return snapshot;
 }
 
 interface ReconciliationFixture {
+  readonly database: Database.Database;
   readonly repository: SqliteStrategyRepository;
   readonly registry: ExchangeRegistry;
   readonly collector: HedgeOrderEvidenceCollector;
@@ -302,13 +305,13 @@ function fixture(
   if (claimForExecution) {
     assert.equal(repository.claimForExecution(strategyId), true);
   }
-  const spot = new ReconciliationGateway('bitget');
-  const contract = new ReconciliationGateway('okx');
+  const spot = new ReconciliationGateway('okx');
+  const contract = new ReconciliationGateway('bitget');
   spot.markets.set(`spot:${SYMBOL}`, preview.spotMarket);
   contract.markets.set(`swap:${SYMBOL}`, preview.contractMarket);
   const registry = new ExchangeRegistry(new Map([
-    ['bitget', spot],
-    ['okx', contract]
+    ['okx', spot],
+    ['bitget', contract]
   ]));
   const tradeEvents: TradeEvent[] = [];
   const tradeEventSink: TradeEventSink = {
@@ -322,6 +325,7 @@ function fixture(
     tradeEventSink
   );
   return {
+    database,
     repository,
     registry,
     collector,
@@ -345,11 +349,56 @@ function planOrder(
   );
 }
 
+function insertCorruptGtcPlan(
+  f: ReconciliationFixture,
+  role: Extract<OrderRole, 'SPOT_HEDGE_GTC' | 'CONTRACT_HEDGE_GTC'>,
+  baseQuantity: string
+): StrategyOrderRecord {
+  const strategy = f.repository.getStrategy(f.strategyId);
+  const request = requestForRole(strategy.id, role, baseQuantity);
+  const id = `corrupt-${strategy.id}-${role}`;
+  const exchangeId = role.startsWith('SPOT_')
+    ? strategy.spotExchangeId
+    : strategy.contractExchangeId;
+  f.database.prepare(`
+    INSERT INTO strategy_orders (
+      id, strategy_id, role, exchange_id, client_order_id,
+      exchange_order_id, request_json, snapshot_json, status,
+      submission_disposition, submission_failure_code, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, NULL, ?, NULL, 'planned',
+      'SUBMISSION_UNCERTAIN', NULL, ?, ?)
+  `).run(
+    id,
+    strategy.id,
+    role,
+    exchangeId,
+    request.clientOrderId,
+    JSON.stringify(request),
+    strategy.createdAt,
+    strategy.updatedAt
+  );
+  return {
+    id,
+    strategyId: strategy.id,
+    role,
+    exchangeId,
+    clientOrderId: request.clientOrderId,
+    exchangeOrderId: null,
+    request,
+    snapshot: null,
+    status: 'planned',
+    submissionDisposition: 'SUBMISSION_UNCERTAIN',
+    submissionFailureCode: null,
+    createdAt: strategy.createdAt,
+    updatedAt: strategy.updatedAt
+  };
+}
+
 function gatewayFor(
   f: ReconciliationFixture,
   order: Readonly<StrategyOrderRecord>
 ): ReconciliationGateway {
-  return order.exchangeId === 'bitget' ? f.spot : f.contract;
+  return order.exchangeId === 'okx' ? f.spot : f.contract;
 }
 
 function scriptFind(
@@ -448,18 +497,22 @@ function seedClosedConcurrentMarkets(
 ): readonly [StrategyOrderRecord, StrategyOrderRecord] {
   const spotOrder = planOrder(f, 'SPOT_MARKET', seed.requested);
   const contractOrder = planOrder(f, 'CONTRACT_MARKET', seed.requested);
-  scriptFind(f, spotOrder, snapshotForOrder(spotOrder, {
+  const spotSnapshot = snapshotForOrder(spotOrder, {
     filledBaseQuantity: seed.spotFill,
     remainingBaseQuantity: seed.spotRemaining,
     averagePrice: seed.spotAverage,
     status: 'closed'
-  }));
-  scriptFind(f, contractOrder, snapshotForOrder(contractOrder, {
+  });
+  const contractSnapshot = snapshotForOrder(contractOrder, {
     filledBaseQuantity: seed.contractFill,
     remainingBaseQuantity: seed.contractRemaining,
     averagePrice: seed.contractAverage,
     status: 'closed'
-  }));
+  });
+  f.repository.attachOrderSnapshot(spotOrder.id, spotSnapshot);
+  f.repository.attachOrderSnapshot(contractOrder.id, contractSnapshot);
+  scriptFind(f, spotOrder, spotSnapshot);
+  scriptFind(f, contractOrder, contractSnapshot);
   return [spotOrder, contractOrder];
 }
 
@@ -503,7 +556,13 @@ const INVALID_TOPOLOGIES = [
 for (const [name, mode, state, roles] of INVALID_TOPOLOGIES) {
   test(`rejects invalid local topology: ${name}`, (t) => {
     const f = fixture(t, mode);
-    for (const role of roles) planOrder(f, role);
+    for (const role of roles) {
+      if (role === 'SPOT_HEDGE_GTC' || role === 'CONTRACT_HEDGE_GTC') {
+        insertCorruptGtcPlan(f, role, '1');
+      } else {
+        planOrder(f, role);
+      }
+    }
     if (state === 'WAITING_HEDGE') {
       assert.equal(f.repository.transition(
         f.strategyId,
@@ -512,6 +571,14 @@ for (const [name, mode, state, roles] of INVALID_TOPOLOGIES) {
       ), true);
     }
 
+    if (roles.some((role) => role.endsWith('_HEDGE_GTC'))) {
+      assert.throws(
+        () => f.repository.listOrders(f.strategyId),
+        /invalid persisted strategy order: GTC requires/
+      );
+      assertNoGatewayCalls(f);
+      return;
+    }
     const result = inspectLocalTopology(
       f.repository.getStrategy(f.strategyId),
       f.repository.listOrders(f.strategyId)
@@ -550,7 +617,21 @@ for (const [mode, roles] of [
 )[]) {
   test(`accepts valid local topology: ${mode}/${roles.join('+')}`, (t) => {
     const f = fixture(t, mode);
-    const planned = roles.map((role) => planOrder(f, role));
+    const gtcRole = roles.find((role) => role.endsWith('_HEDGE_GTC'));
+    const planned = roles.map((role) => {
+      const order = planOrder(f, role);
+      if (gtcRole !== undefined && !role.endsWith('_HEDGE_GTC')) {
+        const filled = (gtcRole === 'CONTRACT_HEDGE_GTC') === (role === 'SPOT_MARKET')
+          ? '1'
+          : '0';
+        f.repository.attachOrderSnapshot(order.id, snapshotForOrder(order, {
+          filledBaseQuantity: filled,
+          remainingBaseQuantity: filled === '1' ? '0' : '1',
+          averagePrice: filled === '0' ? null : '60000'
+        }));
+      }
+      return order;
+    });
 
     const result = inspectLocalTopology(
       f.repository.getStrategy(f.strategyId),
@@ -575,6 +656,7 @@ test('preserves topology insertion order when the wall clock moves backward', (t
     '2026-09-05T00:00:00.000Z',
     '2026-09-05T00:00:01.000Z',
     '2026-09-05T00:00:10.000Z',
+    '2026-09-05T00:00:11.000Z',
     '2026-09-05T00:00:05.000Z'
   ];
   let clockIndex = 0;
@@ -594,6 +676,7 @@ test('preserves topology insertion order when the wall clock moves backward', (t
     'CONTRACT_MARKET',
     requestForRole(strategyId, 'CONTRACT_MARKET')
   );
+  repository.attachOrderSnapshot(market.id, snapshotForOrder(market));
   const gtc = repository.planOrder(
     strategyId,
     'SPOT_HEDGE_GTC',
@@ -1304,7 +1387,7 @@ test('uses the latest definite no-submit disposition with a stale planned input'
 });
 
 for (const [name, patch] of [
-  ['exchange identity', { exchangeId: 'bitget' }],
+  ['exchange identity', { exchangeId: 'okx' }],
   ['client identity', { clientOrderId: 'different-client-id' }],
   ['symbol', { symbol: 'ETH/USDT' }],
   ['kind', { kind: 'spot' }],
@@ -1372,7 +1455,7 @@ for (const [name, patch] of [
   ['numeric format', { filledBaseQuantity: 'not-a-decimal' }],
   ['average price format', { averagePrice: 'not-a-decimal' }]
 ] as const satisfies readonly (
-  readonly [string, Partial<OrderSnapshot>]
+  readonly [string, Partial<BaseOrderSnapshot>]
 )[]) {
   test(`blocks invalid snapshot ${name}`, async (t) => {
     const f = fixture(t, 'CONTRACT_FIRST');
@@ -1653,6 +1736,9 @@ test('emits lifecycle events only for semantic snapshot changes', async (t) => {
     remainingBaseQuantity: '0.8',
     averagePrice: '60010'
   });
+  if (firstOpen.quantityBasis === 'quote') {
+    throw new Error('contract lifecycle fixture must retain base quantity evidence');
+  }
   const timestampOnly = {
     ...firstOpen,
     updatedAt: '2026-09-05T00:02:00.000Z'
@@ -1740,6 +1826,9 @@ test('emits one terminal event across attached closed snapshots from stale input
     remainingBaseQuantity: '0.6',
     updatedAt: '2026-09-05T00:01:00.000Z'
   });
+  if (firstClosed.quantityBasis === 'quote') {
+    throw new Error('contract lifecycle fixture must retain base quantity evidence');
+  }
   const secondClosed = {
     ...firstClosed,
     filledBaseQuantity: '1',
@@ -1952,7 +2041,7 @@ const INVALID_GTC_CASES = [
 ] as const satisfies readonly InvalidGtcCase[];
 
 for (const testCase of INVALID_GTC_CASES) {
-  test(`writes the unique failure for invalid GTC: ${testCase.name}`, async (t) => {
+  test(`fails closed for invalid GTC: ${testCase.name}`, async (t) => {
     const f = decisionFixture(t, 'CONCURRENT');
     seedClosedConcurrentMarkets(f, {
       requested: '1',
@@ -1967,6 +2056,22 @@ for (const testCase of INVALID_GTC_CASES) {
         : '0.4',
       contractAverage: '60010'
     });
+    const contractFill = 'contractFill' in testCase
+      ? testCase.contractFill
+      : '0.6';
+    if (testCase.role === 'SPOT_HEDGE_GTC' || !new Decimal('1').minus(contractFill).eq(testCase.quantity)) {
+      insertCorruptGtcPlan(f, testCase.role, testCase.quantity);
+      assert.throws(
+        () => f.repository.listOrders(f.strategyId),
+        /GTC must equal terminal market residual in the deficit direction/
+      );
+      await assert.rejects(
+        f.reconciliation.run(f.strategyId),
+        /GTC must equal terminal market residual in the deficit direction/
+      );
+      assertNoGatewayCalls(f);
+      return;
+    }
     const gtc = planOrder(f, testCase.role, testCase.quantity);
     scriptFind(f, gtc, snapshotForOrder(gtc, {
       ...testCase.snapshot,
@@ -2011,20 +2116,28 @@ test('keeps an unknown GTC pending', async (t) => {
   assertNoTradingSideEffects(f);
 });
 
-test('rejects two GTC roles before any lookup', async (t) => {
+test('rejects two persisted GTC roles before any lookup', async (t) => {
   const f = decisionFixture(t, 'CONCURRENT');
-  planOrder(f, 'SPOT_MARKET');
-  planOrder(f, 'CONTRACT_MARKET');
-  planOrder(f, 'SPOT_HEDGE_GTC', '0.4');
+  seedClosedConcurrentMarkets(f, {
+    requested: '1',
+    spotFill: '1',
+    spotRemaining: '0',
+    spotAverage: '60000',
+    contractFill: '0.6',
+    contractRemaining: '0.4',
+    contractAverage: '60010'
+  });
   planOrder(f, 'CONTRACT_HEDGE_GTC', '0.4');
+  insertCorruptGtcPlan(f, 'SPOT_HEDGE_GTC', '0.4');
 
-  const result = await f.reconciliation.run(f.strategyId);
-
-  assert.equal(result.kind, 'pending');
-  assert.equal(result.reason, 'INVALID_LOCAL_TOPOLOGY');
-      assert.equal(typeof Reflect.get(result, 'check'), 'string');
-      assert.equal(typeof result.expected, 'string');
-      assert.equal(typeof result.actual, 'string');
+  assert.throws(
+    () => f.repository.listOrders(f.strategyId),
+    /GTC must be the last order/
+  );
+  await assert.rejects(
+    f.reconciliation.run(f.strategyId),
+    /GTC must be the last order/
+  );
   assertNoGatewayCalls(f);
 });
 
@@ -2171,7 +2284,7 @@ for (const [name, mutate] of [
     assert.ok(market);
     f.contract.markets.set(`swap:${SYMBOL}`, {
       ...market,
-      exchangeId: 'bitget'
+      exchangeId: 'okx'
     });
   }],
   ['market id mismatch', (f: DecisionFixture) => {
@@ -2599,7 +2712,7 @@ test('rejects an existing GTC when the market residual is zero', async (t) => {
     contractRemaining: '0',
     contractAverage: '60010'
   });
-  const gtc = planOrder(f, 'CONTRACT_HEDGE_GTC', '0.1');
+  const gtc = insertCorruptGtcPlan(f, 'CONTRACT_HEDGE_GTC', '0.1');
   scriptFind(f, gtc, snapshotForOrder(gtc, {
     status: 'open',
     filledBaseQuantity: '0',
@@ -2607,12 +2720,15 @@ test('rejects an existing GTC when the market residual is zero', async (t) => {
     averagePrice: null
   }));
 
-  assert.deepEqual(await f.reconciliation.run(f.strategyId), {
-    kind: 'written',
-    state: 'HEDGE_INCOMPLETE',
-    failureCode: 'INCONSISTENT_ORDER_STATE'
-  });
-  assertNoTradingSideEffects(f);
+  assert.throws(
+    () => f.repository.listOrders(f.strategyId),
+    /GTC must equal terminal market residual in the deficit direction/
+  );
+  await assert.rejects(
+    f.reconciliation.run(f.strategyId),
+    /GTC must equal terminal market residual in the deficit direction/
+  );
+  assertNoGatewayCalls(f);
 });
 
 for (const testCase of [
@@ -2721,6 +2837,9 @@ test('blocks a decision when an order revision changes after evidence collection
       if (listsAfterBothLookups === 3 && !mutated) {
         const current = orders.find(({ id }) => id === contractOrder.id);
         assert.ok(current?.snapshot);
+        if (current.snapshot.quantityBasis === 'quote') {
+          throw new Error('contract fixture must retain base quantity evidence');
+        }
         assert.equal(f.repository.attachOrderSnapshot(
           contractOrder.id,
           {
@@ -2762,77 +2881,50 @@ function planWrongDirectionGtc(
     contractRemaining: '0.4',
     contractAverage: '60010'
   });
-  return planOrder(f, 'SPOT_HEDGE_GTC', '0.4');
+  return insertCorruptGtcPlan(f, 'SPOT_HEDGE_GTC', '0.4');
 }
 
-test('GTC status priority: unknown blocks a wrong-direction terminal decision', async (t) => {
-  const f = decisionFixture(t, 'CONCURRENT');
-  const gtc = planWrongDirectionGtc(f);
-  scriptFind(f, gtc, snapshotForOrder(gtc, {
-    status: 'unknown',
-    filledBaseQuantity: '0',
-    remainingBaseQuantity: '0.4',
-    averagePrice: null
-  }));
-  const originalTransition = f.repository.transition.bind(f.repository);
-  let transitions = 0;
-  Reflect.set(f.repository, 'transition', (...args: Parameters<
-    StrategyRepository['transition']
-  >): boolean => {
-    transitions += 1;
-    return originalTransition(...args);
+for (const status of ['unknown', 'rejected', 'definite-null'] as const) {
+  test(`rejects a persisted wrong-direction GTC before ${status} lookup`, async (t) => {
+    const f = decisionFixture(t, 'CONCURRENT');
+    const gtc = planWrongDirectionGtc(f);
+    if (status === 'definite-null') {
+      assert.equal(f.database.prepare(`
+        UPDATE strategy_orders
+        SET submission_disposition = 'DEFINITELY_NOT_SUBMITTED',
+            submission_failure_code = 'ORDER_SUBMISSION_FAILED'
+        WHERE id = ?
+      `).run(gtc.id).changes, 1);
+      scriptFind(f, gtc, null);
+    } else {
+      scriptFind(f, gtc, snapshotForOrder(gtc, {
+        status,
+        filledBaseQuantity: '0',
+        remainingBaseQuantity: '0.4',
+        averagePrice: null
+      }));
+    }
+
+    assert.throws(
+      () => f.repository.listOrders(f.strategyId),
+      /GTC must equal terminal market residual in the deficit direction/
+    );
+    await assert.rejects(
+      f.reconciliation.run(f.strategyId),
+      /GTC must equal terminal market residual in the deficit direction/
+    );
+    assert.equal(f.repository.getStrategy(f.strategyId).state, 'EXECUTING');
+    assertNoGatewayCalls(f);
   });
-
-  const result = await f.reconciliation.run(f.strategyId);
-
-  assert.equal(result.kind, 'pending');
-  assert.equal(result.reason, 'GTC_STATUS_UNKNOWN');
-  assert.equal(transitions, 0);
-  assert.equal(f.repository.getStrategy(f.strategyId).state, 'EXECUTING');
-  assertNoTradingSideEffects(f);
-});
-
-test('GTC status priority: rejected zero fill precedes wrong direction', async (t) => {
-  const f = decisionFixture(t, 'CONCURRENT');
-  const gtc = planWrongDirectionGtc(f);
-  scriptFind(f, gtc, snapshotForOrder(gtc, {
-    status: 'rejected',
-    filledBaseQuantity: '0',
-    remainingBaseQuantity: '0.4',
-    averagePrice: null
-  }));
-
-  assert.deepEqual(await f.reconciliation.run(f.strategyId), {
-    kind: 'written',
-    state: 'HEDGE_INCOMPLETE',
-    failureCode: 'HEDGE_ORDER_REJECTED'
-  });
-  assertNoTradingSideEffects(f);
-});
-
-test('GTC status priority: definite-null failure precedes wrong direction', async (t) => {
-  const f = decisionFixture(t, 'CONCURRENT');
-  const gtc = planWrongDirectionGtc(f);
-  assert.equal(f.repository.markDefinitelyNotSubmitted(
-    gtc.id,
-    'ORDER_SUBMISSION_FAILED'
-  ), true);
-  scriptFind(f, gtc, null);
-
-  assert.deepEqual(await f.reconciliation.run(f.strategyId), {
-    kind: 'written',
-    state: 'HEDGE_INCOMPLETE',
-    failureCode: 'ORDER_SUBMISSION_FAILED'
-  });
-  assertNoTradingSideEffects(f);
-});
+}
 
 for (const marketFailure of ['rejected', 'definite-null'] as const) {
   test(`GTC status priority: unknown precedes ${marketFailure} market failure`, async (t) => {
     const f = decisionFixture(t, 'CONCURRENT');
     const spot = planOrder(f, 'SPOT_MARKET');
     const contract = planOrder(f, 'CONTRACT_MARKET');
-    const gtc = planOrder(f, 'CONTRACT_HEDGE_GTC');
+    const spotSnapshot = snapshotForOrder(spot);
+    f.repository.attachOrderSnapshot(spot.id, spotSnapshot);
     scriptFind(f, spot, snapshotForOrder(spot, {
       status: 'closed',
       filledBaseQuantity: '1',
@@ -2840,12 +2932,14 @@ for (const marketFailure of ['rejected', 'definite-null'] as const) {
       averagePrice: '60000'
     }));
     if (marketFailure === 'rejected') {
-      scriptFind(f, contract, snapshotForOrder(contract, {
+      const rejected = snapshotForOrder(contract, {
         status: 'rejected',
         filledBaseQuantity: '0',
         remainingBaseQuantity: '1',
         averagePrice: null
-      }));
+      });
+      f.repository.attachOrderSnapshot(contract.id, rejected);
+      scriptFind(f, contract, rejected);
     } else {
       assert.equal(f.repository.markDefinitelyNotSubmitted(
         contract.id,
@@ -2853,6 +2947,7 @@ for (const marketFailure of ['rejected', 'definite-null'] as const) {
       ), true);
       scriptFind(f, contract, null);
     }
+    const gtc = planOrder(f, 'CONTRACT_HEDGE_GTC');
     scriptFind(f, gtc, snapshotForOrder(gtc, {
       status: 'unknown',
       filledBaseQuantity: '0',

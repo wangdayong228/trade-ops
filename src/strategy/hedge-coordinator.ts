@@ -6,7 +6,8 @@ import type {
   AccountSettings,
   MarketKind,
   OrderRequest,
-  OrderSnapshot
+  OrderSnapshot,
+  OrderSubmissionReceipt
 } from '../domain/types.js';
 import {
   NoOrderSubmittedError,
@@ -161,7 +162,7 @@ export class HedgeCoordinator {
     let result = await this.reconciliation.run(strategyId);
     if (result.kind === 'awaiting_market_submission') {
       if (!await this.newSubmissionAllowed(strategy, false)) return;
-      const orders = this.planInitialMarketOrders(strategy);
+      const orders = await this.planInitialMarketOrders(strategy);
       const settled = await Promise.allSettled(
         orders.map((order) => this.submitNew(strategy, order))
       );
@@ -242,9 +243,9 @@ export class HedgeCoordinator {
     };
   }
 
-  private planInitialMarketOrders(
+  private async planInitialMarketOrders(
     strategy: Readonly<StrategyRecord>
-  ): StrategyOrderRecord[] {
+  ): Promise<StrategyOrderRecord[]> {
     if (this.repository.listOrders(strategy.id).length !== 0) return [];
     const marginMode = strategy.preflight.accountSettings.marginMode;
     if (marginMode !== 'isolated' && marginMode !== 'cross') return [];
@@ -268,9 +269,13 @@ export class HedgeCoordinator {
             role: 'SPOT_MARKET',
             request: this.marketRequest(strategy, 'spot', marginMode)
           }];
+    const preparedPlans = await Promise.all(plans.map(async ({ role, request }) => ({
+      role,
+      request: await this.registry.get(role.startsWith('SPOT_') ? strategy.spotExchangeId : strategy.contractExchangeId).prepareOrder(request)
+    })));
     const records = strategy.mode === 'CONCURRENT'
-      ? this.repository.planOrdersAtomically(strategy.id, plans)
-      : plans.map(({ role, request }) => (
+      ? this.repository.planOrdersAtomically(strategy.id, preparedPlans)
+      : preparedPlans.map(({ role, request }) => (
           this.repository.planOrder(strategy.id, role, request)
         ));
     for (const record of records) {
@@ -474,9 +479,9 @@ export class HedgeCoordinator {
   ): Promise<void> {
     const prepared = this.prepareExisting(strategy, order);
     this.recordOrderEvent('order_submit_started', prepared, null);
-    let snapshot: OrderSnapshot;
+    let receipt: OrderSubmissionReceipt;
     try {
-      snapshot = await prepared.gateway.createOrder(order.request);
+      receipt = await prepared.gateway.createOrder(order.request);
     } catch (error) {
       if (error instanceof NoOrderSubmittedError) {
         const failureCode: OrderSubmissionFailureCode =
@@ -520,7 +525,7 @@ export class HedgeCoordinator {
       );
       return;
     }
-    this.recordOrderEvent('order_submit_succeeded', prepared, snapshot);
+    this.recordOrderEvent('order_submit_succeeded', prepared, null, { receipt });
   }
 
   private recordOrderEvent(
@@ -546,7 +551,8 @@ export class HedgeCoordinator {
             : { errorType: details.errorType }),
           ...(details.errorCode === undefined
             ? {}
-            : { errorCode: details.errorCode })
+            : { errorCode: details.errorCode }),
+          ...(details.receipt === undefined ? {} : { receipt: details.receipt })
         }
       ));
     } catch {

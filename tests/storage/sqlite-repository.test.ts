@@ -1,3 +1,4 @@
+import type { BaseOrderSnapshot } from '../../src/domain/types.js';
 import { projectErrorEvidence } from '../../src/errors/trade-ops-error.js';
 /// <reference types="node" />
 
@@ -91,7 +92,7 @@ function confirmationFailure(
     phase: 'confirmation',
     subject: {
       type: 'account',
-      exchangeId: 'bitget',
+      exchangeId: 'okx',
       symbol: SYMBOL,
       field: 'freeUsdt'
     },
@@ -180,18 +181,20 @@ function assertStartupStorageError(
   }
 }
 
+// Generic base-quantity storage fixtures use OKX spot; Bitget quote semantics have
+// dedicated pinned-parser integration coverage in acceptance/quote-budget.test.ts.
 function preflight(
   overrides: Partial<PreflightResult> = {}
 ): PreflightResult {
   return {
-    spotExchangeId: 'bitget',
-    contractExchangeId: 'okx',
+    spotExchangeId: 'okx',
+    contractExchangeId: 'bitget',
     symbol: SYMBOL,
     requestedBaseQuantity: '1.001',
     effectiveBaseQuantity: '1',
     mode: 'CONTRACT_FIRST',
     spotMarket: {
-      exchangeId: 'bitget',
+      exchangeId: 'okx',
       symbol: SYMBOL,
       marketId: 'BTCUSDT',
       kind: 'spot',
@@ -205,7 +208,7 @@ function preflight(
       priceStep: '0.1'
     },
     contractMarket: {
-      exchangeId: 'okx',
+      exchangeId: 'bitget',
       symbol: SYMBOL,
       marketId: 'BTC-USDT-SWAP',
       kind: 'swap',
@@ -313,8 +316,8 @@ function requestFor(
 function snapshotFor(
   request: OrderRequest,
   exchangeId: string,
-  overrides: Partial<OrderSnapshot> = {}
-): OrderSnapshot {
+  overrides: Partial<BaseOrderSnapshot> = {}
+): BaseOrderSnapshot {
   return {
     exchangeId,
     exchangeOrderId: 'exchange-order-1',
@@ -753,7 +756,7 @@ function seedLegacyPlannedOrder(
       id, strategy_id, role, exchange_id, client_order_id,
       exchange_order_id, request_json, snapshot_json, status,
       created_at, updated_at
-    ) VALUES (?, ?, 'CONTRACT_MARKET', 'okx', ?, NULL, ?, NULL,
+    ) VALUES (?, ?, 'CONTRACT_MARKET', 'bitget', ?, NULL, ?, NULL,
       'planned', ?, ?)
   `).run(
     orderId,
@@ -773,7 +776,7 @@ function seedLegacyObservedOrder(
   const request = requestFor(strategyId, 'SPOT_HEDGE_GTC', {
     baseQuantity: '0.4'
   });
-  const snapshot = snapshotFor(request, 'bitget', {
+  const snapshot = snapshotFor(request, 'okx', {
     exchangeOrderId: 'legacy-observed-exchange-order',
     requestedBaseQuantity: '0.4',
     remainingBaseQuantity: '0.4'
@@ -783,7 +786,7 @@ function seedLegacyObservedOrder(
       id, strategy_id, role, exchange_id, client_order_id,
       exchange_order_id, request_json, snapshot_json, status,
       created_at, updated_at
-    ) VALUES (?, ?, 'SPOT_HEDGE_GTC', 'bitget', ?, ?, ?, ?, 'open', ?, ?)
+    ) VALUES (?, ?, 'SPOT_HEDGE_GTC', 'okx', ?, ?, ?, ?, 'open', ?, ?)
   `).run(
     orderId,
     strategyId,
@@ -838,7 +841,7 @@ function seedFundingMigrationCoverage(database: Database.Database): void {
       first_observed_at, last_observed_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
-    'okx',
+    'bitget',
     'BTC-USDT-SWAP',
     'BTC/USDT:USDT',
     1_788_649_200_000,
@@ -855,7 +858,7 @@ function seedFundingMigrationCoverage(database: Database.Database): void {
       first_observed_at, last_observed_at, replaced_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
-    'okx',
+    'bitget',
     'BTC-USDT-SWAP',
     'BTC/USDT:USDT',
     1_788_649_200_000,
@@ -918,7 +921,7 @@ function seedV2MigrationCoverage(database: Database.Database): void {
   const observedRequest = requestFor('v2-executing', 'SPOT_HEDGE_GTC', {
     baseQuantity: '0.4'
   });
-  const observedSnapshot = snapshotFor(observedRequest, 'bitget', {
+  const observedSnapshot = snapshotFor(observedRequest, 'okx', {
     exchangeOrderId: 'v2-observed-exchange-order',
     requestedBaseQuantity: '0.4',
     remainingBaseQuantity: '0.4'
@@ -934,7 +937,7 @@ function seedV2MigrationCoverage(database: Database.Database): void {
   insertOrder.run(
     'v2-uncertain-order',
     'CONTRACT_MARKET',
-    'okx',
+    'bitget',
     uncertainRequest.clientOrderId,
     null,
     JSON.stringify(uncertainRequest),
@@ -948,7 +951,7 @@ function seedV2MigrationCoverage(database: Database.Database): void {
   insertOrder.run(
     'v2-definite-order',
     'SPOT_MARKET',
-    'bitget',
+    'okx',
     definiteRequest.clientOrderId,
     null,
     JSON.stringify(definiteRequest),
@@ -962,7 +965,7 @@ function seedV2MigrationCoverage(database: Database.Database): void {
   insertOrder.run(
     'v2-observed-order',
     'SPOT_HEDGE_GTC',
-    'bitget',
+    'okx',
     observedRequest.clientOrderId,
     observedSnapshot.exchangeOrderId,
     JSON.stringify(observedRequest),
@@ -1158,7 +1161,7 @@ function insertRawPlannedOrder(
 ): string {
   const request = requestFor(strategyId, role);
   const orderId = `raw-${role.toLowerCase()}-${strategyId}`;
-  const exchangeId = role.startsWith('SPOT_') ? 'bitget' : 'okx';
+  const exchangeId = role.startsWith('SPOT_') ? 'okx' : 'bitget';
   database.prepare(`
     INSERT INTO strategy_orders (
       id, strategy_id, role, exchange_id, client_order_id,
@@ -1645,12 +1648,9 @@ for (const fixture of [
     );
     assert.equal(precise.preflightFailure, null);
     assert.deepEqual(
-      repository.listOrders('v2-executing').map((order) => ({
-        id: order.id,
-        disposition: order.submissionDisposition,
-        failure: order.submissionFailureCode,
-        status: order.status
-      })),
+      database.prepare(`SELECT id, submission_disposition AS disposition,
+        submission_failure_code AS failure, status FROM strategy_orders
+        WHERE strategy_id = 'v2-executing' ORDER BY rowid`).all(),
       [
         {
           id: 'v2-uncertain-order',
@@ -1672,7 +1672,9 @@ for (const fixture of [
         }
       ]
     );
-    assert.equal(repository.listOrderEvents('v2-observed-order').length, 1);
+    // Migration preserves historical evidence without inventing GTC authorization.
+    assert.throws(() => repository.listOrders('v2-executing'), /GTC requires complete market/);
+    assert.equal(String(database.prepare('SELECT COUNT(*) FROM order_events WHERE strategy_order_id = ?').pluck().get('v2-observed-order')), '1');
   });
 }
 
@@ -1928,12 +1930,14 @@ test('migrates v1 failure constraints and order submission evidence atomically',
   seedLegacyObservedOrder(database, 'legacy-strategy', 'observed-order');
 
   const repository = new SqliteStrategyRepository(database);
-  const [planned, observed] = repository.listOrders('legacy-strategy');
-
-  assert.equal(planned?.submissionDisposition, 'SUBMISSION_UNCERTAIN');
-  assert.equal(planned?.submissionFailureCode, null);
-  assert.equal(observed?.submissionDisposition, 'REMOTE_OBSERVED');
-  assert.equal(observed?.submissionFailureCode, null);
+  const rows = database.prepare(`SELECT submission_disposition AS disposition,
+    submission_failure_code AS failure FROM strategy_orders ORDER BY rowid`).all();
+  assert.deepEqual(rows, [
+    { disposition: 'SUBMISSION_UNCERTAIN', failure: null },
+    { disposition: 'REMOTE_OBSERVED', failure: null }
+  ]);
+  // This legacy fixture has a GTC before its market outcome was known.
+  assert.throws(() => repository.listOrders('legacy-strategy'), /GTC requires terminal market evidence/);
   assert.deepEqual(database.prepare('PRAGMA foreign_key_check').all(), []);
   assert.equal(
     repository.transition(
@@ -2111,7 +2115,7 @@ for (const missingForeignKey of [
           id, strategy_id, role, exchange_id, client_order_id,
           exchange_order_id, request_json, snapshot_json, status,
           created_at, updated_at
-        ) VALUES (?, ?, 'SPOT_MARKET', 'bitget', ?, NULL, ?, NULL,
+        ) VALUES (?, ?, 'SPOT_MARKET', 'okx', ?, NULL, ?, NULL,
           'planned', ?, ?)
       `).run(
         'orphan-order',
@@ -2225,7 +2229,7 @@ for (const generation of ['v2', 'v3', 'v1'] as const) {
         assert.equal(
           repository.attachOrderSnapshot(
             order.id,
-            snapshotFor(request, 'bitget')
+            snapshotFor(request, 'okx')
           ),
           'attached'
         );
@@ -2319,6 +2323,166 @@ test('persists definite no-submit evidence with a single compare-and-set', (t) =
   );
 });
 
+test('keeps a strategy readable when execution claim observes a rolled-back clock', (t) => {
+  let now = '2026-10-03T00:00:00.000Z';
+  const database = new Database(':memory:');
+  t.after(() => database.close());
+  const repository = new SqliteStrategyRepository(database, () => new Date(now));
+  const strategy = repository.createPending(preflight());
+  now = '2026-10-02T23:59:59.999Z';
+
+  assert.equal(repository.claimForExecution(strategy.id), true);
+  assert.equal(repository.getStrategy(strategy.id).updatedAt, strategy.updatedAt);
+  assert.deepEqual(
+    repository.listRecoverable().map((record) => record.id),
+    [strategy.id]
+  );
+});
+
+test('keeps a planned order readable when definite no-submit observes a rolled-back clock', (t) => {
+  let now = '2026-10-03T00:00:00.000Z';
+  const database = new Database(':memory:');
+  t.after(() => database.close());
+  const repository = new SqliteStrategyRepository(database, () => new Date(now));
+  const strategyId = createExecutingStrategy(repository);
+  const order = repository.planOrder(
+    strategyId,
+    'CONTRACT_MARKET',
+    requestFor(strategyId, 'CONTRACT_MARKET')
+  );
+  now = '2026-10-02T23:59:59.999Z';
+
+  assert.equal(
+    repository.markDefinitelyNotSubmitted(order.id, 'ORDER_SUBMISSION_FAILED'),
+    true
+  );
+  assert.equal(repository.listOrders(strategyId)[0]?.updatedAt, order.updatedAt);
+});
+
+test('keeps a strategy readable when a transition observes a rolled-back clock', (t) => {
+  let now = '2026-10-03T00:00:00.000Z';
+  const database = new Database(':memory:');
+  t.after(() => database.close());
+  const repository = new SqliteStrategyRepository(database, () => new Date(now));
+  const strategyId = createExecutingStrategy(repository);
+  const before = repository.getStrategy(strategyId);
+  now = '2026-10-02T23:59:59.999Z';
+
+  assert.equal(
+    repository.transition(strategyId, ['EXECUTING'], 'WAITING_HEDGE'),
+    true
+  );
+  assert.equal(repository.getStrategy(strategyId).updatedAt, before.updatedAt);
+});
+
+test('persists one monotonic local timestamp for a snapshot event and order update', (t) => {
+  let now = '2026-10-03T00:00:00.000Z';
+  const database = new Database(':memory:');
+  t.after(() => database.close());
+  const repository = new SqliteStrategyRepository(database, () => new Date(now));
+  const strategyId = createExecutingStrategy(repository);
+  const request = requestFor(strategyId, 'SPOT_MARKET');
+  const order = repository.planOrder(strategyId, 'SPOT_MARKET', request);
+  now = '2026-10-02T23:59:59.999Z';
+
+  assert.equal(
+    repository.attachOrderSnapshot(order.id, snapshotFor(request, 'okx')),
+    'attached'
+  );
+  const persisted = database.prepare(`
+    SELECT updated_at FROM strategy_orders WHERE id = ?
+  `).get(order.id) as { updated_at: string };
+  const event = database.prepare(`
+    SELECT recorded_at FROM order_events WHERE strategy_order_id = ?
+  `).get(order.id) as { recorded_at: string };
+  assert.equal(persisted.updated_at, order.updatedAt);
+  assert.equal(event.recorded_at, persisted.updated_at);
+  assert.equal(repository.listOrders(strategyId)[0]?.snapshot?.updatedAt, '2026-07-26T00:01:00.000Z');
+});
+
+test('compares extended ISO years by time rather than timestamp text', (t) => {
+  let now = '+010000-01-01T00:00:00.000Z';
+  const database = new Database(':memory:');
+  t.after(() => database.close());
+  const repository = new SqliteStrategyRepository(database, () => new Date(now));
+  const strategy = repository.createPending(preflight());
+  now = '9999-12-31T23:59:59.999Z';
+
+  assert.equal(repository.claimForExecution(strategy.id), true);
+  assert.equal(repository.getStrategy(strategy.id).updatedAt, strategy.updatedAt);
+});
+
+for (const operation of ['claim', 'no-submit', 'transition', 'snapshot'] as const) {
+  test(`preserves the latest persisted time after a partial execution clock rollback: ${operation}`, (t) => {
+    let now = '2026-10-03T00:00:00.000Z';
+    const database = new Database(':memory:');
+    t.after(() => database.close());
+    const repository = new SqliteStrategyRepository(database, () => new Date(now));
+    const strategy = repository.createPending(preflight());
+    const control = repository.createPending(preflight());
+    assert.equal(repository.claimForExecution(control.id), true);
+    const latest = '2026-10-03T00:02:00.000Z';
+    let order: ReturnType<typeof repository.planOrder> | undefined;
+    if (operation === 'claim') {
+      database.prepare('UPDATE strategies SET updated_at = ? WHERE id = ?').run(latest, strategy.id);
+    } else {
+      assert.equal(repository.claimForExecution(strategy.id), true);
+      if (operation === 'transition') {
+        database.prepare('UPDATE strategies SET updated_at = ? WHERE id = ?').run(latest, strategy.id);
+      } else {
+        order = repository.planOrder(strategy.id, 'CONTRACT_MARKET', requestFor(strategy.id, 'CONTRACT_MARKET'));
+        database.prepare('UPDATE strategy_orders SET updated_at = ? WHERE id = ?').run(latest, order.id);
+      }
+    }
+    now = '2026-10-03T00:01:00.000Z';
+    if (operation === 'claim') {
+      assert.equal(repository.claimForExecution(strategy.id), true);
+    } else if (operation === 'transition') {
+      assert.equal(repository.transition(strategy.id, ['EXECUTING'], 'WAITING_HEDGE'), true);
+    } else if (operation === 'no-submit') {
+      assert.equal(repository.markDefinitelyNotSubmitted(order!.id, 'ORDER_SUBMISSION_FAILED'), true);
+    } else {
+      assert.equal(repository.attachOrderSnapshot(order!.id, snapshotFor(order!.request, 'bitget')), 'attached');
+      const event = database.prepare('SELECT recorded_at FROM order_events WHERE strategy_order_id = ?')
+        .get(order!.id) as { recorded_at: string };
+      assert.equal(event.recorded_at, latest);
+    }
+    const persisted = order === undefined
+      ? repository.getStrategy(strategy.id)
+      : repository.listOrders(strategy.id).find(({ id }) => id === order.id);
+    assert.equal(persisted?.updatedAt, latest);
+    assert.deepEqual(new Set(repository.listRecoverable().map(({ id }) => id)), new Set([strategy.id, control.id]));
+  });
+
+  test(`rejects an invalid execution clock without partial persistence: ${operation}`, (t) => {
+    let now = '2026-10-03T00:00:00.000Z';
+    const database = new Database(':memory:');
+    t.after(() => database.close());
+    const repository = new SqliteStrategyRepository(database, () => new Date(now));
+    const strategy = repository.createPending(preflight());
+    if (operation !== 'claim') assert.equal(repository.claimForExecution(strategy.id), true);
+    const order = operation === 'no-submit' || operation === 'snapshot'
+      ? repository.planOrder(strategy.id, 'CONTRACT_MARKET', requestFor(strategy.id, 'CONTRACT_MARKET'))
+      : undefined;
+    const before = {
+      strategy: repository.getStrategy(strategy.id),
+      orders: repository.listOrders(strategy.id)
+    };
+    now = 'invalid clock';
+    assert.throws(() => {
+      if (operation === 'claim') return repository.claimForExecution(strategy.id);
+      if (operation === 'transition') return repository.transition(strategy.id, ['EXECUTING'], 'WAITING_HEDGE');
+      if (operation === 'no-submit') return repository.markDefinitelyNotSubmitted(order!.id, 'ORDER_SUBMISSION_FAILED');
+      return repository.attachOrderSnapshot(order!.id, snapshotFor(order!.request, 'bitget'));
+    }, RangeError);
+    assert.deepEqual({
+      strategy: repository.getStrategy(strategy.id),
+      orders: repository.listOrders(strategy.id)
+    }, before);
+    if (order !== undefined) assert.deepEqual(repository.listOrderEvents(order.id), []);
+  });
+}
+
 test('returns false for an unknown order in definite no-submit CAS', (t) => {
   const { repository } = setup(t);
 
@@ -2377,7 +2541,7 @@ test('attaches only semantic snapshot changes and promotes evidence atomically',
   assert.equal(repository.claimForExecution(strategyId), true);
   const request = requestFor(strategyId, 'SPOT_MARKET');
   const order = repository.planOrder(strategyId, 'SPOT_MARKET', request);
-  const first = snapshotFor(request, 'bitget', {
+  const first = snapshotFor(request, 'okx', {
     filledBaseQuantity: '0.4',
     remainingBaseQuantity: '0.6',
     averagePrice: '60000'
@@ -2412,7 +2576,7 @@ test('rejects invalid semantic snapshot with a typed validation error and no wri
   assert.throws(
     () => repository.attachOrderSnapshot(
       order.id,
-      snapshotFor(request, 'bitget', {
+      snapshotFor(request, 'okx', {
         requestedBaseQuantity: '2',
         remainingBaseQuantity: '2'
       })
@@ -2430,7 +2594,7 @@ test('rolls back semantic snapshot event and evidence after a CAS conflict', (t)
   const strategyId = createExecutingStrategy(repository);
   const request = requestFor(strategyId, 'SPOT_MARKET');
   const order = repository.planOrder(strategyId, 'SPOT_MARKET', request);
-  const competing = snapshotFor(request, 'bitget', {
+  const competing = snapshotFor(request, 'okx', {
     status: 'unknown',
     updatedAt: '2026-07-26T00:01:30.000Z'
   });
@@ -2473,13 +2637,42 @@ test('rolls back semantic snapshot event and evidence after a CAS conflict', (t)
   assert.throws(
     () => repository.attachOrderSnapshot(
       order.id,
-      snapshotFor(request, 'bitget')
+      snapshotFor(request, 'okx')
     ),
     OrderSnapshotWriteConflictError
   );
   assert.deepEqual(repository.listOrderEvents(order.id), []);
   const persisted = repository.listOrders(strategyId)[0];
   assert.equal(persisted?.status, 'planned');
+  assert.equal(persisted?.snapshot, null);
+  assert.equal(persisted?.submissionDisposition, 'SUBMISSION_UNCERTAIN');
+});
+
+test('rolls back a snapshot event when only the local timestamp version changes', (t) => {
+  const { database, repository } = setup(t);
+  const strategyId = createExecutingStrategy(repository);
+  const request = requestFor(strategyId, 'SPOT_MARKET');
+  const order = repository.planOrder(strategyId, 'SPOT_MARKET', request);
+  database.exec(`
+    CREATE TEMP TRIGGER force_snapshot_timestamp_write_conflict
+    AFTER INSERT ON main.order_events
+    BEGIN
+      UPDATE strategy_orders
+      SET updated_at = '2026-07-26T00:00:01.000Z'
+      WHERE id = NEW.strategy_order_id;
+    END;
+  `);
+
+  assert.throws(
+    () => repository.attachOrderSnapshot(
+      order.id,
+      snapshotFor(request, 'okx')
+    ),
+    OrderSnapshotWriteConflictError
+  );
+  assert.deepEqual(repository.listOrderEvents(order.id), []);
+  const persisted = repository.listOrders(strategyId)[0];
+  assert.equal(persisted?.updatedAt, order.updatedAt);
   assert.equal(persisted?.snapshot, null);
   assert.equal(persisted?.submissionDisposition, 'SUBMISSION_UNCERTAIN');
 });
@@ -2491,7 +2684,7 @@ test('never marks a remotely observed order as definitely not submitted', (t) =>
   const request = requestFor(strategyId, 'SPOT_MARKET');
   const order = repository.planOrder(strategyId, 'SPOT_MARKET', request);
   assert.equal(
-    repository.attachOrderSnapshot(order.id, snapshotFor(request, 'bitget')),
+    repository.attachOrderSnapshot(order.id, snapshotFor(request, 'okx')),
     'attached'
   );
 
@@ -2561,7 +2754,7 @@ for (const schema of ['fresh v3', 'migrated v1 to v3'] as const) {
     }
 
     const insertRequest = requestFor(strategyId, 'SPOT_MARKET');
-    const insertSnapshot = snapshotFor(insertRequest, 'bitget', {
+    const insertSnapshot = snapshotFor(insertRequest, 'okx', {
       status: 'open',
       remainingBaseQuantity: insertRequest.baseQuantity
     });
@@ -2611,7 +2804,7 @@ for (const schema of ['fresh v3', 'migrated v1 to v3'] as const) {
             exchange_order_id, request_json, snapshot_json, status,
             submission_disposition, submission_failure_code,
             created_at, updated_at
-          ) VALUES (?, ?, 'SPOT_MARKET', 'bitget', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, 'SPOT_MARKET', 'okx', ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).run(
           `invalid-evidence-${index}`,
           strategyId,
@@ -2633,7 +2826,7 @@ for (const schema of ['fresh v3', 'migrated v1 to v3'] as const) {
     assert.equal(
       repository.attachOrderSnapshot(
         order.id,
-        snapshotFor(request, 'okx')
+        snapshotFor(request, 'bitget')
       ),
       'attached'
     );
@@ -2726,13 +2919,15 @@ test('constructs a v3 repository twice without changing migrated data', (t) => {
   seedLegacyPlannedOrder(database, 'legacy-strategy', 'planned-order');
   seedLegacyObservedOrder(database, 'legacy-strategy', 'observed-order');
   const first = new SqliteStrategyRepository(database);
-  const firstOrders = first.listOrders('legacy-strategy');
-  const firstEvents = first.listOrderEvents('observed-order');
+  const firstOrders = database.prepare('SELECT * FROM strategy_orders ORDER BY rowid').all();
+  const firstEvents = database.prepare('SELECT * FROM order_events ORDER BY id').all();
+  assert.throws(() => first.listOrders('legacy-strategy'), /GTC requires terminal market evidence/);
 
   const second = new SqliteStrategyRepository(database);
 
-  assert.deepEqual(second.listOrders('legacy-strategy'), firstOrders);
-  assert.deepEqual(second.listOrderEvents('observed-order'), firstEvents);
+  assert.deepEqual(database.prepare('SELECT * FROM strategy_orders ORDER BY rowid').all(), firstOrders);
+  assert.deepEqual(database.prepare('SELECT * FROM order_events ORDER BY id').all(), firstEvents);
+  assert.throws(() => second.listOrders('legacy-strategy'), /GTC requires terminal market evidence/);
   assert.deepEqual(database.prepare(`
     SELECT singleton, version FROM strategy_schema_metadata
   `).all(), [{ singleton: 1, version: 3 }]);
@@ -3027,7 +3222,7 @@ test('supports foreign keys and event persistence with SQLite safe integers', (t
 
   repository.attachOrderSnapshot(
     order.id,
-    snapshotFor(request, 'bitget', {
+    snapshotFor(request, 'okx', {
       filledBaseQuantity: '0.4',
       remainingBaseQuantity: '0.6'
     })
@@ -3243,7 +3438,7 @@ test('persists the maximum valid confirmation failure without truncation', (t) =
     phase: 'confirmation',
     subject: {
       type: 'account',
-      exchangeId: 'bitget',
+      exchangeId: 'okx',
       symbol: SYMBOL,
       field: 'freeUsdt'
     },
@@ -3978,7 +4173,7 @@ test('fails closed after an unconfirmed confirmation transaction result', (t) =>
       'attachOrderSnapshot',
       () => repository.attachOrderSnapshot(
         existingOrder.id,
-        snapshotFor(existingRequest, 'bitget')
+        snapshotFor(existingRequest, 'okx')
       )
     ],
     [
@@ -4359,22 +4554,28 @@ test('fails safely when persisted strategy state or JSON is tampered', (t) => {
 
 test('plans one order for each valid strategy role', (t) => {
   const { repository } = setup(t);
-  const id = createExecutingStrategy(repository);
-
   for (const role of [
-    'SPOT_MARKET',
-    'CONTRACT_MARKET',
-    'SPOT_HEDGE_GTC',
-    'CONTRACT_HEDGE_GTC'
+    'SPOT_MARKET', 'CONTRACT_MARKET', 'SPOT_HEDGE_GTC', 'CONTRACT_HEDGE_GTC'
   ] satisfies OrderRole[]) {
+    const id = createExecutingStrategy(repository, preflight({
+      mode: role === 'CONTRACT_HEDGE_GTC' ? 'SPOT_FIRST' : 'CONTRACT_FIRST'
+    }));
+    if (role.endsWith('_HEDGE_GTC')) {
+      const marketRole = role === 'CONTRACT_HEDGE_GTC' ? 'SPOT_MARKET' : 'CONTRACT_MARKET';
+      const request = requestFor(id, marketRole);
+      const marketOrder = repository.planOrder(id, marketRole, request);
+      repository.attachOrderSnapshot(marketOrder.id, snapshotFor(request, marketOrder.exchangeId, {
+        filledBaseQuantity: '1', remainingBaseQuantity: '0', averagePrice: '60000', status: 'closed'
+      }));
+    }
     const planned = repository.planOrder(id, role, requestFor(id, role));
     assert.equal(planned.role, role);
-    assert.equal(planned.exchangeId, role.startsWith('SPOT_') ? 'bitget' : 'okx');
+    assert.equal(planned.exchangeId, role.startsWith('SPOT_') ? 'okx' : 'bitget');
     assert.equal(planned.status, 'planned');
     assert.equal(planned.snapshot, null);
     assert.equal(planned.exchangeOrderId, null);
+    assert.equal(repository.listOrders(id).length, role.endsWith('_HEDGE_GTC') ? 2 : 1);
   }
-  assert.equal(repository.listOrders(id).length, 4);
 });
 
 test('rolls back every order when atomic planning fails on a later intent', (t) => {
@@ -4455,7 +4656,7 @@ test('enforces the global client-order-id unique constraint independently', (t) 
       'second-order',
       strategyId,
       'SPOT_HEDGE_GTC',
-      'bitget',
+      'okx',
       first.clientOrderId,
       JSON.stringify(secondRequest),
       'planned',
@@ -4573,7 +4774,7 @@ test('foreign keys and unknown identifiers fail closed', (t) => {
       'missing-order',
       snapshotFor(
         requestFor('missing-strategy', 'SPOT_MARKET'),
-        'bitget'
+        'okx'
       )
     ),
     /unknown strategy order/i
@@ -4588,7 +4789,7 @@ test('foreign keys and unknown identifiers fail closed', (t) => {
       'orphan-order',
       'missing-strategy',
       'SPOT_MARKET',
-      'bitget',
+      'okx',
       '0123456789abcdef0123456789abcdef',
       JSON.stringify(requestFor('missing-strategy', 'SPOT_MARKET')),
       'planned',
@@ -4608,12 +4809,12 @@ test('keeps ordered immutable events and an atomic latest snapshot', (t) => {
     'SPOT_MARKET',
     request
   );
-  const partial = snapshotFor(request, 'bitget', {
+  const partial = snapshotFor(request, 'okx', {
     filledBaseQuantity: '0.4',
     remainingBaseQuantity: '0.6',
     averagePrice: '60000'
   });
-  const closed = snapshotFor(request, 'bitget', {
+  const closed = snapshotFor(request, 'okx', {
     filledBaseQuantity: '1',
     remainingBaseQuantity: '0',
     averagePrice: '60001',
@@ -4652,12 +4853,12 @@ test('keeps ordered immutable events and an atomic latest snapshot', (t) => {
 test('rejects snapshot identity and cross-strategy pollution', (t) => {
   const identityCases: Array<{
     name: string;
-    overrides: Partial<OrderSnapshot>;
+    overrides: Partial<BaseOrderSnapshot>;
     error: RegExp;
   }> = [
     {
       name: 'exchange',
-      overrides: { exchangeId: 'okx' },
+      overrides: { exchangeId: 'bitget' },
       error: /exchange/i
     },
     {
@@ -4700,7 +4901,7 @@ test('rejects snapshot identity and cross-strategy pollution', (t) => {
     assert.throws(
       () => repository.attachOrderSnapshot(
         row.id,
-        snapshotFor(request, 'bitget', identityCase.overrides)
+        snapshotFor(request, 'okx', identityCase.overrides)
       ),
       identityCase.error,
       identityCase.name
@@ -4722,7 +4923,7 @@ test('rejects snapshot identity and cross-strategy pollution', (t) => {
   assert.throws(
     () => repository.attachOrderSnapshot(
       firstOrder.id,
-      snapshotFor(secondRequest, 'bitget')
+      snapshotFor(secondRequest, 'okx')
     ),
     /client order/i
   );
@@ -4746,7 +4947,7 @@ test('rejects inconsistent, non-finite, and regressing snapshot quantities', (t)
       filledBaseQuantity: '1.1',
       remainingBaseQuantity: '0'
     }
-  ] satisfies Array<Partial<OrderSnapshot>>;
+  ] satisfies Array<Partial<BaseOrderSnapshot>>;
 
   for (const overrides of invalidInitialCases) {
     const { repository } = setup(t);
@@ -4756,7 +4957,7 @@ test('rejects inconsistent, non-finite, and regressing snapshot quantities', (t)
     assert.throws(
       () => repository.attachOrderSnapshot(
         row.id,
-        snapshotFor(request, 'bitget', overrides)
+        snapshotFor(request, 'okx', overrides)
       ),
       /snapshot quantity|filled quantity|remaining quantity/i
     );
@@ -4767,7 +4968,7 @@ test('rejects inconsistent, non-finite, and regressing snapshot quantities', (t)
   const strategyId = createExecutingStrategy(repository);
   const request = requestFor(strategyId, 'SPOT_MARKET');
   const row = repository.planOrder(strategyId, 'SPOT_MARKET', request);
-  repository.attachOrderSnapshot(row.id, snapshotFor(request, 'bitget', {
+  repository.attachOrderSnapshot(row.id, snapshotFor(request, 'okx', {
     filledBaseQuantity: '0.4',
     remainingBaseQuantity: '0.6'
   }));
@@ -4782,11 +4983,11 @@ test('rejects inconsistent, non-finite, and regressing snapshot quantities', (t)
       remainingBaseQuantity: '0.5',
       updatedAt: '2026-07-25T23:59:00.000Z'
     }
-  ] satisfies Array<Partial<OrderSnapshot>>) {
+  ] satisfies Array<Partial<BaseOrderSnapshot>>) {
     assert.throws(
       () => repository.attachOrderSnapshot(
         row.id,
-        snapshotFor(request, 'bitget', overrides)
+        snapshotFor(request, 'okx', overrides)
       ),
       /regress/i
     );
@@ -4818,7 +5019,7 @@ test('uses exact snapshot arithmetic independently of global Decimal precision',
       assert.throws(
         () => repository.attachOrderSnapshot(
           row.id,
-          snapshotFor(request, 'bitget', {
+          snapshotFor(request, 'okx', {
             filledBaseQuantity:
               '0.99999999999999999999999999999999999999999',
             remainingBaseQuantity:
@@ -4838,7 +5039,7 @@ test('uses exact snapshot arithmetic independently of global Decimal precision',
 
       repository.attachOrderSnapshot(
         row.id,
-        snapshotFor(request, 'bitget', {
+        snapshotFor(request, 'okx', {
           filledBaseQuantity:
             '0.99999999999999999999999999999999999999999',
           remainingBaseQuantity:
@@ -4885,7 +5086,7 @@ test('accepts an extreme supported quantity when either sum operand is zero', as
 
       assert.equal(repository.attachOrderSnapshot(
         row.id,
-        snapshotFor(request, 'bitget', {
+        snapshotFor(request, 'okx', {
           filledBaseQuantity: testCase.filledBaseQuantity,
           remainingBaseQuantity: testCase.remainingBaseQuantity,
           averagePrice: testCase.averagePrice,
@@ -4894,7 +5095,7 @@ test('accepts an extreme supported quantity when either sum operand is zero', as
       ), 'attached');
       assert.deepEqual(
         repository.listOrders(strategyId)[0]?.snapshot,
-        snapshotFor(request, 'bitget', {
+        snapshotFor(request, 'okx', {
           filledBaseQuantity: testCase.filledBaseQuantity,
           remainingBaseQuantity: testCase.remainingBaseQuantity,
           averagePrice: testCase.averagePrice,
@@ -4919,7 +5120,7 @@ test('does not let ambient Decimal exponent settings underflow snapshot quantiti
   assert.throws(
     () => repository.attachOrderSnapshot(
       row.id,
-      snapshotFor(request, 'bitget', {
+      snapshotFor(request, 'okx', {
         filledBaseQuantity: '1',
         remainingBaseQuantity: '.001'
       })
@@ -4937,7 +5138,7 @@ test('does not let ambient Decimal exponent settings underflow snapshot quantiti
 
   repository.attachOrderSnapshot(
     row.id,
-    snapshotFor(request, 'bitget', {
+    snapshotFor(request, 'okx', {
       filledBaseQuantity:
         '0.99999999999999999999999999999999999999999',
       remainingBaseQuantity:
@@ -4956,7 +5157,7 @@ test('rejects nonzero decimals beyond the private exponent range', (t) => {
   assert.throws(
     () => repository.attachOrderSnapshot(
       row.id,
-      snapshotFor(request, 'bitget', {
+      snapshotFor(request, 'okx', {
         filledBaseQuantity: '1',
         remainingBaseQuantity: '1e-9000000000000001'
       })
@@ -4978,7 +5179,7 @@ test('rejects exchange-order identity changes and terminal status regression', (
   const strategyId = createExecutingStrategy(repository);
   const request = requestFor(strategyId, 'SPOT_MARKET');
   const row = repository.planOrder(strategyId, 'SPOT_MARKET', request);
-  repository.attachOrderSnapshot(row.id, snapshotFor(request, 'bitget', {
+  repository.attachOrderSnapshot(row.id, snapshotFor(request, 'okx', {
     filledBaseQuantity: '1',
     remainingBaseQuantity: '0',
     averagePrice: '60000',
@@ -4988,7 +5189,7 @@ test('rejects exchange-order identity changes and terminal status regression', (
   assert.throws(
     () => repository.attachOrderSnapshot(
       row.id,
-      snapshotFor(request, 'bitget', {
+      snapshotFor(request, 'okx', {
         exchangeOrderId: 'different-exchange-order',
         filledBaseQuantity: '1',
         remainingBaseQuantity: '0',
@@ -5002,7 +5203,7 @@ test('rejects exchange-order identity changes and terminal status regression', (
   assert.throws(
     () => repository.attachOrderSnapshot(
       row.id,
-      snapshotFor(request, 'bitget', {
+      snapshotFor(request, 'okx', {
         filledBaseQuantity: '1',
         remainingBaseQuantity: '0',
         averagePrice: '60000',
@@ -5052,7 +5253,7 @@ test('rolls back the event when the latest-snapshot update fails', (t) => {
   assert.throws(
     () => repository.attachOrderSnapshot(
       row.id,
-      snapshotFor(request, 'bitget')
+      snapshotFor(request, 'okx')
     ),
     /forced snapshot update failure/
   );

@@ -1,3 +1,4 @@
+import type { BaseOrderSnapshot } from '../../src/domain/types.js';
 /// <reference types="node" />
 
 import assert from 'node:assert/strict';
@@ -271,7 +272,15 @@ test('fake gateway records creates and consumes create and fetch results in orde
   gateway.createResults.push(created);
   gateway.fetchResults.set('created-1', [fetchedFirst, fetchedSecond]);
 
-  assert.equal(await gateway.createOrder(request), created);
+  assert.deepEqual(await gateway.createOrder(request), {
+    exchangeId: created.exchangeId,
+    exchangeOrderId: created.exchangeOrderId,
+    clientOrderId: created.clientOrderId,
+    symbol: created.symbol,
+    kind: created.kind,
+    type: created.type,
+    side: created.side
+  });
   assert.deepEqual(gateway.createdRequests, [request]);
   assert.equal(
     await gateway.fetchOrder('created-1', 'BTC/USDT', 'spot'),
@@ -354,7 +363,15 @@ test('fake gateway rejects unsafe create quantities before submission side effec
       ),
       null
     );
-    assert.equal(await gateway.createOrder(validRequest), created);
+    assert.deepEqual(await gateway.createOrder(validRequest), {
+      exchangeId: created.exchangeId,
+      exchangeOrderId: created.exchangeOrderId,
+      clientOrderId: created.clientOrderId,
+      symbol: created.symbol,
+      kind: created.kind,
+      type: created.type,
+      side: created.side
+    });
   }
 });
 
@@ -383,7 +400,15 @@ test('fake gateway preserves a complete swap limit short request', async () => {
   });
   gateway.createResults.push(created);
 
-  assert.equal(await gateway.createOrder(request), created);
+  assert.deepEqual(await gateway.createOrder(request), {
+    exchangeId: created.exchangeId,
+    exchangeOrderId: created.exchangeOrderId,
+    clientOrderId: created.clientOrderId,
+    symbol: created.symbol,
+    kind: created.kind,
+    type: created.type,
+    side: created.side
+  });
   assert.deepEqual(gateway.createdRequests, [request]);
   assert.equal(
     await gateway.findOrderByClientId(
@@ -406,7 +431,7 @@ test('fake gateway rejects create snapshots that conflict with request identity'
   };
   const mismatches: Array<{
     field: keyof OrderSnapshot;
-    overrides: Partial<OrderSnapshot>;
+    overrides: Partial<BaseOrderSnapshot>;
   }> = [
     { field: 'exchangeId', overrides: { exchangeId: 'other-exchange' } },
     { field: 'clientOrderId', overrides: { clientOrderId: 'other-client' } },
@@ -442,7 +467,7 @@ test('fake gateway rejects create snapshots that conflict with request identity'
 test('fake gateway rejects fetch snapshots that conflict with lookup identity', async () => {
   const mismatches: Array<{
     field: 'exchangeId' | 'exchangeOrderId' | 'symbol' | 'kind';
-    overrides: Partial<OrderSnapshot>;
+    overrides: Partial<BaseOrderSnapshot>;
   }> = [
     { field: 'exchangeId', overrides: { exchangeId: 'other-exchange' } },
     {

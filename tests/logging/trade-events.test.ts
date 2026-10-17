@@ -246,3 +246,33 @@ test('Pino trade output replaces credential values in every allowlisted field', 
   assert.doesNotMatch(line, /credential-value/);
   assert.match(line, /\[Redacted\]/);
 });
+
+test('quote order logs retain target, budget and actual fill without inventing remaining base', () => {
+  const output: string[] = [];
+  const logger = createAppLogger(captureDestination(output));
+  const sink = new PinoTradeEventSink(logger);
+  const snapshot: OrderSnapshot = {
+    exchangeId: 'bitget', exchangeOrderId: 'quote-1', clientOrderId: ORDER.clientOrderId,
+    symbol: 'BTC/USDT', kind: 'spot', type: 'market', side: 'buy',
+    quantityBasis: 'quote', requestedBaseQuantity: null, remainingBaseQuantity: null,
+    filledBaseQuantity: '0.012', requestedQuoteQuantity: '600', filledQuoteQuantity: '600',
+    remainingQuoteQuantity: '0', averagePrice: '50000', status: 'closed', updatedAt: SNAPSHOT.updatedAt
+  };
+  const order: StrategyOrderRecord = { ...ORDER, role: 'SPOT_MARKET', request: {
+    symbol: 'BTC/USDT', kind: 'spot', type: 'market', side: 'buy',
+    baseQuantity: '0.01', quoteBudget: '600', clientOrderId: ORDER.clientOrderId
+  }, snapshot, status: 'closed' };
+  sink.record(orderEvent('order_terminal', order));
+  const logged = JSON.parse(output.join('').trim()) as Record<string, unknown>;
+  assert.equal(logged.requestedBaseQuantity, '0.01');
+  assert.equal(logged.quoteBudget, '600');
+  assert.equal(logged.filledBaseQuantity, '0.012');
+  assert.equal(logged.filledQuoteQuantity, '600');
+  assert.equal(logged.remainingQuoteQuantity, '0');
+  assert.equal(Object.hasOwn(logged, 'remainingBaseQuantity'), false);
+  const receiptEvent = orderEvent('order_submit_succeeded', { ...order, snapshot: null, status: 'planned' }, null, { receipt: snapshot });
+  assert.equal(receiptEvent.exchangeOrderId, 'quote-1');
+  assert.equal(receiptEvent.quoteBudget, '600');
+  assert.equal(Object.hasOwn(receiptEvent, 'filledBaseQuantity'), false);
+  assert.equal(Object.hasOwn(receiptEvent, 'averagePrice'), false);
+});

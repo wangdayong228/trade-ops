@@ -20,9 +20,10 @@ export interface FundingDiscoveryCandidate {
 
 export interface FundingResponseShape {
   readonly successCode: string;
-  readonly requireRequestTime: boolean;
+  readonly requestTime: 'required' | 'forbidden';
   readonly maximumRecords: number | null;
   readonly context: 'discovery' | 'history';
+  readonly endpoint: string;
 }
 
 
@@ -147,6 +148,40 @@ export function sourceArrayItems(
   return items;
 }
 
+function exactFundingResponseRoot(
+  exchange: FundingSourceExchangeName,
+  root: object,
+  shape: FundingResponseShape
+): void {
+  const expectedKeys = shape.requestTime === 'required'
+    ? ['code', 'msg', 'requestTime', 'data'] as const
+    : ['code', 'msg', 'data'] as const;
+  const expectedKeySet = new Set<string>(expectedKeys);
+  let ownKeys: readonly PropertyKey[];
+  try {
+    ownKeys = Reflect.ownKeys(root);
+  } catch {
+    return invalidSourceValue(
+      exchange,
+      `${shape.context}.root fields for ${shape.endpoint}`,
+      `exactly ${JSON.stringify(expectedKeys)}`,
+      'uninspectable own keys'
+    );
+  }
+  const actualKeys = ownKeys.map((key) => String(key));
+  if (
+    actualKeys.length !== expectedKeys.length
+    || actualKeys.some((key) => !expectedKeySet.has(key))
+  ) {
+    return invalidSourceValue(
+      exchange,
+      `${shape.context}.root fields for ${shape.endpoint}`,
+      `exactly ${JSON.stringify(expectedKeys)}`,
+      JSON.stringify(actualKeys)
+    );
+  }
+}
+
 export function fundingResponseRecords(
   exchange: FundingSourceExchangeName,
   response: unknown,
@@ -183,7 +218,7 @@ export function fundingResponseRecords(
     );
   }
 
-  if (shape.requireRequestTime) {
+  if (shape.requestTime === 'required') {
     const requestTime = ownSourceValue(
       exchange,
       root,
@@ -220,6 +255,7 @@ export function fundingResponseRecords(
       data
     );
   }
+  exactFundingResponseRoot(exchange, root, shape);
 
   return data.map((record, index) => plainSourceRecord(
     exchange,

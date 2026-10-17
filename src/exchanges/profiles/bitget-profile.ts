@@ -11,6 +11,7 @@ import {
   accountFieldEvidence,
   accountSettingsEvidence,
   buildCreateOrderParams,
+  ownDataProperty,
   type ExchangeProfile
 } from '../exchange-profile.js';
 
@@ -29,14 +30,24 @@ function finitePositive(value: unknown): string | null {
   }
 }
 
-function normalizedMarginMode(value: unknown): AccountSettings['marginMode'] {
-  if (value === 'cross' || value === 'crossed') {
+function rawMarginMode(value: unknown): AccountSettings['marginMode'] {
+  if (value === 'crossed') {
     return 'cross';
   }
   if (value === 'isolated') {
     return 'isolated';
   }
   return 'unknown';
+}
+
+function unifiedMarginMode(value: unknown): AccountSettings['marginMode'] {
+  if (value === 'cross') return 'cross';
+  if (value === 'isolated') return 'isolated';
+  return 'unknown';
+}
+
+function sameDecimal(left: string, right: string): boolean {
+  return decimal(left).eq(decimal(right));
 }
 
 function normalizedPositionMode(value: unknown): AccountSettings['positionMode'] {
@@ -115,11 +126,9 @@ export class BitgetProfile implements ExchangeProfile {
     exchangeSymbol: string
   ): Promise<AccountSettings> {
     const leverage = await exchange.fetchLeverage(exchangeSymbol);
-    const info = leverage.info;
-    const rawInfo = typeof info === 'object' && info !== null
-      ? info as Record<string, unknown>
-      : {};
-    const rawPositionMode = rawInfo.posMode;
+    const info = ownDataProperty(leverage, 'info');
+    const rawInfo = info.readable ? info.value : undefined;
+    const rawPositionMode = ownDataProperty(rawInfo, 'posMode').value;
     const positionMode = normalizedPositionMode(rawPositionMode);
     if (positionMode !== 'hedged') {
       return {
@@ -130,30 +139,38 @@ export class BitgetProfile implements ExchangeProfile {
         )
       };
     }
-    const unifiedMarginMode = leverage.marginMode;
-    const rawMarginMode = unifiedMarginMode ?? rawInfo.marginMode;
-    const marginMode = normalizedMarginMode(rawMarginMode);
-    if (marginMode === 'unknown') {
+    const rawMargin = ownDataProperty(rawInfo, 'marginMode');
+    const unifiedMargin = ownDataProperty(leverage, 'marginMode');
+    const marginMode = rawMarginMode(rawMargin.value);
+    const normalizedUnifiedMargin = unifiedMarginMode(unifiedMargin.value);
+    if (marginMode === 'unknown' || normalizedUnifiedMargin !== marginMode) {
       return {
-        marginMode, positionMode, leverage: null,
+        marginMode: 'unknown', positionMode, leverage: null,
         evidence: accountSettingsEvidence(
           'bitget', exchangeSymbol,
-          unifiedMarginMode === undefined || unifiedMarginMode === null
-            ? 'info.marginMode' : 'marginMode',
-          '"isolated"、"cross" 或 "crossed"',
+          'marginMode',
+          'info.marginMode 为 "crossed" 或 "isolated"，且与 marginMode 一致',
           `${accountFieldEvidence(leverage, 'marginMode')}; ${accountFieldEvidence(leverage, 'info.marginMode')}`
         )
       };
     }
-    const rawLeverage = leverage.shortLeverage;
-    const parsedLeverage = finitePositive(rawLeverage);
+    const rawLeverageField = marginMode === 'cross'
+      ? 'crossedMarginLeverage'
+      : 'isolatedShortLever';
+    const rawLeverage = ownDataProperty(rawInfo, rawLeverageField).value;
+    const unifiedLeverage = ownDataProperty(leverage, 'shortLeverage').value;
+    const parsedRawLeverage = finitePositive(rawLeverage);
+    const parsedLeverage = finitePositive(unifiedLeverage);
+    const leverageMatches = parsedRawLeverage !== null
+      && parsedLeverage !== null
+      && sameDecimal(parsedRawLeverage, parsedLeverage);
     return {
-      marginMode, positionMode, leverage: parsedLeverage,
-      ...(parsedLeverage === null ? {
+      marginMode, positionMode, leverage: leverageMatches ? parsedLeverage : null,
+      ...(!leverageMatches ? {
         evidence: accountSettingsEvidence(
           'bitget', exchangeSymbol, 'shortLeverage',
-          '有限正数',
-          ['shortLeverage', 'info.marginMode', 'info.crossedMarginLeverage', 'info.isolatedShortLever']
+          `${rawLeverageField} 与 shortLeverage 均为一致的有限正数`,
+          ['shortLeverage', 'info.marginMode', `info.${rawLeverageField}`]
             .map((field) => accountFieldEvidence(leverage, field)).join('; ')
         )
       } : {})

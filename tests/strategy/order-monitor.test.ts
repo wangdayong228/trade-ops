@@ -1,3 +1,4 @@
+import type { BaseOrderSnapshot } from '../../src/domain/types.js';
 /// <reference types="node" />
 
 import assert from 'node:assert/strict';
@@ -37,7 +38,7 @@ const FIRST_UPDATE = '2026-07-26T00:01:00.000Z';
 const SECOND_UPDATE = '2026-07-26T00:02:00.000Z';
 
 interface RoleShape {
-  readonly exchangeId: 'bitget' | 'okx';
+  readonly exchangeId: 'okx' | 'bitget';
   readonly kind: MarketKind;
   readonly type: 'market' | 'limit';
   readonly side: 'buy' | 'sell';
@@ -47,28 +48,28 @@ function roleShape(role: OrderRole): RoleShape {
   switch (role) {
     case 'SPOT_MARKET':
       return {
-        exchangeId: 'bitget',
+        exchangeId: 'okx',
         kind: 'spot',
         type: 'market',
         side: 'buy'
       };
     case 'CONTRACT_MARKET':
       return {
-        exchangeId: 'okx',
+        exchangeId: 'bitget',
         kind: 'swap',
         type: 'market',
         side: 'sell'
       };
     case 'SPOT_HEDGE_GTC':
       return {
-        exchangeId: 'bitget',
+        exchangeId: 'okx',
         kind: 'spot',
         type: 'limit',
         side: 'buy'
       };
     case 'CONTRACT_HEDGE_GTC':
       return {
-        exchangeId: 'okx',
+        exchangeId: 'bitget',
         kind: 'swap',
         type: 'limit',
         side: 'sell'
@@ -78,14 +79,14 @@ function roleShape(role: OrderRole): RoleShape {
 
 function preflight(mode: ExecutionMode): PreflightResult {
   return {
-    spotExchangeId: 'bitget',
-    contractExchangeId: 'okx',
+    spotExchangeId: 'okx',
+    contractExchangeId: 'bitget',
     symbol: SYMBOL,
     requestedBaseQuantity: '1',
     effectiveBaseQuantity: '1',
     mode,
     spotMarket: {
-      exchangeId: 'bitget',
+      exchangeId: 'okx',
       symbol: SYMBOL,
       marketId: 'BTCUSDT',
       kind: 'spot',
@@ -99,7 +100,7 @@ function preflight(mode: ExecutionMode): PreflightResult {
       priceStep: '0.1'
     },
     contractMarket: {
-      exchangeId: 'okx',
+      exchangeId: 'bitget',
       symbol: SYMBOL,
       marketId: 'BTC-USDT-SWAP',
       kind: 'swap',
@@ -173,8 +174,8 @@ function snapshotFor(
   filledBaseQuantity: string,
   remainingBaseQuantity: string,
   status: OrderSnapshot['status'],
-  overrides: Partial<OrderSnapshot> = {}
-): OrderSnapshot {
+  overrides: Partial<BaseOrderSnapshot> = {}
+): BaseOrderSnapshot {
   const shape = roleShape(role);
   return {
     exchangeId: shape.exchangeId,
@@ -225,15 +226,15 @@ function fixture(t: TestContext): Fixture {
   const database = new Database(':memory:');
   t.after(() => database.close());
   const repository = new SqliteStrategyRepository(database);
-  const spot = new MonitorGateway('bitget');
-  const contract = new MonitorGateway('okx');
+  const spot = new MonitorGateway('okx');
+  const contract = new MonitorGateway('bitget');
   const preview = preflight('CONCURRENT');
   spot.markets.set(`spot:${preview.symbol}`, preview.spotMarket);
   contract.markets.set(`swap:${preview.symbol}`, preview.contractMarket);
   contract.accountSettings = { ...preview.accountSettings };
   const registry = new ExchangeRegistry(new Map([
-    ['bitget', spot],
-    ['okx', contract]
+    ['okx', spot],
+    ['bitget', contract]
   ]));
   return { database, repository, spot, contract, registry };
 }

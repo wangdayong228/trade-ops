@@ -5,6 +5,7 @@ import type {
   MarketKind,
   MarketRules,
   OrderRequest,
+  OrderSubmissionReceipt,
   OrderSnapshot
 } from '../domain/types.js';
 
@@ -55,7 +56,8 @@ export interface ExchangeGateway {
   fetchFreeBalance(asset: 'USDT', kind: MarketKind): Promise<string>;
   fetchAccountSettings(symbol: string): Promise<AccountSettings>;
   fetchLastPrice(symbol: string, kind: MarketKind): Promise<string>;
-  createOrder(request: OrderRequest): Promise<OrderSnapshot>;
+  prepareOrder(request: OrderRequest): Promise<OrderRequest>;
+  createOrder(request: OrderRequest): Promise<OrderSubmissionReceipt>;
   fetchOrder(
     exchangeOrderId: string,
     symbol: string,

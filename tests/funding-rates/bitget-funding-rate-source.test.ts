@@ -94,6 +94,16 @@ function historyEnvelope(data: readonly unknown[]): object {
   };
 }
 
+function withNonEnumerableRootField(
+  response: object,
+  key: string,
+  value: unknown
+): object {
+  const result = { ...response };
+  Object.defineProperty(result, key, { value, enumerable: false });
+  return result;
+}
+
 function sourceFor(response: unknown): {
   readonly client: FakeBitgetClient;
   readonly source: BitgetFundingRateSource;
@@ -283,6 +293,74 @@ test('Bitget validates its complete success envelope and maximum page size', asy
     market,
     { exchangeId: 'bitget', pageNo: 1 }
   ));
+});
+
+test('Bitget history rejects every extra root field and accepts reordered exact fields', async () => {
+  const exact = historyEnvelope([]);
+  const extraResponses = [
+    { ...exact, hasMore: true },
+    { ...exact, hasMore: false },
+    { ...exact, nextPageNo: 2 },
+    { ...exact, nextCursor: 'opaque' },
+    { ...exact, truncated: true },
+    { ...exact, metadata: {} },
+    withNonEnumerableRootField(exact, 'hiddenCursor', 'opaque')
+  ];
+
+  for (const response of extraResponses) {
+    const { source } = sourceFor(response);
+    await rejectsWithLocation(/history\.root|fields|keys/i, () => source.fetchPage(
+      market,
+      { exchangeId: 'bitget', pageNo: 1 }
+    ));
+  }
+
+  const reordered = {
+    data: [{ ...historyRecord(), extraRecordMetadata: 'accepted' }],
+    requestTime: 1_788_595_200_000,
+    msg: 'success',
+    code: '00000'
+  };
+  const page = await sourceFor(reordered).source.fetchPage(
+    market,
+    { exchangeId: 'bitget', pageNo: 1 }
+  );
+  assert.equal(page.records.length, 1);
+
+  const invalidKnownField = { ...exact, msg: 7, hasMore: true };
+  await rejectsWithLocation(/history\.msg/i, () => sourceFor(invalidKnownField).source.fetchPage(
+    market,
+    { exchangeId: 'bitget', pageNo: 1 }
+  ));
+});
+
+test('Bitget history reports the endpoint and extra key after known page validation', async () => {
+  const extraRoot = { ...historyEnvelope([]), hasMore: false };
+  await assert.rejects(
+    () => sourceFor(extraRoot).source.fetchPage(
+      market,
+      { exchangeId: 'bitget', pageNo: 1 }
+    ),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /\/api\/v2\/mix\/market\/history-fund-rate/u);
+      assert.match(error.message, /hasMore/u);
+      return true;
+    }
+  );
+
+  const oversizedWithExtraRoot = {
+    ...historyEnvelope(Array.from(
+      { length: 101 },
+      (_, index) => historyRecord({ fundingTime: String(1_700_000_000_000 - index) })
+    )),
+    hasMore: false
+  };
+  await rejectsWithLocation(/page size|at most 100/i, () =>
+    sourceFor(oversizedWithExtraRoot).source.fetchPage(
+      market,
+      { exchangeId: 'bitget', pageNo: 1 }
+    ));
 });
 
 test('Bitget rejects missing, malformed, or mismatched record identity and settlement data', async () => {

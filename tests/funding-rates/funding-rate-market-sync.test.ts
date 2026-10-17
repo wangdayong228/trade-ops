@@ -12,6 +12,8 @@ import {
   FundingRateMarketSync,
   type FundingPageTask
 } from '../../src/funding-rates/funding-rate-market-sync.js';
+import { BitgetFundingRateSource } from '../../src/funding-rates/bitget-funding-rate-source.js';
+import { OkxFundingRateSource } from '../../src/funding-rates/okx-funding-rate-source.js';
 import * as fundingRequestContracts from '../../src/funding-rates/funding-rate-source.js';
 import {
   settledFundingRate,
@@ -86,6 +88,11 @@ interface RepositoryHooks {
 }
 
 class ObservedFundingRateRepository implements FundingRateRepository {
+  readonly coverageCompletions: CoverageLease[] = [];
+  readonly coverageFailures: Array<{
+    readonly lease: CoverageLease;
+    readonly failure: FundingTaskFailure;
+  }> = [];
   readonly coverageCommits: Array<{
     readonly lease: CoverageLease;
     readonly records: readonly SettledFundingRate[];
@@ -174,6 +181,7 @@ class ObservedFundingRateRepository implements FundingRateRepository {
     evidence: FundingExhaustionEvidence,
     completedAt: Date
   ): void {
+    this.coverageCompletions.push(lease);
     this.target.completeCoverage(lease, evidence, completedAt);
   }
 
@@ -182,6 +190,7 @@ class ObservedFundingRateRepository implements FundingRateRepository {
     failure: FundingTaskFailure,
     failedAt: Date
   ): void {
+    this.coverageFailures.push({ lease, failure });
     this.target.failCoverage(lease, failure, failedAt);
   }
 
@@ -627,6 +636,174 @@ function throwingOwnAccessor<ObjectType extends object>(
     }
   });
   return output;
+}
+
+interface ExtraRootHistoryProbe {
+  readonly source: FundingRateSource;
+  readonly historyCalls: () => number;
+}
+
+class ExtraRootBitgetHistoryClient {
+  historyCallCount = 0;
+
+  safeCurrencyCode(currencyId?: string): unknown {
+    return currencyId;
+  }
+
+  async publicMixGetV2MixMarketContracts(): Promise<never> {
+    throw new Error('unexpected Bitget discovery request');
+  }
+
+  async publicMixGetV2MixMarketHistoryFundRate(): Promise<unknown> {
+    this.historyCallCount += 1;
+    return {
+      code: '00000',
+      msg: 'success',
+      requestTime: 1_788_595_200_000,
+      data: [],
+      hasMore: true
+    };
+  }
+}
+
+class ExtraRootOkxHistoryClient {
+  historyCallCount = 0;
+
+  safeCurrencyCode(currencyId?: string): unknown {
+    return currencyId;
+  }
+
+  async publicGetPublicInstruments(): Promise<never> {
+    throw new Error('unexpected OKX discovery request');
+  }
+
+  async publicGetPublicFundingRateHistory(): Promise<unknown> {
+    this.historyCallCount += 1;
+    return {
+      code: '0',
+      msg: '',
+      data: [],
+      hasMore: true
+    };
+  }
+}
+
+function extraRootHistoryProbe(
+  exchangeId: 'bitget' | 'okx'
+): ExtraRootHistoryProbe {
+  if (exchangeId === 'bitget') {
+    const client = new ExtraRootBitgetHistoryClient();
+    return {
+      source: new BitgetFundingRateSource(client),
+      historyCalls: () => client.historyCallCount
+    };
+  }
+  const client = new ExtraRootOkxHistoryClient();
+  return {
+    source: new OkxFundingRateSource(client),
+    historyCalls: () => client.historyCallCount
+  };
+}
+
+for (const actualSourceCase of [
+  { name: 'Bitget', market: BITGET_MARKET },
+  { name: 'OKX', market: OKX_MARKET }
+] as const) {
+  test(`${actualSourceCase.name} coverage rejects an extra-root empty page without success progress`, async (t) => {
+    const { database, repository: target } = setupRepository(t, [actualSourceCase.market]);
+    const repository = new ObservedFundingRateRepository(target);
+    const lease = startCoverage(repository, actualSourceCase.market);
+    const probe = extraRootHistoryProbe(actualSourceCase.market.exchangeId);
+    const executor = new FakeFundingRequestExecutor();
+    const events = new RecordingEventSink();
+    const task = coverageTask(probe.source, repository, executor, lease, events);
+
+    assert.equal(await task.runNextPage(), 'done');
+
+    assert.equal(probe.historyCalls(), 1);
+    assert.equal(executor.calls.length, 1);
+    assertCoverageFailure(
+      target,
+      actualSourceCase.market,
+      'SOURCE_RESPONSE_INVALID'
+    );
+    const state = stateFor(target, actualSourceCase.market);
+    assert.equal(state.lastCaughtUpGeneration, null);
+    assert.equal(state.lastExhaustedAt, null);
+    assert.equal(state.lastExhaustionEvidenceJson, null);
+    assert.equal(repository.coverageCommits.length, 0);
+    assert.equal(repository.coverageCompletions.length, 0);
+    assert.equal(repository.coverageFailures.length, 1);
+    assert.equal(target.listHistory(actualSourceCase.market).length, 0);
+    const persisted = JSON.parse(persistenceSnapshot(database)) as {
+      readonly revisions: readonly unknown[];
+      readonly scans: readonly unknown[];
+    };
+    assert.equal(persisted.revisions.length, 0);
+    assert.equal(persisted.scans.length, 0);
+    assert.equal(events.events.some(({ event }) => (
+      event === 'funding_coverage_completed'
+    )), false);
+    assert.equal(events.events.some(({ event }) => (
+      event === 'funding_task_incomplete'
+    )), true);
+  });
+
+  test(`${actualSourceCase.name} incremental rejects an extra-root empty page without success progress`, async (t) => {
+    const { repository: target } = setupRepository(t, [actualSourceCase.market]);
+    seedCaughtUpHistory(
+      target,
+      actualSourceCase.market,
+      [fundingRecord(actualSourceCase.market, 70)]
+    );
+    const coverageBefore = coverageProof(stateFor(target, actualSourceCase.market));
+    const repository = new ObservedFundingRateRepository(target);
+    const lease = repository.startIncremental(actualSourceCase.market, STARTED_AT);
+    const probe = extraRootHistoryProbe(actualSourceCase.market.exchangeId);
+    const executor = new FakeFundingRequestExecutor();
+    const events = new RecordingEventSink();
+    const task = incrementalTask(
+      probe.source,
+      repository,
+      executor,
+      lease,
+      events
+    );
+
+    assert.equal(await task.runNextPage(), 'done');
+
+    assert.equal(probe.historyCalls(), 1);
+    assert.equal(executor.calls.length, 1);
+    const state = stateFor(target, actualSourceCase.market);
+    const expectedFailure = fundingTaskFailure('SOURCE_RESPONSE_INVALID');
+    assert.deepEqual({
+      status: state.incrementalStatus,
+      lastSuccessAt: state.incrementalLastSuccessAt,
+      errorCode: state.incrementalErrorCode,
+      errorSummary: state.incrementalErrorSummary
+    }, {
+      status: 'INCOMPLETE',
+      lastSuccessAt: null,
+      errorCode: expectedFailure.code,
+      errorSummary: expectedFailure.summary
+    });
+    assert.deepEqual(coverageProof(state), coverageBefore);
+    assert.equal(repository.incrementalCommits.length, 0);
+    assert.equal(repository.incrementalCompletions.length, 0);
+    assert.equal(repository.incrementalFailures.length, 1);
+    assert.deepEqual(
+      target.listHistory(actualSourceCase.market).map(
+        ({ fundingTimestampMs }) => fundingTimestampMs
+      ),
+      [70]
+    );
+    assert.equal(events.events.some(({ event }) => (
+      event === 'funding_incremental_completed'
+    )), false);
+    assert.equal(events.events.some(({ event }) => (
+      event === 'funding_task_incomplete'
+    )), true);
+  });
 }
 
 test('Bitget advances one page per run and completes only after two explicit empty pages', async (t) => {

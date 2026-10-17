@@ -884,9 +884,24 @@ function validatedOrderRequest(
   if (semantics.contract) {
     requiredKeys.push('positionSide', 'marginMode');
   }
-  const request = exactObject(value, requiredKeys, [], field);
+  const quoteBudgetAllowed = (
+    !semantics.hedge
+    && semantics.exchangeId === 'bitget'
+    && semantics.kind === 'spot'
+    && semantics.type === 'market'
+    && semantics.side === 'buy'
+  );
+  const request = exactObject(
+    value,
+    requiredKeys,
+    quoteBudgetAllowed ? ['quoteBudget'] : [],
+    field
+  );
   const baseQuantity = positiveDecimalString(request.baseQuantity, 10_000, `${field}.baseQuantity`);
-  if (compareDecimals(baseQuantity, strategy.effectiveBaseQuantity) > 0) {
+  if (
+    !semantics.hedge
+    && compareDecimals(baseQuantity, strategy.effectiveBaseQuantity) > 0
+  ) {
     throw validationFailure(`${field}.baseQuantity`, `<= strategy.effectiveBaseQuantity ${strategy.effectiveBaseQuantity}`, baseQuantity);
   }
   const result = {
@@ -905,6 +920,13 @@ function validatedOrderRequest(
     result.positionSide = matchingString(request.positionSide, 'SHORT', 16, `${field}.positionSide`);
     result.marginMode = matchingString(request.marginMode, preview.accountSettings.marginMode, 16, `${field}.marginMode`);
   }
+  if (request.quoteBudget !== undefined) {
+    result.quoteBudget = positiveDecimalString(
+      request.quoteBudget,
+      10_000,
+      `${field}.quoteBudget`
+    );
+  }
   return result;
 }
 
@@ -916,7 +938,26 @@ function validatedOrderSnapshot(
   exchangeOrderId,
   field
 ) {
-  const snapshot = exactObject(value, [
+  const quoteBasis = isRecord(value) && value.quantityBasis === 'quote';
+  const snapshot = exactObject(value, quoteBasis ? [
+    'exchangeId',
+    'exchangeOrderId',
+    'clientOrderId',
+    'symbol',
+    'kind',
+    'type',
+    'side',
+    'quantityBasis',
+    'requestedBaseQuantity',
+    'filledBaseQuantity',
+    'remainingBaseQuantity',
+    'requestedQuoteQuantity',
+    'filledQuoteQuantity',
+    'remainingQuoteQuantity',
+    'averagePrice',
+    'status',
+    'updatedAt'
+  ] : [
     'exchangeId',
     'exchangeOrderId',
     'clientOrderId',
@@ -934,24 +975,8 @@ function validatedOrderSnapshot(
   const status = requiredString(snapshot.status, 16, `${field}.status`);
   if (!snapshotStatuses.has(status)) throw validationFailure(`${field}.status`, '受支持的快照状态', status);
   if (status !== orderStatus) throw validationFailure(`${field}.status`, orderStatus, status);
-  const requestedBaseQuantity = positiveDecimalString(snapshot.requestedBaseQuantity, 10_000, `${field}.requestedBaseQuantity`);
-  if (compareDecimals(requestedBaseQuantity, request.baseQuantity) !== 0) {
-    throw validationFailure(`${field}.requestedBaseQuantity`, request.baseQuantity, requestedBaseQuantity);
-  }
   const filledBaseQuantity = nonNegativeDecimalString(snapshot.filledBaseQuantity, 10_000, `${field}.filledBaseQuantity`);
-  const remainingBaseQuantity = nonNegativeDecimalString(snapshot.remainingBaseQuantity, 10_000, `${field}.remainingBaseQuantity`);
-  if (
-    !decimalPartsEqual(
-      sumDecimalParts([filledBaseQuantity, remainingBaseQuantity]),
-      decimalParts(requestedBaseQuantity)
-    )
-  ) {
-    throw validationFailure(`${field}.filledBaseQuantity`, 'filledBaseQuantity + remainingBaseQuantity = requestedBaseQuantity', `${filledBaseQuantity} + ${remainingBaseQuantity} != ${requestedBaseQuantity}`);
-  }
-  const averagePrice = snapshot.averagePrice === null
-    ? null
-    : positiveDecimalString(snapshot.averagePrice, 10_000, `${field}.averagePrice`);
-  return {
+  const identity = {
     exchangeId: matchingString(snapshot.exchangeId, order.exchangeId, 128, `${field}.exchangeId`),
     exchangeOrderId: matchingString(snapshot.exchangeOrderId, exchangeOrderId, 256, `${field}.exchangeOrderId`),
     clientOrderId: matchingString(snapshot.clientOrderId, order.clientOrderId, 32, `${field}.clientOrderId`),
@@ -959,12 +984,86 @@ function validatedOrderSnapshot(
     kind: matchingString(snapshot.kind, request.kind, 16, `${field}.kind`),
     type: matchingString(snapshot.type, request.type, 16, `${field}.type`),
     side: matchingString(snapshot.side, request.side, 16, `${field}.side`),
+    status,
+    updatedAt: canonicalTimestamp(snapshot.updatedAt, `${field}.updatedAt`)
+  };
+  if (quoteBasis) {
+    if (
+      order.exchangeId !== 'bitget'
+      || request.kind !== 'spot'
+      || request.type !== 'market'
+      || request.side !== 'buy'
+    ) {
+      throw validationFailure(`${field}.quantityBasis`, 'Bitget 现货市价买入的报价币数量分支', `${order.exchangeId}/${request.kind}/${request.type}/${request.side}`);
+    }
+    if (snapshot.requestedBaseQuantity !== null) {
+      throw validationFailure(`${field}.requestedBaseQuantity`, 'null（报价币委托没有基础币委托量）', observedResponseValue(snapshot.requestedBaseQuantity));
+    }
+    if (snapshot.remainingBaseQuantity !== null) {
+      throw validationFailure(`${field}.remainingBaseQuantity`, 'null（报价币委托没有基础币剩余量）', observedResponseValue(snapshot.remainingBaseQuantity));
+    }
+    const requestedQuoteQuantity = positiveDecimalString(snapshot.requestedQuoteQuantity, 10_000, `${field}.requestedQuoteQuantity`);
+    const filledQuoteQuantity = nonNegativeDecimalString(snapshot.filledQuoteQuantity, 10_000, `${field}.filledQuoteQuantity`);
+    const remainingQuoteQuantity = nonNegativeDecimalString(snapshot.remainingQuoteQuantity, 10_000, `${field}.remainingQuoteQuantity`);
+    if (!decimalPartsEqual(
+      sumDecimalParts([filledQuoteQuantity, remainingQuoteQuantity]),
+      decimalParts(requestedQuoteQuantity)
+    )) {
+      throw validationFailure(`${field}.filledQuoteQuantity`, 'filledQuoteQuantity + remainingQuoteQuantity = requestedQuoteQuantity', `${filledQuoteQuantity} + ${remainingQuoteQuantity} != ${requestedQuoteQuantity}`);
+    }
+    if (
+      request.quoteBudget !== undefined
+      && compareDecimals(requestedQuoteQuantity, request.quoteBudget) !== 0
+    ) {
+      throw validationFailure(`${field}.requestedQuoteQuantity`, request.quoteBudget, requestedQuoteQuantity);
+    }
+    const hasBaseFill = compareDecimals(filledBaseQuantity, '0') > 0;
+    const hasQuoteFill = compareDecimals(filledQuoteQuantity, '0') > 0;
+    if (hasBaseFill !== hasQuoteFill) {
+      throw validationFailure(`${field}.filledBaseQuantity`, 'filledBaseQuantity 与 filledQuoteQuantity 同时为零或同时为正数', `${filledBaseQuantity} / ${filledQuoteQuantity}`);
+    }
+    const averagePrice = snapshot.averagePrice === null
+      ? null
+      : positiveDecimalString(snapshot.averagePrice, 10_000, `${field}.averagePrice`);
+    return {
+      ...identity,
+      quantityBasis: 'quote',
+      requestedBaseQuantity: null,
+      filledBaseQuantity,
+      remainingBaseQuantity: null,
+      requestedQuoteQuantity,
+      filledQuoteQuantity,
+      remainingQuoteQuantity,
+      averagePrice
+    };
+  }
+  if (request.quoteBudget !== undefined) {
+    throw validationFailure(
+      `${field}.quantityBasis`,
+      'quote（quoteBudget 请求必须使用报价币数量快照）',
+      'base'
+    );
+  }
+  const requestedBaseQuantity = positiveDecimalString(snapshot.requestedBaseQuantity, 10_000, `${field}.requestedBaseQuantity`);
+  if (compareDecimals(requestedBaseQuantity, request.baseQuantity) !== 0) {
+    throw validationFailure(`${field}.requestedBaseQuantity`, request.baseQuantity, requestedBaseQuantity);
+  }
+  const remainingBaseQuantity = nonNegativeDecimalString(snapshot.remainingBaseQuantity, 10_000, `${field}.remainingBaseQuantity`);
+  if (!decimalPartsEqual(
+    sumDecimalParts([filledBaseQuantity, remainingBaseQuantity]),
+    decimalParts(requestedBaseQuantity)
+  )) {
+    throw validationFailure(`${field}.filledBaseQuantity`, 'filledBaseQuantity + remainingBaseQuantity = requestedBaseQuantity', `${filledBaseQuantity} + ${remainingBaseQuantity} != ${requestedBaseQuantity}`);
+  }
+  const averagePrice = snapshot.averagePrice === null
+    ? null
+    : positiveDecimalString(snapshot.averagePrice, 10_000, `${field}.averagePrice`);
+  return {
+    ...identity,
     requestedBaseQuantity,
     filledBaseQuantity,
     remainingBaseQuantity,
-    averagePrice,
-    status,
-    updatedAt: canonicalTimestamp(snapshot.updatedAt, `${field}.updatedAt`)
+    averagePrice
   };
 }
 
@@ -981,7 +1080,7 @@ async function validatedOrder(value, strategy, preview, field) {
     'status',
     'createdAt',
     'updatedAt'
-  ], [], field);
+  ], ['submissionDisposition'], field);
   const id = requiredString(order.id, 36, `${field}.id`);
   if (
     !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
@@ -1009,6 +1108,18 @@ async function validatedOrder(value, strategy, preview, field) {
   const status = requiredString(order.status, 16, `${field}.status`);
   if (!orderStatuses.has(status)) {
     throw validationFailure(`${field}.status`, [...orderStatuses].join(', '), status);
+  }
+  let submissionDisposition;
+  if (Object.hasOwn(order, 'submissionDisposition')) {
+    submissionDisposition = matchingString(
+      order.submissionDisposition,
+      'DEFINITELY_NOT_SUBMITTED',
+      32,
+      `${field}.submissionDisposition`
+    );
+    if (status !== 'planned' || order.snapshot !== null || order.exchangeOrderId !== null) {
+      throw validationFailure(`${field}.submissionDisposition`, 'DEFINITELY_NOT_SUBMITTED 只对应 planned 且 snapshot、exchangeOrderId 为 null', `status=${status}, snapshot=${observedResponseValue(order.snapshot)}, exchangeOrderId=${observedResponseValue(order.exchangeOrderId)}`);
+    }
   }
   const createdAt = canonicalTimestamp(order.createdAt, `${field}.createdAt`);
   const updatedAt = canonicalTimestamp(order.updatedAt, `${field}.updatedAt`);
@@ -1045,6 +1156,7 @@ async function validatedOrder(value, strategy, preview, field) {
     request,
     snapshot,
     status,
+    submissionDisposition,
     createdAt,
     updatedAt
   };
@@ -1157,17 +1269,6 @@ function orderForRole(orders, role) {
   return orders.find((order) => order.role === role);
 }
 
-function isTrustedSequentialFirst(order) {
-  const snapshot = order?.snapshot;
-  return (
-    snapshot !== null
-    && snapshot !== undefined
-    && compareDecimals(snapshot.filledBaseQuantity, '0') > 0
-    && snapshot.averagePrice !== null
-    && (snapshot.status === 'closed' || snapshot.status === 'canceled')
-  );
-}
-
 function isReliableTerminalConcurrentMarket(order) {
   const snapshot = order?.snapshot;
   return (
@@ -1175,6 +1276,36 @@ function isReliableTerminalConcurrentMarket(order) {
     && snapshot !== undefined
     && (snapshot.status === 'closed' || snapshot.status === 'canceled')
   );
+}
+
+function gtcMatchesMarketProof(strategy, orders) {
+  const hedgeIndex = orders.findIndex((order) => order.role.endsWith('_HEDGE_GTC'));
+  if (hedgeIndex === -1) return true;
+  const hedge = orders[hedgeIndex];
+  const markets = orders.slice(0, hedgeIndex);
+  const requiredRoles = strategy.mode === 'CONCURRENT'
+    ? ['SPOT_MARKET', 'CONTRACT_MARKET']
+    : [strategy.mode === 'SPOT_FIRST' ? 'SPOT_MARKET' : 'CONTRACT_MARKET'];
+  if (
+    hedgeIndex !== orders.length - 1
+    || markets.length !== requiredRoles.length
+    || requiredRoles.some((role) => markets.filter((order) => order.role === role).length !== 1)
+  ) return false;
+  for (const market of markets) {
+    if (compareDecimals(market.request.baseQuantity, strategy.effectiveBaseQuantity) !== 0) return false;
+    if (market.submissionDisposition === 'DEFINITELY_NOT_SUBMITTED' && market.snapshot === null) continue;
+    if (market.snapshot === null || !['closed', 'canceled', 'rejected'].includes(market.snapshot.status)) return false;
+    if (compareDecimals(market.snapshot.filledBaseQuantity, '0') > 0 && market.snapshot.averagePrice === null) return false;
+  }
+  const spotFill = orderForRole(markets, 'SPOT_MARKET')?.snapshot?.filledBaseQuantity ?? '0';
+  const contractFill = orderForRole(markets, 'CONTRACT_MARKET')?.snapshot?.filledBaseQuantity ?? '0';
+  const comparison = compareDecimals(spotFill, contractFill);
+  return comparison !== 0
+    && hedge.role === (comparison > 0 ? 'CONTRACT_HEDGE_GTC' : 'SPOT_HEDGE_GTC')
+    && decimalPartsEqual(
+      absoluteDecimalDifference(decimalParts(spotFill), decimalParts(contractFill)),
+      decimalParts(hedge.request.baseQuantity)
+    );
 }
 
 function isPendingHedge(order) {
@@ -1199,6 +1330,7 @@ function isFullClosedHedge(order) {
 }
 
 function orderExecutionMatchesStrategy(strategy, orders, actualFills) {
+  if (!gtcMatchesMarketProof(strategy, orders)) return false;
   if (
     strategy.state === 'PENDING_CONFIRMATION'
     || strategy.state === 'PREFLIGHT_INVALIDATED'
@@ -1208,6 +1340,10 @@ function orderExecutionMatchesStrategy(strategy, orders, actualFills) {
   }
 
   const hedge = orders.find((order) => order.role.endsWith('_HEDGE_GTC'));
+  if (
+    hedge !== undefined
+    && orders.some((order) => order.role.endsWith('_MARKET') && !isReliableTerminalConcurrentMarket(order))
+  ) return false;
   if (
     strategy.state === 'WAITING_HEDGE'
     && (hedge === undefined || !isPendingHedge(hedge))
@@ -1229,64 +1365,19 @@ function orderExecutionMatchesStrategy(strategy, orders, actualFills) {
     return false;
   }
 
-  if (strategy.mode !== 'CONCURRENT') {
-    if (hedge === undefined) {
-      return true;
-    }
-    const firstRole = strategy.mode === 'CONTRACT_FIRST'
-      ? 'CONTRACT_MARKET'
-      : 'SPOT_MARKET';
-    const first = orderForRole(orders, firstRole);
-    return (
-      isTrustedSequentialFirst(first)
-      && compareDecimals(
-        hedge.request.baseQuantity,
-        first.snapshot.filledBaseQuantity
-      ) === 0
-    );
-  }
+  if (strategy.mode !== 'CONCURRENT' || hedge !== undefined) return true;
 
   const spot = orderForRole(orders, 'SPOT_MARKET');
   const contract = orderForRole(orders, 'CONTRACT_MARKET');
-  if (hedge === undefined) {
-    return (
-      strategy.state !== 'HEDGED'
-      || (
-        isReliableTerminalConcurrentMarket(spot)
-        && isReliableTerminalConcurrentMarket(contract)
-        && compareDecimals(
-          spot.snapshot.filledBaseQuantity,
-          contract.snapshot.filledBaseQuantity
-        ) === 0
-      )
-    );
-  }
-  if (
-    !isReliableTerminalConcurrentMarket(spot)
-    || !isReliableTerminalConcurrentMarket(contract)
-  ) {
-    return false;
-  }
-  const fillComparison = compareDecimals(
-    spot.snapshot.filledBaseQuantity,
-    contract.snapshot.filledBaseQuantity
-  );
-  if (fillComparison === 0) {
-    return false;
-  }
-  const expectedRole = fillComparison > 0
-    ? 'CONTRACT_HEDGE_GTC'
-    : 'SPOT_HEDGE_GTC';
-  const largerMarket = fillComparison > 0 ? spot : contract;
   return (
-    hedge.role === expectedRole
-    && largerMarket.snapshot.averagePrice !== null
-    && decimalPartsEqual(
-      absoluteDecimalDifference(
-        decimalParts(spot.snapshot.filledBaseQuantity),
-        decimalParts(contract.snapshot.filledBaseQuantity)
-      ),
-      decimalParts(hedge.request.baseQuantity)
+    strategy.state !== 'HEDGED'
+    || (
+      isReliableTerminalConcurrentMarket(spot)
+      && isReliableTerminalConcurrentMarket(contract)
+      && compareDecimals(
+        spot.snapshot.filledBaseQuantity,
+        contract.snapshot.filledBaseQuantity
+      ) === 0
     )
   );
 }
@@ -1417,6 +1508,22 @@ function renderOrderIds(id, orders) {
     const item = document.createElement('li');
     const exchangeOrderId = order.exchangeOrderId ?? '待交易所分配';
     item.textContent = `${exchangeOrderId}（client: ${order.clientOrderId}）`;
+    const quoteSnapshot = order.snapshot?.quantityBasis === 'quote' ? order.snapshot : null;
+    const quoteBudget = order.request.quoteBudget ?? quoteSnapshot?.requestedQuoteQuantity;
+    if (quoteBudget !== undefined) {
+      const budgetLabel = order.request.quoteBudget === undefined ? '远端预算' : '预算';
+      item.textContent += ` · 目标基础币 ${order.request.baseQuantity}`
+        + ` · ${budgetLabel} ${quoteBudget} USDT`
+        + ` · 实际基础币成交 ${quoteSnapshot?.filledBaseQuantity ?? '未知'}`
+        + ' · 基础币剩余量 未知';
+      if (quoteSnapshot !== null) {
+        item.textContent += ` · 已花费 ${quoteSnapshot.filledQuoteQuantity} USDT`
+          + ` · 未花费 ${quoteSnapshot.remainingQuoteQuantity} USDT`;
+      }
+    }
+    if (order.submissionDisposition === 'DEFINITELY_NOT_SUBMITTED') {
+      item.textContent += ' · 确认未提交';
+    }
     return item;
   });
   if (items.length === 0) {

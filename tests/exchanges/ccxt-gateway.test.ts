@@ -25,7 +25,6 @@ import type {
   OrderSnapshot
 } from '../../src/domain/types.js';
 import {
-  projectErrorEvidence,
   TradeOpsError,
   withErrorPhase,
   type ErrorCode,
@@ -228,6 +227,7 @@ class CcxtDouble implements CcxtExchangeLike {
   readonly closedOrderCalls: string[] = [];
   amountPrecisionResult: string | undefined;
   pricePrecisionResult: string | undefined;
+  costPrecisionResult: string | undefined;
   ticker: {
     ask?: number | string;
     bid?: number | string;
@@ -295,6 +295,12 @@ class CcxtDouble implements CcxtExchangeLike {
     const value = String(price);
     this.events.push(`priceToPrecision:${symbol}:${value}`);
     return this.pricePrecisionResult ?? value;
+  }
+
+  costToPrecision(symbol: string, cost: number): string {
+    const value = String(cost);
+    this.events.push(`costToPrecision:${symbol}:${value}`);
+    return this.costPrecisionResult ?? value;
   }
 
   async fetchBalance(
@@ -734,6 +740,40 @@ function spotMarketRequest(
     side,
     baseQuantity: '0.01',
     clientOrderId: 'clientorderid0000000000000000001'
+  };
+}
+
+function bitgetQuoteOrder(
+  overrides: Partial<CcxtOrder> = {},
+  rawOverrides: Record<string, unknown> = {}
+): CcxtOrder {
+  const order = ccxtOrder({
+    symbol: 'BTC/USDT',
+    type: 'market',
+    side: 'buy',
+    status: 'open',
+    ...overrides
+  });
+  const rawStatus = order.status === 'closed'
+    ? 'full_fill'
+    : order.status === 'canceled'
+      ? 'cancel'
+      : 'new';
+  return {
+    ...order,
+    info: {
+      symbol: 'BTCUSDT',
+      orderId: order.id,
+      clientOid: order.clientOrderId,
+      orderType: 'market',
+      side: 'buy',
+      status: rawStatus,
+      uTime: '1785024000000',
+      size: '600',
+      baseVolume: '0',
+      quoteVolume: '0',
+      ...rawOverrides
+    }
   };
 }
 
@@ -2449,8 +2489,8 @@ test('keeps price preparation failure unclassified before create', async () => {
   ccxt.ticker = {};
 
   await assert.rejects(
-    gateway.createOrder(spotMarketRequest()),
-    isNoOrderSubmittedWithReason('UNCLASSIFIED')
+    gateway.prepareOrder(spotMarketRequest()),
+    /finite positive ticker/u
   );
   assert.equal(ccxt.createCalls.length, 0);
 });
@@ -2466,15 +2506,9 @@ test('preserves the native pre-create failure through no-order-submitted evidenc
   ccxt.tickerError = nativeFailure;
 
   await assert.rejects(
-    gateway.createOrder(spotMarketRequest()),
+    gateway.prepareOrder(spotMarketRequest()),
     (error: unknown) => {
-      assert(error instanceof NoOrderSubmittedError);
-      assert.equal(error.reason, 'UNCLASSIFIED');
-      assert.equal(error.cause, nativeFailure);
-      const projected = JSON.stringify(projectErrorEvidence(error, [], false));
-      assert.match(projected, /synthetic ticker endpoint unavailable/u);
-      assert.match(projected, /synthetic socket reset/u);
-      assert.match(projected, /SYNTHETIC_TICKER_FAILURE/u);
+      assert.equal(error, nativeFailure);
       return true;
     }
   );
@@ -2561,10 +2595,11 @@ test('all failures before the CCXT create call use the safe no-order-submitted t
   await t.test('ticker lookup', async () => {
     const { gateway, ccxt } = makeGateway('bitget');
     ccxt.ticker = {};
-    await assertSafePreCallFailure(
-      () => gateway.createOrder(spotMarketRequest()),
-      ccxt
+    await assert.rejects(
+      gateway.prepareOrder(spotMarketRequest()),
+      /finite positive ticker/u
     );
+    assert.equal(ccxt.createCalls.length, 0);
   });
 });
 
@@ -2791,8 +2826,8 @@ test('blocks a Bitget spot market buy below quote minimum using its conversion a
   ccxt.ticker = { ask: 60000, last: 80000 };
 
   await assert.rejects(
-    gateway.createOrder(spotMarketRequest()),
-    isNoOrderSubmitted
+    gateway.prepareOrder(spotMarketRequest()),
+    /quote budget below minimum/u
   );
   assert.equal(ccxt.createCalls.length, 0);
 });
@@ -2834,10 +2869,10 @@ test('uses ask for market-buy quote validation without forwarding a fill price',
     average: undefined
   });
 
-  const snapshot = await gateway.createOrder(spotMarketRequest());
+  const receipt = await gateway.createOrder(spotMarketRequest());
 
   assert.equal(ccxt.createCalls[0]?.price, undefined);
-  assert.equal(snapshot.averagePrice, null);
+  assert.equal(receipt.exchangeOrderId, 'exchange-order-1');
   assert(ccxt.events.includes('fetchTicker:BTC/USDT'));
 });
 
@@ -2901,10 +2936,9 @@ test('blocks a constrained market order when no usable quote is available', asyn
   assert.equal(ccxt.createCalls.length, 0);
 });
 
-test('Bitget spot market buy uses a fresh ask as conversion price', async () => {
+test('Bitget spot market buy prepares its quote budget then submits that exact budget', async () => {
   const { gateway, ccxt } = makeGateway('bitget');
   ccxt.ticker = { ask: '60001.19', last: '60000' };
-  ccxt.pricePrecisionResult = '60001.1';
   ccxt.createResult = ccxtOrder({
     symbol: 'BTC/USDT',
     type: 'market',
@@ -2916,7 +2950,7 @@ test('Bitget spot market buy uses a fresh ask as conversion price', async () => 
     status: 'open'
   });
 
-  const snapshot = await gateway.createOrder({
+  const prepared = await gateway.prepareOrder({
     symbol: 'BTC/USDT',
     kind: 'spot',
     type: 'market',
@@ -2924,16 +2958,23 @@ test('Bitget spot market buy uses a fresh ask as conversion price', async () => 
     baseQuantity: '0.01',
     clientOrderId: 'clientorderid0000000000000000001'
   });
+  const receipt = await gateway.createOrder(prepared);
 
-  assert.equal(ccxt.createCalls[0]?.amount, '0.01');
-  assert.equal(ccxt.createCalls[0]?.price, '60001.1');
-  assert.equal(snapshot.averagePrice, null);
-  assert.deepEqual(ccxt.events.slice(-4), [
-    'amountToPrecision:BTC/USDT:0.01',
-    'fetchTicker:BTC/USDT',
-    'priceToPrecision:BTC/USDT:60001.19',
-    'createOrder:BTC/USDT'
-  ]);
+  assert.equal(prepared.quoteBudget, '600.0119');
+  assert.deepEqual(receipt, {
+    exchangeId: 'bitget',
+    exchangeOrderId: 'exchange-order-1',
+    clientOrderId: 'clientorderid0000000000000000001',
+    symbol: 'BTC/USDT', kind: 'spot', type: 'market', side: 'buy'
+  });
+  assert.equal(ccxt.createCalls[0]?.amount, '600.0119');
+  assert.equal(ccxt.createCalls[0]?.price, undefined);
+  assert.equal(
+    ccxt.createCalls[0]?.params.createMarketBuyOrderRequiresPrice,
+    false
+  );
+  assert(ccxt.events.includes('fetchTicker:BTC/USDT'));
+  assert(ccxt.events.includes('costToPrecision:BTC/USDT:600.0119'));
 });
 
 test('Bitget spot market buy falls back to last when ask is unavailable', async () => {
@@ -2945,7 +2986,7 @@ test('Bitget spot market buy falls back to last when ask is unavailable', async 
     remaining: 0.01
   });
 
-  await gateway.createOrder({
+  const prepared = await gateway.prepareOrder({
     symbol: 'BTC/USDT',
     kind: 'spot',
     type: 'market',
@@ -2953,8 +2994,11 @@ test('Bitget spot market buy falls back to last when ask is unavailable', async 
     baseQuantity: '0.01',
     clientOrderId: 'clientorderid0000000000000000001'
   });
+  await gateway.createOrder(prepared);
 
-  assert.equal(ccxt.createCalls[0]?.price, '59999');
+  assert.equal(prepared.quoteBudget, '599.99');
+  assert.equal(ccxt.createCalls[0]?.amount, '599.99');
+  assert.equal(ccxt.createCalls[0]?.price, undefined);
 });
 
 test('Bitget reports both rejected ticker candidates before create', async () => {
@@ -2965,13 +3009,11 @@ test('Bitget reports both rejected ticker candidates before create', async () =>
   };
 
   await assert.rejects(
-    gateway.createOrder(spotMarketRequest()),
+    gateway.prepareOrder(spotMarketRequest()),
     (error: unknown) => {
-      assert(error instanceof NoOrderSubmittedError);
-      assert.equal(error.reason, 'UNCLASSIFIED');
-      assert(error.cause instanceof Error);
-      assert.match(error.cause.message, /ask.*invalid-ask-sentinel/u);
-      assert.match(error.cause.message, /last.*invalid-last-sentinel/u);
+      assert(error instanceof Error);
+      assert.match(error.message, /ask.*invalid-ask-sentinel/u);
+      assert.match(error.message, /last.*invalid-last-sentinel/u);
       return true;
     }
   );
@@ -2984,13 +3026,11 @@ test('Bitget reports the rejected formatted conversion price before create', asy
   ccxt.pricePrecisionResult = 'invalid-formatted-price-sentinel';
 
   await assert.rejects(
-    gateway.createOrder(spotMarketRequest()),
+    gateway.prepareOrder(spotMarketRequest()),
     (error: unknown) => {
-      assert(error instanceof NoOrderSubmittedError);
-      assert.equal(error.reason, 'UNCLASSIFIED');
-      assert(error.cause instanceof Error);
+      assert(error instanceof Error);
       assert.match(
-        error.cause.message,
+        error.message,
         /formatted.*invalid-formatted-price-sentinel/u
       );
       return true;
@@ -3009,7 +3049,7 @@ for (const ticker of [
     ccxt.ticker = ticker;
 
     await assert.rejects(
-      gateway.createOrder({
+      gateway.prepareOrder({
         symbol: 'BTC/USDT',
         kind: 'spot',
         type: 'market',
@@ -3017,7 +3057,7 @@ for (const ticker of [
         baseQuantity: '0.01',
         clientOrderId: 'clientorderid0000000000000000001'
       }),
-      isNoOrderSubmitted
+      /finite positive ticker/u
     );
     assert.equal(ccxt.createCalls.length, 0);
   });
@@ -3163,6 +3203,13 @@ test('reports exact create snapshot evidence without a second submission', async
       actual: '0.02'
     },
     {
+      name: 'delegated requested quantity',
+      response: { amount: '0.02', filled: undefined, remaining: undefined },
+      field: /requested/iu,
+      expected: '0.01',
+      actual: '0.02'
+    },
+    {
       name: 'filled quantity',
       response: { amount: '0.01', filled: '0.011', remaining: '0' },
       field: /filled/iu,
@@ -3201,6 +3248,29 @@ test('reports exact create snapshot evidence without a second submission', async
   }
 });
 
+test('rejects a conflicting Bitget raw receipt identity without treating it as a snapshot', async () => {
+  const { gateway, ccxt } = makeGateway('bitget');
+  const request = await gateway.prepareOrder({
+    ...spotMarketRequest(),
+    quoteBudget: '600'
+  });
+  ccxt.createResult = bitgetQuoteOrder({}, {
+    clientOid: 'unexpected-client-order-id'
+  });
+
+  await assert.rejects(
+    gateway.createOrder(request),
+    hasVisibleOrderEvidence(
+      /clientOid/iu,
+      request.clientOrderId,
+      'unexpected-client-order-id',
+      { submitted: true }
+    )
+  );
+  assert.equal(ccxt.createCalls.length, 1);
+  assert.equal(ccxt.fetchOrderCalls.length, 0);
+});
+
 for (const [exchangeId, kind, expectedParams] of [
   ['bitget', 'spot', { type: 'spot' }],
   ['bitget', 'swap', {
@@ -3228,7 +3298,8 @@ test('reads Bitget margin, position mode, and short leverage without changing th
   ccxt.leverage = {
     info: {
       marginMode: 'isolated',
-      posMode: 'hedge_mode'
+      posMode: 'hedge_mode',
+      isolatedShortLever: 3
     },
     symbol: 'BTC/USDT:USDT',
     marginMode: 'isolated',
@@ -3413,7 +3484,7 @@ for (const scenario of [
     context.contractCcxt.leverage = {
       symbol: 'BTC/USDT:USDT', marginMode: 'cross', shortLeverage: 3,
       [scenario.field]: scenario.value,
-      info: [{ instId: 'BTC-USDT-SWAP', mgnMode: 'cross', posSide: 'net', lever: 'RAW-LEVER', password: 'OMIT-SECRET' }]
+      info: [{ instId: 'BTC-USDT-SWAP', mgnMode: 'cross', posSide: 'net', lever: '3', password: 'OMIT-SECRET' }]
     };
     await assert.rejects(context.service.run(preflightInput), (error: unknown) => {
       const detail = publicErrorDetail(error, []);
@@ -3422,7 +3493,7 @@ for (const scenario of [
       assert.match(detail?.message ?? '', /BTC\/USDT/);
       if (scenario.field === 'shortLeverage') {
         assert.match(detail?.message ?? '', /shortLeverage/);
-        assert.match(detail?.message ?? '', /RAW-LEVER/);
+        assert.match(detail?.message ?? '', /info\.0\.lever.*string "3"/);
       }
       assert.doesNotMatch(JSON.stringify(detail), /OMIT-SECRET/);
       return true;
@@ -3671,7 +3742,13 @@ for (const scenario of [
   { name: 'missing margin', leverage: { info: { posMode: 'hedge_mode' }, shortLeverage: 3 }, code: 'ACCOUNT_MARGIN_MODE_MISMATCH', fragment: 'undefined' },
   ...[undefined, null, '', 'bad-leverage', 0, -1, Number.NaN, Infinity].map((value) => ({
     name: `leverage ${String(value)}`,
-    leverage: { info: { posMode: 'hedge_mode' }, marginMode: 'cross', shortLeverage: value },
+    leverage: {
+      info: {
+        posMode: 'hedge_mode', marginMode: 'crossed',
+        crossedMarginLeverage: value
+      },
+      marginMode: 'cross', shortLeverage: value
+    },
     code: 'ACCOUNT_LEVERAGE_MISMATCH', fragment: value === '' ? 'string ""' : String(value)
   }))
 ]) {
@@ -3932,37 +4009,38 @@ test('order snapshot status maps rejected and unknown CCXT statuses without losi
   }
 });
 
-test('derives Bitget spot actual average from execution cost instead of submission conversion price', async () => {
+test('derives Bitget spot actual average from Classic quote and base execution volumes', async () => {
   const { gateway, ccxt } = makeGateway('bitget');
-  ccxt.ticker = { ask: '70000', last: '69000' };
-  const result = ccxtOrder({
+  ccxt.fetchOrderResult = bitgetQuoteOrder({
     id: 'spot-market-cost',
-    clientOrderId: 'clientorderid0000000000000000001',
-    symbol: 'BTC/USDT',
-    type: 'market',
-    side: 'buy',
     amount: '0.01',
     filled: '0.01',
     remaining: '0',
-    average: undefined,
-    cost: '600.01234567890123456789',
     status: 'closed'
+  }, {
+    status: 'full_fill',
+    size: '600.01234567890123456789',
+    baseVolume: '0.01',
+    quoteVolume: '600.01234567890123456789'
   });
-  result.average = null as never;
-  ccxt.createResult = result;
+  const snapshot = await gateway.fetchOrder(
+    'spot-market-cost', 'BTC/USDT', 'spot'
+  );
 
-  const request = spotRequest({ type: 'market' });
-  delete request.price;
-  const snapshot = await gateway.createOrder(request);
-
+  assert.equal(snapshot.quantityBasis, 'quote');
+  if (snapshot.quantityBasis !== 'quote') assert.fail('expected quote snapshot');
   assert.equal(snapshot.averagePrice, '60001.234567890123456789');
-  assert.equal(ccxt.createCalls[0]?.price, '70000');
-  assert.notEqual(snapshot.averagePrice, ccxt.createCalls[0]?.price);
+  assert.equal(snapshot.requestedQuoteQuantity, '600.01234567890123456789');
+  assert.equal(snapshot.filledQuoteQuantity, '600.01234567890123456789');
+  assert.equal(snapshot.remainingQuoteQuantity, '0');
+  assert.equal(snapshot.requestedBaseQuantity, null);
+  assert.equal(snapshot.remainingBaseQuantity, null);
+  assert.equal(ccxt.createCalls.length, 0);
 });
 
 test('derives USDT-linear swap actual average using contract-size-adjusted filled base', async () => {
   const { gateway, ccxt } = makeGateway('okx');
-  ccxt.createResult = ccxtOrder({
+  ccxt.fetchOrderResult = ccxtOrder({
     id: 'swap-market-cost',
     clientOrderId: 'clientorderid0000000000000000001',
     symbol: 'BTC/USDT:USDT',
@@ -3976,20 +4054,17 @@ test('derives USDT-linear swap actual average using contract-size-adjusted fille
     status: 'canceled'
   });
 
-  const request = swapRequest({
-    type: 'market',
-    positionSide: 'SHORT'
-  });
-  delete request.price;
-  const snapshot = await gateway.createOrder(request);
+  const snapshot = await gateway.fetchOrder(
+    'swap-market-cost', 'BTC/USDT', 'swap'
+  );
 
   assert.equal(snapshot.filledBaseQuantity, '0.004');
   assert.equal(snapshot.averagePrice, '60001');
 });
 
 test('derives an exact weighted actual average from complete identity-consistent trades', async () => {
-  const { gateway, ccxt } = makeGateway('bitget');
-  ccxt.createResult = ccxtOrder({
+  const { gateway, ccxt } = makeGateway('okx');
+  ccxt.fetchOrderResult = ccxtOrder({
     id: 'spot-market-trades',
     clientOrderId: 'clientorderid0000000000000000001',
     symbol: 'BTC/USDT',
@@ -4018,9 +4093,9 @@ test('derives an exact weighted actual average from complete identity-consistent
     ]
   });
 
-  const request = spotRequest({ type: 'market' });
-  delete request.price;
-  const snapshot = await gateway.createOrder(request);
+  const snapshot = await gateway.fetchOrder(
+    'spot-market-trades', 'BTC/USDT', 'spot'
+  );
 
   assert.equal(snapshot.averagePrice, '60001.23456789012345679');
 });
@@ -4045,8 +4120,8 @@ test('treats zero average as unavailable and derives the actual average from rel
     }, '60002']
   ] as const) {
     await t.test(name, async () => {
-      const { gateway, ccxt } = makeGateway('bitget');
-      ccxt.createResult = ccxtOrder({
+      const { gateway, ccxt } = makeGateway('okx');
+      ccxt.fetchOrderResult = ccxtOrder({
         id: 'spot-market-zero-average',
         clientOrderId: 'clientorderid0000000000000000001',
         symbol: 'BTC/USDT',
@@ -4060,9 +4135,9 @@ test('treats zero average as unavailable and derives the actual average from rel
         trades: [...structuredClone(order.trades)] as unknown[]
       });
 
-      const request = spotRequest({ type: 'market' });
-      delete request.price;
-      const snapshot = await gateway.createOrder(request);
+      const snapshot = await gateway.fetchOrder(
+        'spot-market-zero-average', 'BTC/USDT', 'spot'
+      );
 
       assert.equal(snapshot.averagePrice, expected);
     });
@@ -4070,8 +4145,8 @@ test('treats zero average as unavailable and derives the actual average from rel
 });
 
 test('preserves a missing actual average when zero sentinel has no reliable fallback', async () => {
-  const { gateway, ccxt } = makeGateway('bitget');
-  ccxt.createResult = ccxtOrder({
+  const { gateway, ccxt } = makeGateway('okx');
+  ccxt.fetchOrderResult = ccxtOrder({
     symbol: 'BTC/USDT',
     type: 'market',
     side: 'buy',
@@ -4084,9 +4159,9 @@ test('preserves a missing actual average when zero sentinel has no reliable fall
     status: 'closed'
   });
 
-  const request = spotRequest({ type: 'market' });
-  delete request.price;
-  const snapshot = await gateway.createOrder(request);
+  const snapshot = await gateway.fetchOrder(
+    'exchange-order-1', 'BTC/USDT', 'spot'
+  );
 
   assert.equal(snapshot.averagePrice, null);
 });
@@ -4094,8 +4169,8 @@ test('preserves a missing actual average when zero sentinel has no reliable fall
 test('rejects negative or non-numeric average instead of falling back', async (t) => {
   for (const average of [-1, 'not-a-decimal'] as const) {
     await t.test(String(average), async () => {
-      const { gateway, ccxt } = makeGateway('bitget');
-      ccxt.createResult = ccxtOrder({
+      const { gateway, ccxt } = makeGateway('okx');
+      ccxt.fetchOrderResult = ccxtOrder({
         symbol: 'BTC/USDT',
         type: 'market',
         side: 'buy',
@@ -4107,10 +4182,8 @@ test('rejects negative or non-numeric average instead of falling back', async (t
         status: 'closed'
       });
 
-      const request = spotRequest({ type: 'market' });
-      delete request.price;
       await assert.rejects(
-        gateway.createOrder(request),
+        gateway.fetchOrder('exchange-order-1', 'BTC/USDT', 'spot'),
         /average price/
       );
     });
@@ -4142,8 +4215,8 @@ test('leaves actual average missing for incomplete or identity-mismatched trades
     }]]
   ] as const) {
     await t.test(name, async () => {
-      const { gateway, ccxt } = makeGateway('bitget');
-      ccxt.createResult = ccxtOrder({
+      const { gateway, ccxt } = makeGateway('okx');
+      ccxt.fetchOrderResult = ccxtOrder({
         id: 'spot-market-trades',
         clientOrderId: 'clientorderid0000000000000000001',
         symbol: 'BTC/USDT',
@@ -4157,9 +4230,9 @@ test('leaves actual average missing for incomplete or identity-mismatched trades
         trades: [...structuredClone(trades)] as unknown[]
       });
 
-      const request = spotRequest({ type: 'market' });
-      delete request.price;
-      const snapshot = await gateway.createOrder(request);
+      const snapshot = await gateway.fetchOrder(
+        'spot-market-trades', 'BTC/USDT', 'spot'
+      );
 
       assert.equal(snapshot.averagePrice, null);
     });

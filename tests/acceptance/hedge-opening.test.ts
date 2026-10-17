@@ -1,3 +1,4 @@
+import type { BaseOrderSnapshot } from '../../src/domain/types.js';
 /// <reference types="node" />
 
 import assert from 'node:assert/strict';
@@ -71,6 +72,8 @@ async function loadConfirmationModule(): Promise<ConfirmationModule> {
   }
 }
 
+// Generic restart cases use base-quantity OKX spot. Bitget quote-budget
+// behavior is exercised end to end in quote-budget.test.ts.
 const SYMBOL = 'BTC/USDT';
 const LOCAL_HEADERS = {
   host: '127.0.0.1:3000',
@@ -90,7 +93,7 @@ const ENV = {
 } as const;
 
 function market(
-  exchangeId: 'bitget' | 'okx',
+  exchangeId: 'okx' | 'bitget',
   kind: MarketKind
 ): MarketRules {
   return {
@@ -112,12 +115,12 @@ function market(
 function snapshot(
   strategyId: string,
   role: OrderRole,
-  overrides: Partial<OrderSnapshot>
-): OrderSnapshot {
+  overrides: Partial<BaseOrderSnapshot>
+): BaseOrderSnapshot {
   const spot = role.startsWith('SPOT');
   const limit = role.endsWith('GTC');
   return {
-    exchangeId: spot ? 'bitget' : 'okx',
+    exchangeId: spot ? 'okx' : 'bitget',
     exchangeOrderId: `${role.toLowerCase()}-1`,
     clientOrderId: makeClientOrderId(strategyId, role),
     symbol: SYMBOL,
@@ -181,14 +184,14 @@ function recoveryRequest(
 
 function recoveryPreflight(): PreflightResult {
   return {
-    spotExchangeId: 'bitget',
-    contractExchangeId: 'okx',
+    spotExchangeId: 'okx',
+    contractExchangeId: 'bitget',
     symbol: SYMBOL,
     requestedBaseQuantity: '1',
     effectiveBaseQuantity: '1',
     mode: 'CONCURRENT',
-    spotMarket: market('bitget', 'spot'),
-    contractMarket: market('okx', 'swap'),
+    spotMarket: market('okx', 'spot'),
+    contractMarket: market('bitget', 'swap'),
     accountSettings: {
       marginMode: 'cross',
       positionMode: 'hedged',
@@ -224,10 +227,10 @@ test(
   async (t) => {
     const directory = await mkdtemp(join(tmpdir(), 'trade-ops-acceptance-'));
     const databasePath = join(directory, 'trade-ops.sqlite');
-    const spot = new FakeExchangeGateway('bitget');
-    const contract = new FakeExchangeGateway('okx');
-    spot.markets.set(`spot:${SYMBOL}`, market('bitget', 'spot'));
-    contract.markets.set(`swap:${SYMBOL}`, market('okx', 'swap'));
+    const spot = new FakeExchangeGateway('okx');
+    const contract = new FakeExchangeGateway('bitget');
+    spot.markets.set(`spot:${SYMBOL}`, market('okx', 'spot'));
+    contract.markets.set(`swap:${SYMBOL}`, market('bitget', 'swap'));
     spot.lastPrices.set(`spot:${SYMBOL}`, '60000');
     contract.lastPrices.set(`swap:${SYMBOL}`, '60010');
     spot.quantizedPrices.set(`spot:${SYMBOL}`, '60010');
@@ -237,7 +240,7 @@ test(
       leverage: '2'
     };
     const gatewayFactory = (exchangeId: string) => (
-      exchangeId === 'bitget' ? spot : contract
+      exchangeId === 'okx' ? spot : contract
     );
     const compositionOptions = {
       env: {
@@ -266,8 +269,8 @@ test(
       url: '/api/hedges/preflight',
       headers: LOCAL_HEADERS,
       payload: {
-        spotExchangeId: 'bitget',
-        contractExchangeId: 'okx',
+        spotExchangeId: 'okx',
+        contractExchangeId: 'bitget',
         symbol: SYMBOL,
         requestedBaseQuantity: '1',
         mode: 'CONTRACT_FIRST'
@@ -602,12 +605,12 @@ for (const testCase of RESTART_GTC_CASES) {
     const restartedRepository = new SqliteStrategyRepository(
       restartedDatabase
     );
-    const restartedSpot = new FakeExchangeGateway('bitget');
-    const restartedContract = new FakeExchangeGateway('okx');
-    restartedSpot.markets.set(`spot:${SYMBOL}`, market('bitget', 'spot'));
+    const restartedSpot = new FakeExchangeGateway('okx');
+    const restartedContract = new FakeExchangeGateway('bitget');
+    restartedSpot.markets.set(`spot:${SYMBOL}`, market('okx', 'spot'));
     restartedContract.markets.set(
       `swap:${SYMBOL}`,
-      market('okx', 'swap')
+      market('bitget', 'swap')
     );
     restartedSpot.fetchResults.set('spot-market-restart', [snapshot(
       strategyId,
@@ -646,8 +649,8 @@ for (const testCase of RESTART_GTC_CASES) {
       )]);
     }
     const registry = new ExchangeRegistry(new Map([
-      ['bitget', restartedSpot],
-      ['okx', restartedContract]
+      ['okx', restartedSpot],
+      ['bitget', restartedContract]
     ]));
     const restartedTradeEvents: TradeEvent[] = [];
     const reconciliation = new HedgeReconciliation(
@@ -694,10 +697,10 @@ test(
   async (t) => {
     const directory = await mkdtemp(join(tmpdir(), 'trade-ops-resume-'));
     const databasePath = join(directory, 'trade-ops.sqlite');
-    const spot = new FakeExchangeGateway('bitget');
-    const contract = new FakeExchangeGateway('okx');
-    spot.markets.set(`spot:${SYMBOL}`, market('bitget', 'spot'));
-    contract.markets.set(`swap:${SYMBOL}`, market('okx', 'swap'));
+    const spot = new FakeExchangeGateway('okx');
+    const contract = new FakeExchangeGateway('bitget');
+    spot.markets.set(`spot:${SYMBOL}`, market('okx', 'spot'));
+    contract.markets.set(`swap:${SYMBOL}`, market('bitget', 'swap'));
     spot.lastPrices.set(`spot:${SYMBOL}`, '60000');
     contract.lastPrices.set(`swap:${SYMBOL}`, '60010');
     spot.quantizedPrices.set(`spot:${SYMBOL}`, '60010');
@@ -707,7 +710,7 @@ test(
         TRADING_DATABASE_PATH: databasePath
       },
       gatewayFactory: (exchangeId: string) => (
-        exchangeId === 'bitget' ? spot : contract
+        exchangeId === 'okx' ? spot : contract
       ),
       clock: () => new Date('2026-07-31T07:59:00.000Z'),
       logger: false as const
@@ -730,8 +733,8 @@ test(
       url: '/api/hedges/preflight',
       headers: LOCAL_HEADERS,
       payload: {
-        spotExchangeId: 'bitget',
-        contractExchangeId: 'okx',
+        spotExchangeId: 'okx',
+        contractExchangeId: 'bitget',
         symbol: SYMBOL,
         requestedBaseQuantity: '1',
         mode: 'CONTRACT_FIRST'
@@ -876,10 +879,10 @@ test(
       [created.id]
     );
 
-    const spot = new FakeExchangeGateway('bitget');
-    const contract = new FakeExchangeGateway('okx');
-    spot.markets.set(`spot:${SYMBOL}`, market('bitget', 'spot'));
-    contract.markets.set(`swap:${SYMBOL}`, market('okx', 'swap'));
+    const spot = new FakeExchangeGateway('okx');
+    const contract = new FakeExchangeGateway('bitget');
+    spot.markets.set(`spot:${SYMBOL}`, market('okx', 'spot'));
+    contract.markets.set(`swap:${SYMBOL}`, market('bitget', 'swap'));
     contract.accountSettings = { ...original.accountSettings };
     spot.createResults.push(snapshot(created.id, 'SPOT_MARKET', {
       exchangeOrderId: 'spot-confirm-restart',
@@ -898,8 +901,8 @@ test(
       status: 'closed'
     }));
     const registry = new ExchangeRegistry(new Map([
-      ['bitget', spot],
-      ['okx', contract]
+      ['okx', spot],
+      ['bitget', contract]
     ]));
     const reconciliation = new HedgeReconciliation(registry, repository);
     const coordinator = new HedgeCoordinator(

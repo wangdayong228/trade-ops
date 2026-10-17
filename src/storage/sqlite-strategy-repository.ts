@@ -215,7 +215,8 @@ const REQUEST_OPTIONAL_KEYS = new Set([
   'price',
   'timeInForce',
   'positionSide',
-  'marginMode'
+  'marginMode',
+  'quoteBudget'
 ]);
 const SNAPSHOT_KEYS = new Set([
   'exchangeId',
@@ -232,6 +233,7 @@ const SNAPSHOT_KEYS = new Set([
   'status',
   'updatedAt'
 ]);
+const QUOTE_SNAPSHOT_KEYS = new Set([...SNAPSHOT_KEYS, 'quantityBasis', 'requestedQuoteQuantity', 'filledQuoteQuantity', 'remainingQuoteQuantity']);
 const MAX_EXACT_DECIMAL_PRECISION = 1_000_000;
 const STORAGE_DECIMAL_MIN_EXPONENT = -9_000_000_000_000_000;
 const STORAGE_DECIMAL_MAX_EXPONENT = 9_000_000_000_000_000;
@@ -782,6 +784,9 @@ function publicOrderRequest(value: unknown, context: string): OrderRequest {
       128
     )
   };
+  if (Object.prototype.hasOwnProperty.call(object, 'quoteBudget')) {
+    request.quoteBudget = decimalValue(object.quoteBudget, `${context} quote budget`, false);
+  }
   if (Object.prototype.hasOwnProperty.call(object, 'price')) {
     request.price = decimalValue(object.price, `${context} price`, false);
   }
@@ -923,11 +928,18 @@ function validatedRequestForRole(
     return invalid(prefix, `spot request cannot contain contract fields; actual positionSide=${diagnosticValue(request.positionSide)}, marginMode=${diagnosticValue(request.marginMode)}`);
   }
   if (
-    new StorageDecimal(request.baseQuantity).gt(
+    !isHedge && new StorageDecimal(request.baseQuantity).gt(
       strategy.effectiveBaseQuantity
     )
   ) {
     return invalid(prefix, `request quantity exceeds strategy quantity; expected at most ${strategy.effectiveBaseQuantity}; actual ${request.baseQuantity}`);
+  }
+  const isQuoteBuy = expected.exchangeId === 'bitget' && role === 'SPOT_MARKET';
+  if (request.quoteBudget !== undefined && !isQuoteBuy) {
+    return invalid(prefix, `quote budget requires Bitget spot market buy; actual exchange=${expected.exchangeId}, role=${role}`);
+  }
+  if (!persisted && isQuoteBuy && request.quoteBudget === undefined) {
+    return invalid(prefix, 'quote budget: expected prepared positive quote budget; actual missing');
   }
   if (request.clientOrderId !== makeClientOrderId(strategy.id, role)) {
     return invalid(prefix, `client order id does not match saved role ${role}; expected ${makeClientOrderId(strategy.id, role)}; actual ${request.clientOrderId}`);
@@ -935,57 +947,77 @@ function validatedRequestForRole(
   return { role, exchangeId: expected.exchangeId, request };
 }
 
+function validateGtcMarketProof(
+  strategy: Readonly<StrategyRecord>,
+  role: OrderRole,
+  request: Readonly<OrderRequest>,
+  priorOrders: readonly StrategyOrderRecord[],
+  context: string
+): void {
+  const required = strategy.mode === 'CONCURRENT' ? ['SPOT_MARKET', 'CONTRACT_MARKET']
+    : [strategy.mode === 'SPOT_FIRST' ? 'SPOT_MARKET' : 'CONTRACT_MARKET'];
+  if (priorOrders.length !== required.length || required.some((requiredRole) => priorOrders.filter(({ role }) => role === requiredRole).length !== 1)) {
+    return invalid(context, `GTC requires complete market roles and no existing hedge; expected ${required.join(',')}; actual ${priorOrders.map(({ role }) => role).join(',')}`);
+  }
+  let spotFill = '0';
+  let contractFill = '0';
+  for (const order of priorOrders) {
+    if (!decimalEqual(order.request.baseQuantity, strategy.effectiveBaseQuantity)) {
+      return invalid(context, `market target mismatch; expected ${strategy.effectiveBaseQuantity}; actual ${order.request.baseQuantity}`);
+    }
+    if (order.submissionDisposition === 'DEFINITELY_NOT_SUBMITTED' && order.snapshot === null) continue;
+    if (order.snapshot === null || !['closed', 'canceled', 'rejected'].includes(order.status) || order.submissionDisposition !== 'REMOTE_OBSERVED') {
+      return invalid(context, `GTC requires terminal market evidence; actual role=${order.role}, status=${order.status}, disposition=${order.submissionDisposition}`);
+    }
+    if (new StorageDecimal(order.snapshot.filledBaseQuantity).gt(0) && order.snapshot.averagePrice === null) {
+      return invalid(context, `GTC requires actual fill price; actual role=${order.role}, averagePrice=null`);
+    }
+    if (order.role === 'SPOT_MARKET') spotFill = order.snapshot.filledBaseQuantity;
+    else contractFill = order.snapshot.filledBaseQuantity;
+  }
+  const comparison = new StorageDecimal(spotFill).cmp(contractFill);
+  const expectedRole = comparison > 0 ? 'CONTRACT_HEDGE_GTC' : 'SPOT_HEDGE_GTC';
+  const high = comparison > 0 ? spotFill : contractFill;
+  const low = comparison > 0 ? contractFill : spotFill;
+  if (comparison === 0 || role !== expectedRole || !exactSumEquals(high, low, request.baseQuantity, context)) {
+    return invalid(context, `GTC must equal terminal market residual in the deficit direction; expected role=${expectedRole}, spotFill=${spotFill}, contractFill=${contractFill}; actual role=${role}, quantity=${request.baseQuantity}`);
+  }
+}
+
 function publicOrderSnapshot(
   value: unknown,
   context: string
 ): OrderSnapshot {
-  const object = dataObject(value, context, SNAPSHOT_KEYS);
-  const averagePrice = object.averagePrice === null
-    ? null
-    : decimalValue(object.averagePrice, `${context} average price`, false);
-  return {
-    exchangeId: nonEmptyString(
-      object.exchangeId,
-      `${context} exchange id`,
-      128
-    ),
-    exchangeOrderId: nonEmptyString(
-      object.exchangeOrderId,
-      `${context} exchange order id`,
-      256
-    ),
-    clientOrderId: nonEmptyString(
-      object.clientOrderId,
-      `${context} client order id`,
-      128
-    ),
+  // Read only data properties before selecting the exact representation.
+  const candidate = dataObject(value, context, SNAPSHOT_KEYS,
+    new Set(['quantityBasis', 'requestedQuoteQuantity', 'filledQuoteQuantity', 'remainingQuoteQuantity']));
+  const isQuote = candidate.quantityBasis === 'quote';
+  const object = dataObject(value, context, isQuote ? QUOTE_SNAPSHOT_KEYS : SNAPSHOT_KEYS);
+  const common = {
+    exchangeId: nonEmptyString(object.exchangeId, `${context} exchange id`, 128),
+    exchangeOrderId: nonEmptyString(object.exchangeOrderId, `${context} exchange order id`, 256),
+    clientOrderId: nonEmptyString(object.clientOrderId, `${context} client order id`, 128),
     symbol: nonEmptyString(object.symbol, `${context} symbol`, 256),
     kind: enumValue(object.kind, MARKET_KINDS, `${context} market kind`),
     type: enumValue(object.type, ORDER_TYPES, `${context} order type`),
     side: enumValue(object.side, ORDER_SIDES, `${context} order side`),
-    requestedBaseQuantity: decimalValue(
-      object.requestedBaseQuantity,
-      `${context} requested quantity`,
-      false
-    ),
-    filledBaseQuantity: decimalValue(
-      object.filledBaseQuantity,
-      `${context} snapshot quantity`,
-      true
-    ),
-    remainingBaseQuantity: decimalValue(
-      object.remainingBaseQuantity,
-      `${context} snapshot quantity`,
-      true
-    ),
-    averagePrice,
-    status: enumValue(
-      object.status,
-      SNAPSHOT_STATUSES,
-      `${context} order status`
-    ),
+    filledBaseQuantity: decimalValue(object.filledBaseQuantity, `${context} snapshot quantity`, true),
+    averagePrice: object.averagePrice === null ? null : decimalValue(object.averagePrice, `${context} average price`, false),
+    status: enumValue(object.status, SNAPSHOT_STATUSES, `${context} order status`),
     updatedAt: isoTimestamp(object.updatedAt, `${context} update time`)
   };
+  if (isQuote) {
+    if (object.requestedBaseQuantity !== null || object.remainingBaseQuantity !== null) {
+      return invalid(context, `quote basis requires null requested/remaining base quantities; actual requested=${diagnosticValue(object.requestedBaseQuantity)}, remaining=${diagnosticValue(object.remainingBaseQuantity)}`);
+    }
+    return { ...common, quantityBasis: 'quote', requestedBaseQuantity: null, remainingBaseQuantity: null,
+      requestedQuoteQuantity: decimalValue(object.requestedQuoteQuantity, `${context} requested quote quantity`, false),
+      filledQuoteQuantity: decimalValue(object.filledQuoteQuantity, `${context} filled quote quantity`, true),
+      remainingQuoteQuantity: decimalValue(object.remainingQuoteQuantity, `${context} remaining quote quantity`, true) };
+  }
+  return { ...common,
+    requestedBaseQuantity: decimalValue(object.requestedBaseQuantity, `${context} requested quantity`, false),
+    remainingBaseQuantity: decimalValue(object.remainingBaseQuantity, `${context} snapshot quantity`, true) };
 }
 
 function validatedSnapshot(
@@ -1018,21 +1050,35 @@ function validatedSnapshot(
     );
     return invalid(context, `${differingField} does not match planned request; expected ${order.request[differingField]}; actual ${snapshot[differingField]}`);
   }
-  if (
-    !decimalEqual(
-      snapshot.requestedBaseQuantity,
-      order.request.baseQuantity
-    )
-  ) {
-    return invalid(context, `requested quantity does not match planned request; expected ${order.request.baseQuantity}; actual ${snapshot.requestedBaseQuantity}`);
-  }
-  const requested = new StorageDecimal(snapshot.requestedBaseQuantity);
   const filled = new StorageDecimal(snapshot.filledBaseQuantity);
-  const remaining = new StorageDecimal(snapshot.remainingBaseQuantity);
-  if (filled.gt(requested)) return invalid(context, `filled quantity: expected at most ${requested.toString()}; actual ${filled.toString()}`);
-  if (remaining.gt(requested)) return invalid(context, `remaining quantity: expected at most ${requested.toString()}; actual ${remaining.toString()}`);
-  if (!exactSumEquals(snapshot.requestedBaseQuantity, snapshot.filledBaseQuantity, snapshot.remainingBaseQuantity, context)) {
-    return invalid(context, `snapshot quantity totals are inconsistent: expected filled + remaining = ${snapshot.requestedBaseQuantity}; actual filled=${snapshot.filledBaseQuantity}, remaining=${snapshot.remainingBaseQuantity}`);
+  if (snapshot.quantityBasis === 'quote') {
+    if (order.exchangeId !== 'bitget' || order.request.kind !== 'spot' || order.request.type !== 'market' || order.request.side !== 'buy') {
+      return invalid(context, `quote basis requires Bitget spot market buy; actual exchange=${order.exchangeId}, kind=${order.request.kind}, type=${order.request.type}, side=${order.request.side}`);
+    }
+    if (order.request.quoteBudget !== undefined && !decimalEqual(snapshot.requestedQuoteQuantity, order.request.quoteBudget)) {
+      return invalid(context, `quote budget mismatch; expected ${order.request.quoteBudget}; actual ${snapshot.requestedQuoteQuantity}`);
+    }
+    const spent = new StorageDecimal(snapshot.filledQuoteQuantity);
+    if (spent.gt(snapshot.requestedQuoteQuantity) || !exactSumEquals(snapshot.requestedQuoteQuantity, snapshot.filledQuoteQuantity, snapshot.remainingQuoteQuantity, context)) {
+      return invalid(context, `quote quantities inconsistent; expected filled + remaining = budget ${snapshot.requestedQuoteQuantity}; actual filled=${snapshot.filledQuoteQuantity}, remaining=${snapshot.remainingQuoteQuantity}`);
+    }
+    if (filled.isZero() !== spent.isZero()) {
+      return invalid(context, `base and quote fills must both be zero or positive; actual base=${snapshot.filledBaseQuantity}, quote=${snapshot.filledQuoteQuantity}`);
+    }
+  } else {
+    if (order.request.quoteBudget !== undefined || previous?.quantityBasis === 'quote') {
+      return invalid(context, 'quantity basis: expected quote; actual base');
+    }
+    if (!decimalEqual(snapshot.requestedBaseQuantity, order.request.baseQuantity)) {
+      return invalid(context, `requested quantity does not match planned request; expected ${order.request.baseQuantity}; actual ${snapshot.requestedBaseQuantity}`);
+    }
+    const requested = new StorageDecimal(snapshot.requestedBaseQuantity);
+    const remaining = new StorageDecimal(snapshot.remainingBaseQuantity);
+    if (filled.gt(requested)) return invalid(context, `filled quantity: expected at most ${requested.toString()}; actual ${filled.toString()}`);
+    if (remaining.gt(requested)) return invalid(context, `remaining quantity: expected at most ${requested.toString()}; actual ${remaining.toString()}`);
+    if (!exactSumEquals(snapshot.requestedBaseQuantity, snapshot.filledBaseQuantity, snapshot.remainingBaseQuantity, context)) {
+      return invalid(context, `snapshot quantity totals are inconsistent: expected filled + remaining = ${snapshot.requestedBaseQuantity}; actual filled=${snapshot.filledBaseQuantity}, remaining=${snapshot.remainingBaseQuantity}`);
+    }
   }
   if (!STATUS_TRANSITIONS[order.status].has(snapshot.status)) {
     return invalid(context, `order status would regress; expected one of ${[...STATUS_TRANSITIONS[order.status]].join("|")} from ${order.status}; actual ${snapshot.status}`);
@@ -1041,15 +1087,17 @@ function validatedSnapshot(
     if (snapshot.exchangeOrderId !== previous.exchangeOrderId) {
       return invalid(context, `exchange order id changed; expected ${previous.exchangeOrderId}; actual ${snapshot.exchangeOrderId}`);
     }
-    if (
-      filled.lt(previous.filledBaseQuantity)
-      || remaining.gt(previous.remainingBaseQuantity)
-      || new Date(snapshot.updatedAt).getTime()
-        < new Date(previous.updatedAt).getTime()
-    ) {
-      if (filled.lt(previous.filledBaseQuantity)) return invalid(context, `filled quantity regresses: expected at least ${previous.filledBaseQuantity}; actual ${snapshot.filledBaseQuantity}`);
-      if (remaining.gt(previous.remainingBaseQuantity)) return invalid(context, `remaining quantity regresses: expected at most ${previous.remainingBaseQuantity}; actual ${snapshot.remainingBaseQuantity}`);
+    if (filled.lt(previous.filledBaseQuantity)) return invalid(context, `filled quantity regresses: expected at least ${previous.filledBaseQuantity}; actual ${snapshot.filledBaseQuantity}`);
+    if (new Date(snapshot.updatedAt).getTime() < new Date(previous.updatedAt).getTime()) {
       return invalid(context, `snapshot time regresses: expected at least ${previous.updatedAt}; actual ${snapshot.updatedAt}`);
+    }
+    if (previous.quantityBasis === 'quote' && snapshot.quantityBasis === 'quote') {
+      if (!decimalEqual(snapshot.requestedQuoteQuantity, previous.requestedQuoteQuantity)) return invalid(context, `quote budget changed; expected ${previous.requestedQuoteQuantity}; actual ${snapshot.requestedQuoteQuantity}`);
+      if (new StorageDecimal(snapshot.filledQuoteQuantity).lt(previous.filledQuoteQuantity) || new StorageDecimal(snapshot.remainingQuoteQuantity).gt(previous.remainingQuoteQuantity)) {
+        return invalid(context, `quote fill regresses; expected filled >= ${previous.filledQuoteQuantity}, remaining <= ${previous.remainingQuoteQuantity}; actual filled=${snapshot.filledQuoteQuantity}, remaining=${snapshot.remainingQuoteQuantity}`);
+      }
+    } else if (previous.quantityBasis !== 'quote' && snapshot.quantityBasis !== 'quote' && new StorageDecimal(snapshot.remainingBaseQuantity).gt(previous.remainingBaseQuantity)) {
+      return invalid(context, `remaining quantity regresses: expected at most ${previous.remainingBaseQuantity}; actual ${snapshot.remainingBaseQuantity}`);
     }
   }
   return snapshot;
@@ -1066,9 +1114,16 @@ function sameSnapshotSemantics(
     && left.kind === right.kind
     && left.type === right.type
     && left.side === right.side
-    && decimalEqual(left.requestedBaseQuantity, right.requestedBaseQuantity)
+    && (left.quantityBasis === 'quote'
+      ? right.quantityBasis === 'quote'
+        && left.updatedAt === right.updatedAt
+        && decimalEqual(left.requestedQuoteQuantity, right.requestedQuoteQuantity)
+        && decimalEqual(left.filledQuoteQuantity, right.filledQuoteQuantity)
+        && decimalEqual(left.remainingQuoteQuantity, right.remainingQuoteQuantity)
+      : right.quantityBasis !== 'quote'
+        && decimalEqual(left.requestedBaseQuantity, right.requestedBaseQuantity)
+        && decimalEqual(left.remainingBaseQuantity, right.remainingBaseQuantity))
     && decimalEqual(left.filledBaseQuantity, right.filledBaseQuantity)
-    && decimalEqual(left.remainingBaseQuantity, right.remainingBaseQuantity)
     && (
       left.averagePrice === null
         ? right.averagePrice === null
@@ -2185,6 +2240,17 @@ export class SqliteStrategyRepository implements StrategyRepository {
   private readonly planOrderTransaction;
   private readonly planOrdersAtomicallyTransaction;
   private readonly attachSnapshotTransaction;
+  private readonly claimStrategyTransaction: (strategyId: string) => boolean;
+  private readonly markOrderDefinitelyNotSubmittedTransaction: (
+    strategyOrderId: string,
+    failureCode: OrderSubmissionFailureCode
+  ) => boolean;
+  private readonly transitionTransaction: (
+    strategyId: string,
+    sources: readonly StrategyState[],
+    target: StrategyState,
+    failureCode: StrategyFailureCode | null
+  ) => boolean;
   private confirmPreflightTransaction: (
     expected: Readonly<StrategyRecord>
   ) => void;
@@ -2255,6 +2321,7 @@ export class SqliteStrategyRepository implements StrategyRepository {
         AND state = 'PENDING_CONFIRMATION'
         AND failure_code IS NULL
         AND preflight_failure_json IS NULL
+        AND updated_at = @previousUpdatedAt
         AND NOT EXISTS (
           SELECT 1 FROM strategy_orders WHERE strategy_id = @id
         )
@@ -2338,6 +2405,7 @@ export class SqliteStrategyRepository implements StrategyRepository {
             AND @previousSubmissionFailureCode IS NULL
           )
         )
+        AND updated_at = @previousUpdatedAt
     `);
     this.markOrderDefinitelyNotSubmitted = this.database.prepare(`
       UPDATE strategy_orders
@@ -2352,6 +2420,7 @@ export class SqliteStrategyRepository implements StrategyRepository {
         AND exchange_order_id IS NULL
         AND submission_disposition = 'SUBMISSION_UNCERTAIN'
         AND submission_failure_code IS NULL
+        AND updated_at = @previousUpdatedAt
     `);
     this.selectEvents = this.database.prepare(`
       SELECT id, snapshot_json, recorded_at
@@ -2376,6 +2445,22 @@ export class SqliteStrategyRepository implements StrategyRepository {
       strategyOrderId: string,
       snapshot: OrderSnapshot
     ) => this.attachSnapshotInsideTransaction(strategyOrderId, snapshot));
+    this.claimStrategyTransaction = this.database.transaction((
+      strategyId: string
+    ) => this.claimForExecutionInsideTransaction(strategyId));
+    this.markOrderDefinitelyNotSubmittedTransaction = this.database.transaction((
+      strategyOrderId: string,
+      failureCode: OrderSubmissionFailureCode
+    ) => this.markDefinitelyNotSubmittedInsideTransaction(
+      strategyOrderId,
+      failureCode
+    ));
+    this.transitionTransaction = this.database.transaction((
+      strategyId: string,
+      sources: readonly StrategyState[],
+      target: StrategyState,
+      failureCode: StrategyFailureCode | null
+    ) => this.transitionInsideTransaction(strategyId, sources, target, failureCode));
     this.confirmPreflightTransaction = this.database.transaction((
       expected: Readonly<StrategyRecord>
     ) => this.writeConfirmation(
@@ -2467,11 +2552,7 @@ export class SqliteStrategyRepository implements StrategyRepository {
   claimForExecution(id: string): boolean {
     this.assertUsable();
     const strategyId = nonEmptyString(id, 'strategy id', 128);
-    const result = this.claimStrategy.run({
-      id: strategyId,
-      updatedAt: this.clock().toISOString()
-    });
-    return sqliteIntegerEquals(result.changes, 1);
+    return this.claimStrategyTransaction(strategyId);
   }
 
   planOrder(
@@ -2514,19 +2595,24 @@ export class SqliteStrategyRepository implements StrategyRepository {
       ORDER_SUBMISSION_FAILURE_CODES,
       'order submission failure code'
     );
-    const result = this.markOrderDefinitelyNotSubmitted.run({
-      id: orderId,
-      failureCode: safeFailureCode,
-      updatedAt: this.clock().toISOString()
-    });
-    return sqliteIntegerEquals(result.changes, 1);
+    return this.markOrderDefinitelyNotSubmittedTransaction(
+      orderId,
+      safeFailureCode
+    );
   }
 
   listOrders(strategyId: string): StrategyOrderRecord[] {
     this.assertUsable();
     const strategy = this.getStrategy(strategyId);
     const rows = this.selectOrders.all(strategy.id) as StrategyOrderDbRow[];
-    return rows.map((row) => this.orderFromRow(row, strategy, true));
+    const orders = rows.map((row) => this.orderFromRow(row, strategy, true));
+    for (const [index, order] of orders.entries()) {
+      if (order.role.endsWith('_HEDGE_GTC')) {
+        validateGtcMarketProof(strategy, order.role, order.request, orders.slice(0, index), 'persisted strategy order');
+        if (index !== orders.length - 1) return invalid('persisted strategy order', 'GTC must be the last order; actual later orders present');
+      }
+    }
+    return orders;
   }
 
   listOrderEvents(strategyOrderId: string): OrderSnapshot[] {
@@ -2611,24 +2697,7 @@ export class SqliteStrategyRepository implements StrategyRepository {
         `invalid strategy failure code: must match the target state; expected failure present=${FAILURE_STATES.has(target)}; actual target=${target}, failureCode=${safeFailureCode}`
       );
     }
-    const placeholders = sources.map(() => '?').join(', ');
-    const statement = this.database.prepare(`
-      UPDATE strategies
-      SET state = ?, failure_code = ?, updated_at = ?
-      WHERE
-        id = ?
-        AND state IN (${placeholders})
-        AND failure_code IS NULL
-        AND preflight_failure_json IS NULL
-    `);
-    const result = statement.run(
-      target,
-      safeFailureCode,
-      this.clock().toISOString(),
-      id,
-      ...sources
-    );
-    return sqliteIntegerEquals(result.changes, 1);
+    return this.transitionTransaction(id, sources, target, safeFailureCode);
   }
 
   listRecoverable(): StrategyRecord[] {
@@ -2728,6 +2797,91 @@ export class SqliteStrategyRepository implements StrategyRepository {
     }
   }
 
+  private monotonicExecutionTimestamp(currentUpdatedAt: string): string {
+    const observedAt = isoTimestamp(
+      this.clock().toISOString(),
+      'execution write clock time'
+    );
+    return new Date(observedAt).getTime() < new Date(currentUpdatedAt).getTime()
+      ? currentUpdatedAt
+      : observedAt;
+  }
+
+  private claimForExecutionInsideTransaction(strategyId: string): boolean {
+    const row = this.selectStrategy.get(strategyId) as StrategyDbRow | undefined;
+    if (row === undefined) return false;
+    if (
+      row.state !== 'PENDING_CONFIRMATION'
+      || row.failure_code !== null
+      || row.preflight_failure_json !== null
+    ) {
+      return false;
+    }
+    const strategy = this.strategyFromRow(row);
+    const result = this.claimStrategy.run({
+      id: strategy.id,
+      updatedAt: this.monotonicExecutionTimestamp(strategy.updatedAt),
+      previousUpdatedAt: strategy.updatedAt
+    });
+    return sqliteIntegerEquals(result.changes, 1);
+  }
+
+  private markDefinitelyNotSubmittedInsideTransaction(
+    strategyOrderId: string,
+    failureCode: OrderSubmissionFailureCode
+  ): boolean {
+    const row = this.selectOrder.get(
+      strategyOrderId
+    ) as StrategyOrderDbRow | undefined;
+    if (row === undefined) return false;
+    const order = this.getOrder(strategyOrderId);
+    const result = this.markOrderDefinitelyNotSubmitted.run({
+      id: order.id,
+      failureCode,
+      updatedAt: this.monotonicExecutionTimestamp(order.updatedAt),
+      previousUpdatedAt: order.updatedAt
+    });
+    return sqliteIntegerEquals(result.changes, 1);
+  }
+
+  private transitionInsideTransaction(
+    strategyId: string,
+    sources: readonly StrategyState[],
+    target: StrategyState,
+    failureCode: StrategyFailureCode | null
+  ): boolean {
+    const row = this.selectStrategy.get(strategyId) as StrategyDbRow | undefined;
+    if (row === undefined) return false;
+    if (
+      !sources.includes(row.state as StrategyState)
+      || row.failure_code !== null
+      || row.preflight_failure_json !== null
+    ) {
+      return false;
+    }
+    const strategy = this.strategyFromRow(row);
+    const placeholders = sources.map(() => '?').join(', ');
+    const statement = this.database.prepare(`
+      UPDATE strategies
+      SET state = ?, failure_code = ?, updated_at = ?
+      WHERE
+        id = ?
+        AND state IN (${placeholders})
+        AND failure_code IS NULL
+        AND preflight_failure_json IS NULL
+        AND updated_at = ?
+    `);
+    const result = statement.run(
+      target,
+      failureCode,
+      this.monotonicExecutionTimestamp(strategy.updatedAt),
+      strategy.id,
+      ...sources,
+      strategy.updatedAt
+    );
+    return sqliteIntegerEquals(result.changes, 1);
+  }
+
   private planOrderInsideTransaction(
     strategyId: string,
     role: OrderRole,
@@ -2750,6 +2904,9 @@ export class SqliteStrategyRepository implements StrategyRepository {
       return invalid('order plan', `strategy state does not allow order planning; expected EXECUTING or WAITING_HEDGE; actual ${strategy.state}`);
     }
     const validated = validatedRequestForRole(strategy, role, request, false);
+    if (role.endsWith('_HEDGE_GTC')) {
+      validateGtcMarketProof(strategy, role, validated.request, this.listOrders(strategy.id), 'order plan');
+    }
     const id = randomUUID();
     const now = this.clock().toISOString();
     this.insertOrder.run({
@@ -2792,7 +2949,7 @@ export class SqliteStrategyRepository implements StrategyRepository {
       return 'unchanged';
     }
     const snapshotJson = JSON.stringify(snapshot);
-    const recordedAt = this.clock().toISOString();
+    const recordedAt = this.monotonicExecutionTimestamp(order.updatedAt);
     this.insertEvent.run({
       strategyOrderId: order.id,
       snapshotJson,
@@ -2810,7 +2967,8 @@ export class SqliteStrategyRepository implements StrategyRepository {
         : JSON.stringify(order.snapshot),
       previousExchangeOrderId: order.exchangeOrderId,
       previousSubmissionDisposition: order.submissionDisposition,
-      previousSubmissionFailureCode: order.submissionFailureCode
+      previousSubmissionFailureCode: order.submissionFailureCode,
+      previousUpdatedAt: order.updatedAt
     });
     if (!sqliteIntegerEquals(result.changes, 1)) {
       throw new OrderSnapshotWriteConflictError();
@@ -2975,11 +3133,11 @@ export class SqliteStrategyRepository implements StrategyRepository {
       'persisted strategy order strategy id',
       128
     );
-    return this.orderFromRow(
-      row,
-      this.getStrategy(strategyId),
-      verifyEvents
-    );
+    const order = this.orderFromRow(row, this.getStrategy(strategyId), verifyEvents);
+    if (order.role.endsWith('_HEDGE_GTC')) {
+      this.listOrders(strategyId);
+    }
+    return order;
   }
 
   private orderFromRow(

@@ -50,6 +50,7 @@ import {
   type SafeDiagnosticValue,
   type TradeOpsError
 } from '../errors/trade-ops-error.js';
+import { isSensitiveKey } from '../errors/error-evidence.js';
 import {
   createRequestBodyCapture,
   createRequestBodyCaptureTransform,
@@ -82,18 +83,6 @@ export interface BuildServerDependencies {
 const HTTP_REQUEST_BODY_LOG_LIMIT = 8192;
 const UNAVAILABLE = '[Unavailable]';
 const REDACTED = '[Redacted]';
-const CREDENTIAL_KEYS = new Set([
-  'apikey',
-  'secret',
-  'password',
-  'passphrase',
-  'signature',
-  'authorization',
-  'cookie',
-  'credentials',
-  'auth'
-]);
-
 interface HttpErrorForLog {
   readonly code: string;
   readonly message: string;
@@ -260,10 +249,6 @@ function errorSummary(detail: Readonly<ErrorDetail>): string {
     : detail.message.slice(0, subjectStart);
 }
 
-function isCredentialKey(key: string): boolean {
-  return CREDENTIAL_KEYS.has(key.toLowerCase().replace(/[_-]/gu, ''));
-}
-
 function safeJsonValue(
   value: unknown,
   secrets: readonly string[],
@@ -298,7 +283,7 @@ function safeJsonValue(
       const safeKey = redactText(key, secrets);
       const descriptor = Object.getOwnPropertyDescriptor(value, key);
       if (descriptor === undefined || !('value' in descriptor)) return undefined;
-      if (redactCredentialKeys && isCredentialKey(key)) {
+      if (redactCredentialKeys && isSensitiveKey(key)) {
         result[safeKey] = REDACTED;
         continue;
       }
@@ -371,7 +356,7 @@ function urlForLog(url: string, secrets: readonly string[]): string {
     for (const [key, value] of query) {
       projected.append(
         redactText(key, secrets),
-        isCredentialKey(key) ? REDACTED : redactText(value, secrets)
+        isSensitiveKey(key) ? REDACTED : redactText(value, secrets)
       );
     }
     return `${path}?${projected.toString()}`;
@@ -574,13 +559,16 @@ function publicOrderRequest(
   if (request.marginMode !== undefined) {
     result.marginMode = request.marginMode;
   }
+  if (request.quoteBudget !== undefined) {
+    result.quoteBudget = request.quoteBudget;
+  }
   return result;
 }
 
 function publicOrderSnapshot(
   snapshot: Readonly<OrderSnapshot>
 ): Record<string, unknown> {
-  return {
+  const result: Record<string, unknown> = {
     exchangeId: snapshot.exchangeId,
     exchangeOrderId: snapshot.exchangeOrderId,
     clientOrderId: snapshot.clientOrderId,
@@ -595,12 +583,19 @@ function publicOrderSnapshot(
     status: snapshot.status,
     updatedAt: snapshot.updatedAt
   };
+  if (snapshot.quantityBasis === 'quote') {
+    result.quantityBasis = 'quote';
+    result.requestedQuoteQuantity = snapshot.requestedQuoteQuantity;
+    result.filledQuoteQuantity = snapshot.filledQuoteQuantity;
+    result.remainingQuoteQuantity = snapshot.remainingQuoteQuantity;
+  }
+  return result;
 }
 
 function publicOrder(
   order: Readonly<StrategyOrderRecord>
 ): Record<string, unknown> {
-  return {
+  const result: Record<string, unknown> = {
     id: order.id,
     strategyId: order.strategyId,
     role: order.role,
@@ -615,6 +610,10 @@ function publicOrder(
     createdAt: order.createdAt,
     updatedAt: order.updatedAt
   };
+  if (order.submissionDisposition === 'DEFINITELY_NOT_SUBMITTED') {
+    result.submissionDisposition = order.submissionDisposition;
+  }
+  return result;
 }
 
 function statusDecimal(value: string, field: string): Decimal {

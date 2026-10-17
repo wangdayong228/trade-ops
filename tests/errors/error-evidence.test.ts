@@ -18,6 +18,7 @@ interface ErrorEvidence {
 }
 
 interface ErrorEvidenceModule {
+  readonly isSensitiveKey: (key: string) => boolean;
   readonly errorEvidence: (
     error: unknown,
     secrets?: readonly string[],
@@ -44,6 +45,7 @@ async function loadEvidenceModule(): Promise<ErrorEvidenceModule> {
   assert.notEqual(loaded, null);
   const candidate = loaded as Partial<ErrorEvidenceModule>;
   for (const exportName of [
+    'isSensitiveKey',
     'errorEvidence',
     'redactEvidenceText',
     'diagnosticValue'
@@ -56,6 +58,29 @@ async function loadEvidenceModule(): Promise<ErrorEvidenceModule> {
   }
   return candidate as ErrorEvidenceModule;
 }
+
+test('uses one normalized sensitive-key predicate for JSON and query evidence', async () => {
+  const { isSensitiveKey, redactEvidenceText } = await loadEvidenceModule();
+  const sensitiveKeys = [
+    'token', 'access_token', 'access---token', 'privateKey',
+    'private___key', 'seed', 'passwd'
+  ];
+  for (const key of sensitiveKeys) {
+    assert.equal(isSensitiveKey(key), true, key);
+  }
+  for (const key of ['tokenHint', 'private-key-id', 'visible']) {
+    assert.equal(isSensitiveKey(key), false, key);
+  }
+
+  const values = sensitiveKeys.map((key) => `synthetic-${key}-value`);
+  const rendered = redactEvidenceText(JSON.stringify({
+    visible: 'ordinary-value',
+    nested: Object.fromEntries(sensitiveKeys.map((key, index) => [key, values[index]]))
+  }) + `?${sensitiveKeys.map((key, index) => `${encodeURIComponent(key)}=${values[index]}`).join('&')}`);
+
+  for (const value of values) assert.equal(rendered.includes(value), false, value);
+  assert.match(rendered, /ordinary-value/u);
+});
 
 function codedError(message: string, code: string): Error {
   return Object.assign(new Error(message), { code });

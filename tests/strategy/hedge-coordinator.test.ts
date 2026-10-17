@@ -8,10 +8,12 @@ import { makeClientOrderId } from '../../src/domain/client-order-id.js';
 import { TradeOpsError } from '../../src/errors/trade-ops-error.js';
 import type {
   AccountSettings,
+  BaseOrderSnapshot,
   ExecutionMode,
   MarketKind,
   OrderRequest,
   OrderRole,
+  OrderSubmissionReceipt,
   OrderSnapshot,
   StrategyState
 } from '../../src/domain/types.js';
@@ -48,7 +50,7 @@ const CREATED_AT = '2026-07-26T00:00:00.000Z';
 const UPDATED_AT = '2026-07-26T00:01:00.000Z';
 
 interface RoleShape {
-  readonly exchangeId: 'bitget' | 'okx';
+  readonly exchangeId: 'okx' | 'bitget';
   readonly kind: MarketKind;
   readonly type: 'market' | 'limit';
   readonly side: 'buy' | 'sell';
@@ -58,28 +60,28 @@ function roleShape(role: OrderRole): RoleShape {
   switch (role) {
     case 'SPOT_MARKET':
       return {
-        exchangeId: 'bitget',
+        exchangeId: 'okx',
         kind: 'spot',
         type: 'market',
         side: 'buy'
       };
     case 'CONTRACT_MARKET':
       return {
-        exchangeId: 'okx',
+        exchangeId: 'bitget',
         kind: 'swap',
         type: 'market',
         side: 'sell'
       };
     case 'SPOT_HEDGE_GTC':
       return {
-        exchangeId: 'bitget',
+        exchangeId: 'okx',
         kind: 'spot',
         type: 'limit',
         side: 'buy'
       };
     case 'CONTRACT_HEDGE_GTC':
       return {
-        exchangeId: 'okx',
+        exchangeId: 'bitget',
         kind: 'swap',
         type: 'limit',
         side: 'sell'
@@ -92,16 +94,16 @@ function preflight(
   overrides: Partial<PreflightResult> = {}
 ): PreflightResult {
   return {
-    spotExchangeId: 'bitget',
-    contractExchangeId: 'okx',
+    spotExchangeId: 'okx',
+    contractExchangeId: 'bitget',
     symbol: SYMBOL,
     requestedBaseQuantity: '1',
     effectiveBaseQuantity: '1',
     mode,
     spotMarket: {
-      exchangeId: 'bitget',
+      exchangeId: 'okx',
       symbol: SYMBOL,
-      marketId: 'BTCUSDT',
+      marketId: 'BTC-USDT',
       kind: 'spot',
       base: 'BTC',
       quote: 'USDT',
@@ -113,9 +115,9 @@ function preflight(
       priceStep: '0.1'
     },
     contractMarket: {
-      exchangeId: 'okx',
+      exchangeId: 'bitget',
       symbol: SYMBOL,
-      marketId: 'BTC-USDT-SWAP',
+      marketId: 'BTCUSDT-SWAP',
       kind: 'swap',
       base: 'BTC',
       quote: 'USDT',
@@ -187,8 +189,8 @@ function snapshotFor(
   strategyId: string,
   role: OrderRole,
   baseQuantity: string,
-  overrides: Partial<OrderSnapshot> = {}
-): OrderSnapshot {
+  overrides: Partial<BaseOrderSnapshot> = {}
+): BaseOrderSnapshot {
   const shape = roleShape(role);
   return {
     exchangeId: shape.exchangeId,
@@ -253,7 +255,7 @@ class TrackingGateway extends FakeExchangeGateway {
     return super.quantizePrice(symbol, kind, price);
   }
 
-  override async createOrder(request: OrderRequest): Promise<OrderSnapshot> {
+  override async createOrder(request: OrderRequest): Promise<OrderSubmissionReceipt> {
     this.beforeCreate?.();
     return super.createOrder(request);
   }
@@ -290,7 +292,7 @@ class TrackingGateway extends FakeExchangeGateway {
 }
 
 class UnknownSubmissionGateway extends TrackingGateway {
-  override async createOrder(request: OrderRequest): Promise<OrderSnapshot> {
+  override async createOrder(request: OrderRequest): Promise<OrderSubmissionReceipt> {
     this.beforeCreate?.();
     this.createdRequests.push(request);
     throw new Error(
@@ -310,7 +312,7 @@ class ReasonedPreSubmissionGateway extends TrackingGateway {
     super(exchangeId);
   }
 
-  override async createOrder(request: OrderRequest): Promise<OrderSnapshot> {
+  override async createOrder(request: OrderRequest): Promise<OrderSubmissionReceipt> {
     this.attempts.push(structuredClone(request));
     if (request.type === this.rejectedType) {
       throw new NoOrderSubmittedError(this.reason);
@@ -334,7 +336,7 @@ class DeferredCreateGateway extends TrackingGateway {
     this.#release?.();
   }
 
-  override async createOrder(request: OrderRequest): Promise<OrderSnapshot> {
+  override async createOrder(request: OrderRequest): Promise<OrderSubmissionReceipt> {
     this.beforeCreate?.();
     this.createStarts += 1;
     this.#markStarted?.();
@@ -397,6 +399,7 @@ class CoordinatorRepository extends SqliteStrategyRepository {
 
 class ScriptedReconciliation implements ReconciliationRunner {
   readonly calls: string[] = [];
+  beforeResult: ((result: ReconciliationResult) => void) | undefined;
 
   constructor(private readonly results: ReconciliationResult[]) {}
 
@@ -404,6 +407,7 @@ class ScriptedReconciliation implements ReconciliationRunner {
     this.calls.push(strategyId);
     const result = this.results.shift();
     assert.ok(result, 'unexpected reconciliation call');
+    this.beforeResult?.(result);
     return result;
   }
 }
@@ -465,11 +469,11 @@ function setup(
   const database = new Database(':memory:');
   t.after(() => database.close());
   const repository = new CoordinatorRepository(database);
-  const spot = options.spot ?? new TrackingGateway('bitget');
-  const contract = options.contract ?? new TrackingGateway('okx');
+  const spot = options.spot ?? new TrackingGateway('okx');
+  const contract = options.contract ?? new TrackingGateway('bitget');
   const registry = new ExchangeRegistry(new Map([
-    ['bitget', spot],
-    ['okx', contract]
+    ['okx', spot],
+    ['bitget', contract]
   ]));
   const preview = preflight(mode, options.preflight);
   spot.markets.set(`spot:${preview.symbol}`, preview.spotMarket);
@@ -659,7 +663,7 @@ test('holds one operation lock across a bounded market-to-GTC chain', async (t) 
     },
     scriptedPending('SUBMISSION_UNCERTAIN')
   ]);
-  const contract = new DeferredCreateGateway('okx');
+  const contract = new DeferredCreateGateway('bitget');
   t.after(() => contract.release());
   const context = setup(t, 'CONTRACT_FIRST', {
     contract,
@@ -671,6 +675,17 @@ test('holds one operation lock across a bounded market-to-GTC chain', async (t) 
     '1',
     { averagePrice: '60010' }
   ));
+  reconciliation.beforeResult = (result) => {
+    if (result.kind !== 'need_gtc') return;
+    const market = context.repository.listOrders(context.strategyId)[0];
+    assert.ok(market);
+    context.repository.attachOrderSnapshot(market.id, snapshotFor(
+      context.strategyId,
+      'CONTRACT_MARKET',
+      '1',
+      { averagePrice: '60010' }
+    ));
+  };
   context.spot.quantizedPrices.set('spot:BTC/USDT', '60010');
   context.spot.createResults.push(snapshotFor(
     context.strategyId,
@@ -897,7 +912,7 @@ test('waits for both submissions and retains the operation lock after one reject
     { kind: 'awaiting_market_submission' },
     scriptedPending('SUBMISSION_UNCERTAIN')
   ]);
-  const contract = new DeferredCreateGateway('okx');
+  const contract = new DeferredCreateGateway('bitget');
   t.after(() => contract.release());
   const operations = new CapturingOperationalLog();
   const context = setup(t, 'CONCURRENT', {
@@ -996,7 +1011,7 @@ for (const testCase of NO_SUBMIT_CASES) {
       ? 'market'
       : 'limit';
     const contract = new ReasonedPreSubmissionGateway(
-      'okx',
+      'bitget',
       rejectedType,
       testCase.reason
     );
@@ -1057,7 +1072,7 @@ for (const testCase of NO_SUBMIT_CASES) {
 for (const behavior of ['false', 'throw'] as const) {
   test(`reconciles again after no-submit evidence ${behavior}`, async (t) => {
     const contract = new ReasonedPreSubmissionGateway(
-      'okx',
+      'bitget',
       'market',
       'UNCLASSIFIED'
     );
@@ -1100,7 +1115,7 @@ for (const behavior of ['false', 'throw'] as const) {
 
 test('real reconciliation terminates an untradable residual without retry', async (t) => {
   const contract = new ReasonedPreSubmissionGateway(
-    'okx',
+    'bitget',
     'limit',
     'UNTRADABLE_REQUEST'
   );
@@ -2140,7 +2155,7 @@ test('create timeout reconciles by stable client id and never resubmits the role
 });
 
 test('unknown first-leg submission not found by client id stays recoverable without retry', async (t) => {
-  const contract = new UnknownSubmissionGateway('okx');
+  const contract = new UnknownSubmissionGateway('bitget');
   const context = setup(t, 'CONTRACT_FIRST', { contract });
 
   await context.coordinator.confirmAndExecute(context.strategyId);
@@ -2160,7 +2175,7 @@ test('unknown first-leg submission not found by client id stays recoverable with
 });
 
 test('unknown hedge submission after exposure stays recoverable without retry', async (t) => {
-  const spot = new UnknownSubmissionGateway('bitget');
+  const spot = new UnknownSubmissionGateway('okx');
   const context = setup(t, 'CONTRACT_FIRST', { spot });
   context.contract.createResults.push(snapshotFor(
     context.strategyId,
@@ -2178,8 +2193,8 @@ test('unknown hedge submission after exposure stays recoverable without retry', 
 });
 
 test('concurrent mode preplans both intents before racing exact equal fills', async (t) => {
-  const spot = new DeferredCreateGateway('bitget');
-  const contract = new DeferredCreateGateway('okx');
+  const spot = new DeferredCreateGateway('okx');
+  const contract = new DeferredCreateGateway('bitget');
   const exactQuantity = '0.123456789012345678901234567890123456789';
   const context = setup(t, 'CONCURRENT', {
     spot,
@@ -2612,8 +2627,8 @@ test('a second confirmation and a failed competing claim never submit any role t
 });
 
 test('an active execution owner blocks restart recovery across coordinator instances', async (t) => {
-  const spot = new DeferredCreateGateway('bitget');
-  const contract = new DeferredCreateGateway('okx');
+  const spot = new DeferredCreateGateway('okx');
+  const contract = new DeferredCreateGateway('bitget');
   const context = setup(t, 'CONCURRENT', { spot, contract });
   spot.createResults.push(snapshotFor(
     context.strategyId,

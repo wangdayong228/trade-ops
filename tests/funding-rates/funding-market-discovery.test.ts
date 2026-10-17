@@ -173,6 +173,16 @@ function okxEnvelope(data: readonly unknown[]): object {
   };
 }
 
+function withNonEnumerableRootField(
+  response: object,
+  key: string,
+  value: unknown
+): object {
+  const result = { ...response };
+  Object.defineProperty(result, key, { value, enumerable: false });
+  return result;
+}
+
 function sourceForBitget(
   response: unknown,
   currencyCodes: Readonly<Record<string, unknown>> = {}
@@ -415,6 +425,37 @@ test('Bitget discovery validates the complete documented envelope', async () => 
   }
 });
 
+test('Bitget discovery rejects every extra root field and accepts reordered exact fields', async () => {
+  const exact = bitgetEnvelope([]);
+  const extraResponses = [
+    { ...exact, hasMore: true },
+    { ...exact, hasMore: false },
+    { ...exact, nextPageNo: 2 },
+    { ...exact, nextCursor: 'opaque' },
+    { ...exact, truncated: true },
+    { ...exact, metadata: {} },
+    withNonEnumerableRootField(exact, 'hiddenCursor', 'opaque')
+  ];
+
+  for (const response of extraResponses) {
+    const { source } = sourceForBitget(response);
+    await rejectsWithLocation('Bitget', /discovery\.root|fields|keys/i, () =>
+      source.discoverMarkets());
+  }
+
+  const reordered = {
+    data: [bitgetContract({ extraRecordMetadata: 'accepted' } as Partial<BitgetContract>)],
+    requestTime: 1_788_595_200_000,
+    msg: 'success',
+    code: '00000'
+  };
+  assert.equal((await sourceForBitget(reordered).source.discoverMarkets()).length, 1);
+
+  const invalidKnownField = { ...exact, msg: 7, hasMore: true };
+  await rejectsWithLocation('Bitget', /discovery\.msg/i, () =>
+    sourceForBitget(invalidKnownField).source.discoverMarkets());
+});
+
 test('OKX discovery makes one raw request per round and maps every approved state', async () => {
   const states = ['live', 'suspend', 'rebase', 'post_only', 'preopen', 'test'] as const;
   const instruments = states.map((state, index) => okxInstrument({
@@ -567,6 +608,37 @@ test('OKX discovery validates the complete documented envelope', async () => {
     await rejectsWithLocation('OKX', new RegExp(field, 'i'), () =>
       source.discoverMarkets());
   }
+});
+
+test('OKX discovery rejects every extra root field and accepts reordered exact fields', async () => {
+  const exact = okxEnvelope([]);
+  const extraResponses = [
+    { ...exact, hasMore: true },
+    { ...exact, hasMore: false },
+    { ...exact, nextPageNo: 2 },
+    { ...exact, nextCursor: 'opaque' },
+    { ...exact, truncated: true },
+    { ...exact, metadata: {} },
+    { ...exact, requestTime: 1_788_595_200_000 },
+    withNonEnumerableRootField(exact, 'hiddenCursor', 'opaque')
+  ];
+
+  for (const response of extraResponses) {
+    const { source } = sourceForOkx(response);
+    await rejectsWithLocation('OKX', /discovery\.root|fields|keys/i, () =>
+      source.discoverMarkets());
+  }
+
+  const reordered = {
+    data: [okxInstrument({ extraRecordMetadata: 'accepted' } as Partial<OkxInstrument>)],
+    msg: '',
+    code: '0'
+  };
+  assert.equal((await sourceForOkx(reordered).source.discoverMarkets()).length, 1);
+
+  const invalidKnownField = { ...exact, msg: 7, hasMore: true };
+  await rejectsWithLocation('OKX', /discovery\.msg/i, () =>
+    sourceForOkx(invalidKnownField).source.discoverMarkets());
 });
 
 test('discovery preserves long actual values and currency conversion causes', () => {

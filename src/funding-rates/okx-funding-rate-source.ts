@@ -262,9 +262,10 @@ export class OkxFundingRateSource implements FundingRateSource {
     });
     const records = fundingResponseRecords('OKX', response, {
       successCode: '0',
-      requireRequestTime: false,
+      requestTime: 'forbidden',
       maximumRecords: null,
-      context: 'discovery'
+      context: 'discovery',
+      endpoint: '/api/v5/public/instruments'
     });
     return completeFundingMarketDiscovery(
       'OKX',
@@ -293,9 +294,10 @@ export class OkxFundingRateSource implements FundingRateSource {
     const response = await this.client.publicGetPublicFundingRateHistory(params);
     const rawRecords = fundingResponseRecords('OKX', response, {
       successCode: '0',
-      requireRequestTime: false,
+      requestTime: 'forbidden',
       maximumRecords: this.pageSize,
-      context: 'history'
+      context: 'history',
+      endpoint: '/api/v5/public/funding-rate-history'
     });
     const records = uniqueSettledPageRecords(
       'OKX',

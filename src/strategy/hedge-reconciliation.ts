@@ -351,6 +351,11 @@ function snapshotEquals(
     && left.kind === right.kind
     && left.type === right.type
     && left.side === right.side
+    && left.quantityBasis === right.quantityBasis
+    && (left.quantityBasis !== 'quote' || (right.quantityBasis === 'quote'
+      && left.requestedQuoteQuantity === right.requestedQuoteQuantity
+      && left.filledQuoteQuantity === right.filledQuoteQuantity
+      && left.remainingQuoteQuantity === right.remainingQuoteQuantity))
     && left.requestedBaseQuantity === right.requestedBaseQuantity
     && left.filledBaseQuantity === right.filledBaseQuantity
     && left.remainingBaseQuantity === right.remainingBaseQuantity

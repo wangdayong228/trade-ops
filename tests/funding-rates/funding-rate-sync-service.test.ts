@@ -17,6 +17,8 @@ import {
   type FundingMarketObservation,
   type SettledFundingRate
 } from '../../src/funding-rates/funding-rate-record.js';
+import { BitgetFundingRateSource } from '../../src/funding-rates/bitget-funding-rate-source.js';
+import { OkxFundingRateSource } from '../../src/funding-rates/okx-funding-rate-source.js';
 import type { FundingRateSource } from '../../src/funding-rates/funding-rate-source.js';
 import {
   fundingTaskFailure,
@@ -423,6 +425,117 @@ function callsNamed(
   method: keyof FundingRateRepository
 ): RepositoryCall[] {
   return calls.filter((call) => call.method === method);
+}
+
+interface ExtraRootDiscoveryProbe {
+  readonly source: FundingRateSource;
+  readonly discoveryCalls: () => number;
+}
+
+class ExtraRootBitgetDiscoveryClient {
+  private calls = 0;
+
+  safeCurrencyCode(currencyId?: string): unknown {
+    return currencyId;
+  }
+
+  async publicMixGetV2MixMarketContracts(_params?: object): Promise<unknown> {
+    this.calls += 1;
+    return {
+      code: '00000',
+      msg: 'success',
+      requestTime: 1_788_595_200_000,
+      data: [],
+      hasMore: false
+    };
+  }
+
+  async publicMixGetV2MixMarketHistoryFundRate(): Promise<never> {
+    throw new Error('unexpected Bitget history request');
+  }
+
+  discoveryCallCount(): number {
+    return this.calls;
+  }
+}
+
+class ExtraRootOkxDiscoveryClient {
+  private calls = 0;
+
+  safeCurrencyCode(currencyId?: string): unknown {
+    return currencyId;
+  }
+
+  async publicGetPublicInstruments(_params?: object): Promise<unknown> {
+    this.calls += 1;
+    return {
+      code: '0',
+      msg: '',
+      data: [],
+      hasMore: false
+    };
+  }
+
+  async publicGetPublicFundingRateHistory(): Promise<never> {
+    throw new Error('unexpected OKX history request');
+  }
+
+  discoveryCallCount(): number {
+    return this.calls;
+  }
+}
+
+function extraRootDiscoveryProbe(
+  exchangeId: 'bitget' | 'okx'
+): ExtraRootDiscoveryProbe {
+  if (exchangeId === 'bitget') {
+    const client = new ExtraRootBitgetDiscoveryClient();
+    return {
+      source: new BitgetFundingRateSource(client),
+      discoveryCalls: () => client.discoveryCallCount()
+    };
+  }
+  const client = new ExtraRootOkxDiscoveryClient();
+  return {
+    source: new OkxFundingRateSource(client),
+    discoveryCalls: () => client.discoveryCallCount()
+  };
+}
+
+for (const actualSourceCase of [
+  { name: 'Bitget', exchangeId: 'bitget' },
+  { name: 'OKX', exchangeId: 'okx' }
+] as const) {
+  task8Test(`${actualSourceCase.name} extra-root discovery has no retry or successful persistence`, async (t) => {
+    const { target } = memoryRepository(t);
+    const probe = observeRepository(target);
+    const clock = new ManualClock();
+    const sleeper = new AutoAdvancingSleeper(clock);
+    const events = new RecordingEventSink();
+    const sourceProbe = extraRootDiscoveryProbe(actualSourceCase.exchangeId);
+    const worker = startWorker(
+      t,
+      workerOptions(sourceProbe.source, probe.repository, clock, sleeper.sleep, events)
+    );
+
+    await waitFor(
+      () => events.events.some(({ event }) => event === 'funding_market_discovery_incomplete'),
+      `${actualSourceCase.name} extra-root discovery did not become incomplete`
+    );
+    await worker.stop();
+
+    assert.equal(sourceProbe.discoveryCalls(), 1);
+    assert.deepEqual(sleeper.calls, []);
+    assert.equal(callsNamed(probe.calls, 'applyCompleteDiscovery').length, 0);
+    assert.deepEqual(target.listMarketStates(actualSourceCase.exchangeId), []);
+    assert.deepEqual(
+      events.events.filter(({ event }) => (
+        event === 'funding_market_discovery_completed'
+        || event === 'funding_market_discovery_incomplete'
+      )).map(({ event }) => event),
+      ['funding_market_discovery_incomplete']
+    );
+  });
 }
 
 test('exports the approved Task 8 worker and service runtime constructors', () => {
