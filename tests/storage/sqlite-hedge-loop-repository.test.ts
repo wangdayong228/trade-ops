@@ -481,3 +481,55 @@ test('HEDGE_INCOMPLETE cannot replace reliable equal positive terminal fills (se
   repository.transition(id, ['EXECUTING'], 'HEDGE_INCOMPLETE', 'INCONSISTENT_ORDER_STATE');
   rejected(() => loops.stopLoop(loops.getLoop(s.loop.id), failure), /residual|fill|quantity/);
 });
+
+test('first-batch invalidation rolls back every raw fact when clock moves backward after the child write', t => {
+  let confirming = false;
+  let writes = 0;
+  const childWrittenAt = '2026-10-17T00:00:01.000Z';
+  const { database, loops } = setup(t, () => new Date(confirming && writes++ === 0 ? childWrittenAt : NOW));
+  const pending = loops.createLoop(input, preview());
+  const before = fingerprint(database);
+  confirming = true;
+
+  assert.throws(() => loops.invalidateLoopBatch(pending, failure), (error: unknown) => {
+    assert.ok(error instanceof TradeOpsError);
+    assert.equal(error.detail.code, 'STORAGE_TRANSITION_REJECTED');
+    assert.equal(typeof error.detail.expected, 'string');
+    assert.match(error.detail.expected as string, /2026-10-17T00:00:01\.000Z/);
+    assert.equal(error.detail.actual, NOW);
+    return true;
+  });
+
+  assert.equal(writes, 2);
+  assert.equal(fingerprint(database), before);
+  assert.equal(database.inTransaction, false);
+  assert.deepEqual(loops.getLoop(pending.loop.id), pending);
+});
+
+test('later-batch confirmation rolls back every raw fact when clock moves backward after the child write', t => {
+  let confirming = false;
+  let writes = 0;
+  const childWrittenAt = '2026-10-17T00:00:01.000Z';
+  const { database, repository, loops } = setup(t, () => new Date(confirming && writes++ === 0 ? childWrittenAt : NOW));
+  const first = running(loops);
+  hedge(repository, first);
+  const pending = loops.appendLoopBatch(loops.getLoop(first.loop.id), preview());
+  assert.equal(pending.loop.confirmedAt, NOW);
+  assert.equal(pending.batches[1]!.strategy.state, 'PENDING_CONFIRMATION');
+  const before = fingerprint(database);
+  confirming = true;
+
+  assert.throws(() => loops.commitLoopConfirmation(pending), (error: unknown) => {
+    assert.ok(error instanceof TradeOpsError);
+    assert.equal(error.detail.code, 'STORAGE_TRANSITION_REJECTED');
+    assert.equal(typeof error.detail.expected, 'string');
+    assert.match(error.detail.expected as string, /2026-10-17T00:00:01\.000Z/);
+    assert.equal(error.detail.actual, NOW);
+    return true;
+  });
+
+  assert.equal(writes, 2);
+  assert.equal(fingerprint(database), before);
+  assert.equal(database.inTransaction, false);
+  assert.deepEqual(loops.getLoop(pending.loop.id), pending);
+});

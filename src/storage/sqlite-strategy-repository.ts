@@ -2590,7 +2590,7 @@ export class SqliteStrategyRepository implements StrategyRepository, HedgeLoopRe
       const childExpected = { ...confirmationExpectedRow(latest.strategy), preflightJson: nonEmptyString(childRow.preflight_json, 'saved child preflight JSON', 1_000_000) };
       this.writeConfirmation(childExpected, 'EXECUTING', null);
       const updatedChild = this.getStrategy(latest.strategy.id);
-      this.updateLoop(current, 'RUNNING', current.loop.confirmedAt ?? updatedChild.updatedAt, null, true);
+      this.updateLoop(current, 'RUNNING', current.loop.confirmedAt ?? updatedChild.updatedAt, null, updatedChild.updatedAt);
     }, 'confirm');
   }
 
@@ -2604,7 +2604,8 @@ export class SqliteStrategyRepository implements StrategyRepository, HedgeLoopRe
       const childRow = raw.children.at(-1) as StrategyDbRow;
       const childExpected = { ...confirmationExpectedRow(latest.strategy), preflightJson: nonEmptyString(childRow.preflight_json, 'saved child preflight JSON', 1_000_000) };
       this.writeConfirmation(childExpected, 'PREFLIGHT_INVALIDATED', JSON.stringify(detail));
-      this.updateLoop(current, 'STOPPED', current.loop.confirmedAt, detail, true);
+      const updatedChild = this.getStrategy(latest.strategy.id);
+      this.updateLoop(current, 'STOPPED', current.loop.confirmedAt, detail, updatedChild.updatedAt);
     }, 'invalidate');
   }
 
@@ -2793,9 +2794,10 @@ export class SqliteStrategyRepository implements StrategyRepository, HedgeLoopRe
     });
   }
 
-  private updateLoop(current: HedgeLoopSnapshot, state: HedgeLoopState, confirmedAt: string | null, issue: ErrorDetail | null, confirmation = false): void {
+  private updateLoop(current: HedgeLoopSnapshot, state: HedgeLoopState, confirmedAt: string | null, issue: ErrorDetail | null, confirmationNotBefore: string | null = null): void {
     const now = isoTimestamp(this.clock().toISOString(), 'loop write clock time');
-    if (confirmation && (now < current.loop.updatedAt || (confirmedAt !== null && now < confirmedAt))) throw loopStorageError(current.loop.id, 'STORAGE_TRANSITION_REJECTED', 'updatedAt', `confirmation time at least ${current.loop.updatedAt}`, now);
+    const minimumUpdatedAt = confirmationNotBefore !== null && confirmationNotBefore > current.loop.updatedAt ? confirmationNotBefore : current.loop.updatedAt;
+    if (confirmationNotBefore !== null && now < minimumUpdatedAt) throw loopStorageError(current.loop.id, 'STORAGE_TRANSITION_REJECTED', 'updatedAt', `confirmation time at least ${minimumUpdatedAt}`, now);
     const updatedAt = now < current.loop.updatedAt ? current.loop.updatedAt : now;
     const result = this.loopStore.update(current.loop.id, current.loop.version, state, confirmedAt, issue === null ? null : JSON.stringify(issue), updatedAt);
     if (!sqliteIntegerEquals(result.changes, 1)) throw loopStorageError(current.loop.id, 'STORAGE_RECORD_INVALID', 'conditional update', 'exactly one parent changed under transaction lock', `changes=${result.changes}`);
