@@ -3,6 +3,10 @@ const contractExchange = document.querySelector('#contract-exchange');
 const symbolInput = document.querySelector('#symbol');
 const quantityInput = document.querySelector('#base-quantity');
 const modeInput = document.querySelector('#mode');
+const taskTypeInput = document.querySelector('#task-type');
+const resumeTypeInput = document.querySelector('#resume-type');
+const totalQuantityInput = document.querySelector('#total-quantity');
+const batchQuantityInput = document.querySelector('#batch-quantity');
 const preflightForm = document.querySelector('#preflight-form');
 const preflightButton = document.querySelector('#preflight-button');
 const resumeStrategyIdInput = document.querySelector('#resume-strategy-id');
@@ -17,7 +21,10 @@ const preflightInputs = [
   contractExchange,
   symbolInput,
   quantityInput,
-  modeInput
+  modeInput,
+  taskTypeInput,
+  totalQuantityInput,
+  batchQuantityInput
 ];
 
 let strategyId = null;
@@ -26,6 +33,8 @@ let requestPending = false;
 let inputRevision = 0;
 let submittedStrategyInput = null;
 let displayedStrategyState = null;
+let displayedLoopId = null;
+let loopController = null;
 
 const executionModes = new Set([
   'CONCURRENT',
@@ -93,6 +102,11 @@ const errorCodes = new Set([
   'REQUEST_FIELD_INVALID',
   'REQUEST_OPERATION_FAILED',
   'REQUEST_ROUTE_NOT_FOUND',
+  'HEDGE_LOOP_NOT_FOUND',
+  'HEDGE_LOOP_STATE_MISMATCH',
+  'HEDGE_LOOP_OPERATION_BUSY',
+  'HEDGE_LOOP_CHILD_FAILED',
+  'HEDGE_LOOP_SHUTTING_DOWN',
   'STRATEGY_NOT_FOUND',
   'STRATEGY_STATE_MISMATCH',
   'STRATEGY_OPERATION_BUSY',
@@ -144,11 +158,16 @@ function resetOrderList(id) {
 }
 
 function updateConfirmButton() {
+  if (loopController?.isLoop()) {
+    loopController.updateConfirmButton();
+    return;
+  }
   if (displayedStrategyState === 'PREFLIGHT_INVALIDATED') {
     riskAck.checked = false;
   }
   confirmButton.disabled = (
     requestPending
+    || displayedLoopId !== null
     || strategyId === null
     || !preflightReady
     || !riskAck.checked
@@ -167,7 +186,8 @@ function clearPreview() {
     'position-mode',
     'leverage',
     'strategy-id',
-    'strategy-state'
+    'strategy-state',
+    'strategy-loop'
   ]) {
     setText(id, '—');
   }
@@ -184,6 +204,8 @@ function resetActionablePreview(message, kind = '') {
   requestPending = false;
   submittedStrategyInput = null;
   displayedStrategyState = null;
+  displayedLoopId = null;
+  loopController?.reset();
   riskAck.checked = false;
   preflightButton.disabled = false;
   loadStrategyButton.disabled = false;
@@ -202,6 +224,8 @@ for (const input of preflightInputs) {
   input.addEventListener('input', invalidatePreflight);
   input.addEventListener('change', invalidatePreflight);
 }
+
+resumeTypeInput.addEventListener('change', invalidatePreflight);
 
 resumeStrategyIdInput.addEventListener('input', () => {
   inputRevision += 1;
@@ -378,6 +402,14 @@ function validatedErrorSubject(value) {
           : { field: requiredString(subject.field, 128, 'error.subject.field') })
       };
     }
+    case 'hedge-loop': {
+      const subject = exactObject(value, ['type', 'loopId'], ['strategyId', 'field'], 'error.subject');
+      const result = { type: subject.type, loopId: requiredString(subject.loopId, 128, 'error.subject.loopId') };
+      for (const field of ['strategyId', 'field']) {
+        if (subject[field] !== undefined) result[field] = requiredString(subject[field], 128, `error.subject.${field}`);
+      }
+      return result;
+    }
     case 'database': {
       const subject = exactObject(value, ['type'], [
         'path', 'table', 'recordId', 'field', 'operation'
@@ -396,7 +428,7 @@ function validatedErrorSubject(value) {
       return result;
     }
     default:
-      throw validationFailure('error.subject.type', 'configuration/request/exchange/market/account/strategy/database', observedResponseValue(value.type));
+      throw validationFailure('error.subject.type', 'configuration/request/exchange/market/account/strategy/hedge-loop/database', observedResponseValue(value.type));
   }
 }
 
@@ -508,10 +540,10 @@ function validatedErrorEvidence(value, field = 'evidence') {
   return result;
 }
 
-function decimalParts(value, positive = false) {
+function decimalParts(value, positive = false, maximumLength = 10_000) {
   const text = positive
-    ? positiveDecimalString(value)
-    : nonNegativeDecimalString(value);
+    ? positiveDecimalString(value, maximumLength)
+    : nonNegativeDecimalString(value, maximumLength);
   const [whole, fraction = ''] = text.split('.');
   return {
     text,
@@ -524,17 +556,17 @@ function scaledUnits(value, scale) {
   return value.units * (10n ** BigInt(scale - value.scale));
 }
 
-function compareDecimals(leftText, rightText) {
-  const left = decimalParts(leftText);
-  const right = decimalParts(rightText);
+function compareDecimals(leftText, rightText, maximumLength = 10_000) {
+  const left = decimalParts(leftText, false, maximumLength);
+  const right = decimalParts(rightText, false, maximumLength);
   const scale = Math.max(left.scale, right.scale);
   const leftUnits = scaledUnits(left, scale);
   const rightUnits = scaledUnits(right, scale);
   return leftUnits < rightUnits ? -1 : leftUnits > rightUnits ? 1 : 0;
 }
 
-function sumDecimalParts(values) {
-  const parsed = values.map((value) => decimalParts(value));
+function sumDecimalParts(values, maximumLength = 10_000) {
+  const parsed = values.map((value) => decimalParts(value, false, maximumLength));
   const scale = parsed.reduce(
     (highest, value) => Math.max(highest, value.scale),
     0
@@ -1395,7 +1427,8 @@ async function validatedStatusResponse(
     'preflight',
     'orders',
     'actualFills'
-  ], [], 'status');
+  ], ['loopId'], 'status');
+  const loopId = Object.hasOwn(response, 'loopId') ? validatedLoopId(response.loopId, 'status.loopId') : null;
   if (
     !Array.isArray(response.orders)
     || response.orders.length > orderRoles.size
@@ -1429,7 +1462,8 @@ async function validatedStatusResponse(
     strategy,
     preflight: preview,
     orders,
-    actualFills
+    actualFills,
+    loopId
   };
 }
 
@@ -1442,6 +1476,13 @@ function canonicalStrategyId(value) {
     throw new Error('invalid strategy id');
   }
   return id;
+}
+
+function validatedLoopId(value, field = 'loop.id') {
+  if (typeof value !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value)) {
+    throw validationFailure(field, 'UUID v4', typeof value === 'string' ? value : observedResponseValue(value));
+  }
+  return value;
 }
 
 function validatedLoadedInput(value) {
@@ -1538,6 +1579,7 @@ function renderOrderIds(id, orders) {
 }
 
 function renderStatus(status) {
+  setText('strategy-loop', status.loopId ?? '—');
   renderPreflight({
     id: status.strategy.id,
     preflight: status.preflight,
@@ -1608,6 +1650,10 @@ function formattedSubject(subject) {
         + ` · symbol=${subject.symbol} · field=${subject.field}`;
     case 'strategy':
       return `${subject.type} · strategyId=${subject.strategyId}`
+        + (subject.field === undefined ? '' : ` · field=${subject.field}`);
+    case 'hedge-loop':
+      return `${subject.type} · loopId=${subject.loopId}`
+        + (subject.strategyId === undefined ? '' : ` · strategyId=${subject.strategyId}`)
         + (subject.field === undefined ? '' : ` · field=${subject.field}`);
     case 'database': {
       const parts = ['path', 'table', 'recordId', 'field', 'operation']
@@ -1749,6 +1795,7 @@ function operatorFailureMessage(operation, error) {
 }
 
 async function refreshStatus() {
+  if (loopController.isLoop()) return loopController.refresh();
   if (
     strategyId === null
     || submittedStrategyInput === null
@@ -1781,7 +1828,10 @@ async function refreshStatus() {
     ) {
       return;
     }
-    preflightReady = resumableStates.has(status.strategy.state);
+    if (status.loopId !== displayedLoopId) {
+      throw validationFailure('status.loopId', String(displayedLoopId), String(status.loopId));
+    }
+    preflightReady = displayedLoopId === null && resumableStates.has(status.strategy.state);
     displayedStrategyState = status.strategy.state;
     if (!preflightReady) {
       riskAck.checked = false;
@@ -1820,6 +1870,7 @@ async function refreshStatus() {
 
 resumeForm.addEventListener('submit', async (event) => {
   event.preventDefault();
+  if (loopController.isLoadingLoop()) return loopController.load();
   inputRevision += 1;
   const loadRevision = inputRevision;
   resetActionablePreview('正在加载已有对冲任务。');
@@ -1858,6 +1909,8 @@ resumeForm.addEventListener('submit', async (event) => {
       return;
     }
     const submittedInput = loaded.submittedInput;
+    taskTypeInput.value = 'SINGLE';
+    loopController.configureFields();
     spotExchange.value = submittedInput.spotExchangeId;
     contractExchange.value = submittedInput.contractExchangeId;
     symbolInput.value = submittedInput.symbol;
@@ -1865,7 +1918,8 @@ resumeForm.addEventListener('submit', async (event) => {
     modeInput.value = submittedInput.mode;
     submittedStrategyInput = submittedInput;
     strategyId = requestedStrategyId;
-    preflightReady = resumableStates.has(loaded.status.strategy.state);
+    displayedLoopId = loaded.status.loopId;
+    preflightReady = displayedLoopId === null && resumableStates.has(loaded.status.strategy.state);
     displayedStrategyState = loaded.status.strategy.state;
     riskAck.checked = false;
     renderStatus(loaded.status);
@@ -1902,6 +1956,7 @@ resumeForm.addEventListener('submit', async (event) => {
 
 preflightForm.addEventListener('submit', async (event) => {
   event.preventDefault();
+  if (loopController.isLoop()) return loopController.preflight();
   invalidatePreflight();
   if (!preflightForm.reportValidity()) {
     setMessage('请完整填写合法的开仓参数。', 'error');
@@ -1965,8 +2020,10 @@ preflightForm.addEventListener('submit', async (event) => {
 riskAck.addEventListener('change', updateConfirmButton);
 
 confirmButton.addEventListener('click', async () => {
+  if (loopController.isLoop()) return loopController.confirm();
   if (
     strategyId === null
+    || displayedLoopId !== null
     || !preflightReady
     || !riskAck.checked
     || requestPending
@@ -2059,6 +2116,29 @@ async function loadExchanges() {
   }
 }
 
+loopController = createHedgeLoopController({
+  requestJson, validatedPreview, validatedLoadedInput, validatedLoadedStatusResponse,
+  exactObject, positiveDecimalString, nonNegativeDecimalString, matchingString,
+  validatedLoopId, canonicalTimestamp, validatedErrorDetail, validationFailure,
+  compareDecimals: (left, right) => compareDecimals(left, right, 1_000_000),
+  sumDecimalParts: values => sumDecimalParts(values, 1_000_000),
+  decimalPartsEqual,
+  renderPreflight, renderStatus, setText, setMessage,
+  detailLines, operatorFailureMessage, invalidate: invalidatePreflight,
+  readInput: () => ({ spotExchangeId: spotExchange.value, contractExchangeId: contractExchange.value,
+    symbol: symbolInput.value, mode: modeInput.value,
+    totalBaseQuantity: totalQuantityInput.value, batchBaseQuantity: batchQuantityInput.value }),
+  restoreInput: input => {
+    spotExchange.value = input.spotExchangeId;
+    contractExchange.value = input.contractExchangeId;
+    symbolInput.value = input.symbol;
+    modeInput.value = input.mode;
+    totalQuantityInput.value = input.totalBaseQuantity;
+    batchQuantityInput.value = input.batchBaseQuantity;
+  },
+  formValid: () => preflightForm.reportValidity()
+});
 clearPreview();
+loopController.reset();
 updateConfirmButton();
 void loadExchanges();

@@ -86,6 +86,25 @@ function codedError(message: string, code: string): Error {
   return Object.assign(new Error(message), { code });
 }
 
+test('projects a loop failure with child and batch diagnosis while redacting nested credentials', async () => {
+  const { errorEvidence } = await loadEvidenceModule();
+  const moduleName = '../../src/errors/trade-ops-error.js';
+  const { createTradeOpsError } = await import(moduleName);
+  const error = createTradeOpsError({
+    code: 'HEDGE_LOOP_CHILD_FAILED', phase: 'storage',
+    subject: { type: 'hedge-loop', loopId: 'loop-evidence', strategyId: 'child-evidence' },
+    expected: 'HEDGED', actual: 'HEDGE_INCOMPLETE',
+    evidence: { type: 'HedgeLoopBatch', message: 'batchNumber=4; failureCode=HEDGE_ORDER_CANCELED' }
+  }, [], { cause: new Error('synthetic child read failed apiKey=synthetic-loop-api-key') });
+  const projected = errorEvidence(error, ['synthetic-loop-api-key'], false);
+  const rendered = JSON.stringify(projected);
+  assert.match(rendered, /loop-evidence/u);
+  assert.match(rendered, /child-evidence/u);
+  assert.match(rendered, /batchNumber=4/u);
+  assert.match(rendered, /HEDGE_ORDER_CANCELED/u);
+  assert.equal(rendered.includes('synthetic-loop-api-key'), false);
+});
+
 test('projects distinct native failures with nested causes and stacks', async () => {
   const { errorEvidence } = await loadEvidenceModule();
   const permission = codedError('EACCES: open /synthetic/config', 'EACCES');

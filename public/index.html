@@ -20,6 +20,13 @@
         <form id="preflight-form">
           <div class="form-grid">
             <label>
+              任务类型
+              <select id="task-type" name="taskType">
+                <option value="SINGLE" selected>单次对冲</option>
+                <option value="LOOP">串行循环对冲</option>
+              </select>
+            </label>
+            <label>
               现货交易所
               <select id="spot-exchange" name="spotExchangeId" required>
                 <option value="" selected disabled>请选择现货交易所</option>
@@ -35,10 +42,14 @@
               交易对
               <input id="symbol" name="symbol" value="BTC/USDT" maxlength="64" required>
             </label>
-            <label>
+            <label id="single-parameters">
               基础资产数量
               <input id="base-quantity" name="requestedBaseQuantity" inputmode="decimal" maxlength="256" required>
             </label>
+            <div id="loop-parameters" class="form-grid" hidden>
+              <label>总基础资产数量<input id="total-quantity" inputmode="decimal" maxlength="256"></label>
+              <label>每轮基础资产上限<input id="batch-quantity" inputmode="decimal" maxlength="256"></label>
+            </div>
             <label for="mode">执行模式</label>
             <select id="mode" name="mode" required>
               <option value="" selected disabled>请选择执行模式</option>
@@ -59,6 +70,9 @@
         <p>服务重启后，可用原对冲任务 ID 恢复查看；只有待确认任务可以确认，预检失效后必须重新预检。</p>
         <form id="resume-form">
           <div class="form-grid">
+            <label>加载类型
+              <select id="resume-type"><option value="SINGLE" selected>单次对冲</option><option value="LOOP">对冲循环</option></select>
+            </label>
             <label>
               对冲任务 ID
               <input
@@ -99,6 +113,22 @@
           <button id="confirm-button" type="button" disabled>确认开仓</button>
           <button id="refresh-button" type="button" disabled>刷新状态</button>
         </div>
+        <p id="loop-authorization" class="message" hidden>确认循环将授权后台逐轮执行；关闭页面不会撤销授权。每轮可靠完成后才会创建下一轮，页面每 5 秒只读刷新。</p>
+      </section>
+
+      <section id="loop-progress" class="panel" aria-labelledby="loop-title" hidden data-stale="false">
+        <h2 id="loop-title">循环总进度</h2>
+        <dl class="metrics">
+          <div><dt>循环 ID</dt><dd id="loop-id">—</dd></div>
+          <div><dt>循环状态</dt><dd id="loop-state">—</dd></div>
+          <div><dt>已完成 / 总基础资产数量</dt><dd id="loop-completed">—</dd></div>
+          <div><dt>剩余数量</dt><dd id="loop-remaining">—</dd></div>
+          <div><dt>超额数量</dt><dd id="loop-excess">—</dd></div>
+          <div><dt>已完成轮数</dt><dd id="loop-completed-batches">—</dd></div>
+          <div><dt>当前轮</dt><dd id="loop-batch">—</dd></div>
+        </dl>
+        <p id="loop-snapshot-age" class="message" role="status"></p>
+        <p id="loop-issue" class="message" data-kind="error"></p>
       </section>
 
       <section class="panel" aria-labelledby="status-title">
@@ -106,6 +136,7 @@
         <dl class="metrics">
           <div><dt>对冲任务 ID</dt><dd id="strategy-id">—</dd></div>
           <div><dt>对冲状态</dt><dd id="strategy-state">—</dd></div>
+          <div><dt>所属循环</dt><dd id="strategy-loop">—</dd></div>
           <div><dt>现货实际成交</dt><dd id="spot-actual-fill">0</dd></div>
           <div><dt>合约做空实际成交</dt><dd id="contract-actual-fill">0</dd></div>
           <div><dt>未匹配基础资产数量</dt><dd id="unmatched-quantity">0</dd></div>
@@ -122,6 +153,7 @@
         </div>
       </section>
     </main>
+    <script src="/hedge-loops.js" defer></script>
     <script src="/app.js" defer></script>
   </body>
 </html>

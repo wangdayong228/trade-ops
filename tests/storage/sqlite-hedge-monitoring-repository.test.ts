@@ -4,12 +4,17 @@ import Database from 'better-sqlite3';
 import { SqliteStrategyRepository } from '../../src/storage/sqlite-strategy-repository.js';
 import { SqliteFundingRateRepository } from '../../src/storage/sqlite-funding-rate-repository.js';
 import { SqliteHedgeMonitoringRepository } from '../../src/storage/sqlite-hedge-monitoring-repository.js';
-import { SQLITE_STRATEGY_SCHEMA } from '../../src/storage/schema.js';
+import { SQLITE_STRATEGY_SCHEMA, SQLITE_V3_SCHEMA_METADATA, SQLITE_V4_SCHEMA_METADATA } from '../../src/storage/schema.js';
+import { SQLITE_HEDGE_LOOP_SCHEMA } from '../../src/storage/hedge-loop-schema.js';
 import { monitoringFixture } from '../support/hedge-monitoring-fixture.js';
 import { projectQuantities } from '../../src/monitoring/hedge-monitoring-projection.js';
 import { projectErrorEvidence } from '../../src/errors/trade-ops-error.js';
 
-test('fresh schema has four monitoring tables and version 4', () => {
+// Pinned historical schema includes the original indexes and immutable-event triggers.
+const PINNED_V3_SCHEMA = SQLITE_STRATEGY_SCHEMA.replace(SQLITE_HEDGE_LOOP_SCHEMA, '')
+  .replace(SQLITE_V4_SCHEMA_METADATA, SQLITE_V3_SCHEMA_METADATA);
+
+test('fresh schema has four monitoring tables and version 5', () => {
   const db = new Database(':memory:');
   try {
     new SqliteStrategyRepository(db);
@@ -29,7 +34,7 @@ test('fresh schema has four monitoring tables and version 4', () => {
           version: number;
         }
       ).version,
-      4
+      5
     );
   } finally {
     db.close();
@@ -126,7 +131,7 @@ test('a structurally valid but semantically corrupt projection cannot masquerade
 test('v3 migration marks preexisting terminal tasks as historical without a success report', () => {
   const db = new Database(':memory:');
   try {
-    db.exec(SQLITE_STRATEGY_SCHEMA);
+    db.exec(PINNED_V3_SCHEMA);
     // Seed a pinned v3 row with a valid normalized preflight from the fake fixture.
     const f = monitoringFixture();
     const row = f.database
@@ -165,23 +170,23 @@ test('a report with self-consistent quantities that contradict its bound orders 
     /quantit.*(order|evidence)/i
   );
 });
-test('v3 to v4 failure rolls back new objects and metadata while retaining all original rows', () => {
+test('v3 to v5 failure rolls back new objects and metadata while retaining all original rows', () => {
   const db = new Database(':memory:');
   try {
-    db.exec(SQLITE_STRATEGY_SCHEMA);
+    db.exec(PINNED_V3_SCHEMA);
     const before = db
       .prepare('SELECT name,sql FROM sqlite_schema ORDER BY name')
       .all();
     const exec = db.exec.bind(db);
     db.exec = (sql) => {
       if (sql.includes('CREATE TABLE hedge_alerts'))
-        throw new Error('synthetic v4 migration failure');
+        throw new Error('synthetic v5 migration failure');
       return exec(sql);
     };
     assert.throws(
       () => new SqliteStrategyRepository(db),
       (error) =>
-        /synthetic v4 migration failure/.test(
+        /synthetic v5 migration failure/.test(
           JSON.stringify(projectErrorEvidence(error))
         )
     );

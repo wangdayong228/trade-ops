@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { Writable } from 'node:stream';
 import { tmpdir } from 'node:os';
 import test, { type TestContext } from 'node:test';
-import { runInNewContext } from 'node:vm';
+import { createContext, runInContext } from 'node:vm';
 import Database from 'better-sqlite3';
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import { makeClientOrderId } from '../../src/domain/client-order-id.js';
@@ -774,38 +774,8 @@ async function browserHarness(
   initialFetch?: BrowserFetch,
   browserCrypto?: unknown
 ): Promise<BrowserHarness> {
-  const ids = [
-    'spot-exchange',
-    'contract-exchange',
-    'symbol',
-    'base-quantity',
-    'mode',
-    'preflight-form',
-    'preflight-button',
-    'resume-strategy-id',
-    'resume-form',
-    'load-strategy-button',
-    'risk-ack',
-    'confirm-button',
-    'refresh-button',
-    'operator-message',
-    'requested-quantity',
-    'effective-quantity',
-    'spot-price',
-    'contract-price',
-    'spot-balance',
-    'contract-balance',
-    'margin-mode',
-    'position-mode',
-    'leverage',
-    'strategy-id',
-    'strategy-state',
-    'spot-order-ids',
-    'contract-order-ids',
-    'spot-actual-fill',
-    'contract-actual-fill',
-    'unmatched-quantity'
-  ];
+  const html = await readFile('public/index.html', 'utf8');
+  const ids = [...html.matchAll(/id="([^"]+)"/g)].map(match => match[1]!);
   const elements = new Map(ids.map((id) => [id, new FakeBrowserElement()]));
   const fetchCalls: BrowserHarness['fetchCalls'] = [];
   let currentFetch: BrowserFetch = initialFetch ?? (async (url) => {
@@ -826,8 +796,11 @@ async function browserHarness(
       return new FakeBrowserElement();
     }
   };
-  const script = await readFile('public/app.js', 'utf8');
-  runInNewContext(script, {
+  const context = createContext({
+    window: { addEventListener(): void {} },
+    AbortController,
+    setTimeout: (): number => 1,
+    clearTimeout(): void {},
     crypto: arguments.length >= 2 ? browserCrypto : webcrypto,
     document,
     fetch: async (
@@ -839,6 +812,9 @@ async function browserHarness(
     },
     TextEncoder
   });
+  for (const match of html.matchAll(/<script src="\/([^"?]+)" defer><\/script>/g)) {
+    runInContext(await readFile(`public/${match[1]}`, 'utf8'), context, { filename: match[1]! });
+  }
   await flushImmediate();
   elements.get('spot-exchange')!.value = 'bitget';
   elements.get('contract-exchange')!.value = 'okx';

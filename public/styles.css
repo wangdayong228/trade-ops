@@ -11,6 +11,18 @@
   box-sizing: border-box;
 }
 
+[hidden] {
+  display: none !important;
+}
+
+#loop-parameters {
+  grid-column: 1 / -1;
+}
+
+#loop-progress[data-stale="true"] {
+  border-color: #b55b1b;
+}
+
 body {
   margin: 0;
 }

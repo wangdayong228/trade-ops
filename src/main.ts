@@ -64,6 +64,7 @@ import { SqliteFundingRateRepository } from './storage/sqlite-funding-rate-repos
 import { claimSqliteProcessOwnership } from './storage/sqlite-process-owner.js';
 import { SqliteStrategyRepository } from './storage/sqlite-strategy-repository.js';
 import { HedgeCoordinator } from './strategy/hedge-coordinator.js';
+import { HedgeLoopService } from './strategy/hedge-loop-service.js';
 import { HedgeReconciliation } from './strategy/hedge-reconciliation.js';
 import { OrderMonitor } from './strategy/order-monitor.js';
 import { PreflightService } from './strategy/preflight-service.js';
@@ -143,6 +144,7 @@ export interface ServiceComposition {
   readonly repository: SqliteStrategyRepository;
   readonly preflightService: PreflightService;
   readonly coordinator: HedgeCoordinator;
+  readonly hedgeLoopService: HedgeLoopService;
   readonly monitor: OrderMonitor;
   readonly fundingRateSync: FundingRateSyncLifecycle;
   readonly server: FastifyInstance;
@@ -151,6 +153,7 @@ export interface ServiceComposition {
 export interface RunnableComposition {
   readonly hedgeMonitoring?:Pick<HedgeMonitoring,'start'|'stop'>;
   readonly notificationDispatcher?:NotificationLifecycle;
+  readonly hedgeLoopService?: Pick<HedgeLoopService, 'beginShutdown' | 'stop'>;
   readonly runtimeStatus?: Pick<RuntimeStatus, 'setPhase'>;
   readonly config: {
     readonly host: '127.0.0.1' | '::1';
@@ -720,8 +723,15 @@ export function composeService(
       ),
       componentContext('hedge-coordinator', 'constructed')
     );
+    const hedgeLoopService = runStartupBoundary(
+      () => new HedgeLoopService({ repository, preflight: preflightService, coordinator,
+        observer: hedgeMonitoring.observe,
+        secretProvider: () => configuredSecretValues(env),
+        ...(operationalLog === undefined ? {} : { operationalLog }) }),
+      componentContext('hedge-loop-service', 'constructed')
+    );
     const monitor = runStartupBoundary(
-      () => new OrderMonitor(repository, coordinator, operationalLog,hedgeMonitoring.observe),
+      () => new OrderMonitor(repository, coordinator, operationalLog, hedgeLoopService, hedgeMonitoring.observe),
       componentContext('order-monitor', 'constructed')
     );
     const server = runStartupBoundary(
@@ -733,6 +743,7 @@ export function composeService(
         confirmationService,
         repository,
         coordinator,
+        hedgeLoops: { service: hedgeLoopService, repository },
         secretProvider: () => configuredSecretValues(env),
         ...(options.loggerInstance === undefined
           ? (options.logger === undefined ? {} : { logger: options.logger })
@@ -754,6 +765,7 @@ export function composeService(
       repository,
       preflightService,
       coordinator,
+      hedgeLoopService,
       monitor,
       fundingRateSync,
       server
@@ -835,9 +847,14 @@ export async function startService<T extends RunnableComposition>(
     ): void => {
       failures.push(startupFailure(error, context));
     };
-    try {await composition.hedgeMonitoring?.stop();}
+    try {
+      composition.hedgeLoopService?.beginShutdown();
+    } catch (error) {
+      rememberFailure(error, componentContext('hedge-loop-admission', 'stopped'));
+    }
+    try { if (composition.hedgeMonitoring !== undefined) await composition.hedgeMonitoring.stop(); }
     catch(error){rememberFailure(error,componentContext('hedge-monitoring','stopped'));}
-    try {await composition.notificationDispatcher?.stop();}
+    try { if (composition.notificationDispatcher !== undefined) await composition.notificationDispatcher.stop(); }
     catch(error){rememberFailure(error,componentContext('notification-dispatcher','stopped'));}
     try {
       await composition.fundingRateSync.stop();
@@ -851,6 +868,11 @@ export async function startService<T extends RunnableComposition>(
       await composition.monitor.stop();
     } catch (error) {
       rememberFailure(error, componentContext('order-monitor', 'stopped'));
+    }
+    try {
+      await composition.hedgeLoopService?.stop();
+    } catch (error) {
+      rememberFailure(error, componentContext('hedge-loop-service', 'stopped'));
     }
     try {
       await composition.server.close();

@@ -87,7 +87,8 @@ export function assertMonitoringSchema(database: Database.Database): void {
   for (const row of rows) {
     if (
       (tables.has(row.tbl_name) || row.name.startsWith('hedge_')) &&
-      !MONITORING_SCHEMA_OBJECTS.some((o) => o.name === row.name)
+      !MONITORING_SCHEMA_OBJECTS.some((o) => o.name === row.name) &&
+      !['hedge_loops', 'hedge_loop_batches', 'hedge_loops_running_idx'].includes(row.name)
     )
       throw new Error(
         `monitoring schema object: expected known object; actual ${row.name} on ${row.tbl_name}`
@@ -103,12 +104,12 @@ export function assertMonitoringSchema(database: Database.Database): void {
       );
 }
 
-export function migrateMonitoringSchema(database: Database.Database): void {
+export function migrateMonitoringSchema(database: Database.Database, version: 4 | 5 = 4): void {
   database.transaction(() => {
     for (const object of MONITORING_SCHEMA_OBJECTS) database.exec(object.sql);
     database.exec(`DROP TABLE strategy_schema_metadata;
-      CREATE TABLE strategy_schema_metadata (singleton INTEGER PRIMARY KEY CHECK(singleton=1), version INTEGER NOT NULL CHECK(version=4));
-      INSERT INTO strategy_schema_metadata VALUES(1,4);`);
+      CREATE TABLE strategy_schema_metadata (singleton INTEGER PRIMARY KEY CHECK(singleton=1), version INTEGER NOT NULL CHECK(version=${version}));
+      INSERT INTO strategy_schema_metadata VALUES(1,${version});`);
     const historical = database
       .prepare(
         "SELECT id,updated_at FROM strategies WHERE state IN ('HEDGED','FAILED','HEDGE_INCOMPLETE')"

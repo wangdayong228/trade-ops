@@ -476,6 +476,47 @@ test('isolates one continuation failure and continues recovery', async () => {
   assert.deepEqual(continuation.calls, ['fails', 'continues']);
 });
 
+test('loop recovery runs after all child attempts and its failure leaves later scans available', async () => {
+  const calls: string[] = [];
+  let failLoop = true;
+  const Monitor = OrderMonitor as unknown as new (...args: unknown[]) => OrderMonitor;
+  const monitor = new Monitor(
+    monitorRepository([monitorStrategy('child', 'WAITING_HEDGE')]),
+    { async confirmAndExecute(id: string) { calls.push(id); throw new Error('synthetic child failure'); } },
+    undefined,
+    { async recover() { calls.push('loops'); if (failLoop) throw new Error('synthetic loop scan failure'); } }
+  );
+  await assert.rejects(monitor.recover(), /synthetic loop scan failure/);
+  assert.deepEqual(calls, ['child', 'loops']);
+  failLoop = false;
+  await monitor.recover();
+  assert.deepEqual(calls, ['child', 'loops', 'child', 'loops']);
+});
+
+test('stop waits for appended loop recovery and overlapping recover calls share that scan', async () => {
+  let release!: () => void;
+  let started!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const entered = new Promise<void>(resolve => { started = resolve; });
+  let calls = 0;
+  const Monitor = OrderMonitor as unknown as new (...args: unknown[]) => OrderMonitor;
+  const monitor = new Monitor(monitorRepository([]), new CapturingContinuation(), undefined, {
+    async recover() { calls++; started(); await gate; }
+  });
+  const first = monitor.recover();
+  await flushMicrotasks();
+  assert.equal(calls, 1, 'loop recovery must be part of the monitor recovery operation');
+  await entered;
+  const second = monitor.recover();
+  let stopped = false;
+  const stop = monitor.stop().then(() => { stopped = true; });
+  await Promise.resolve();
+  assert.equal(stopped, false);
+  assert.equal(calls, 1);
+  release();
+  await Promise.all([first, second, stop]);
+});
+
 test('logging failures cannot change recovery forwarding', async () => {
   const records = [monitorStrategy('fails', 'EXECUTING')];
   const continuation = new CapturingContinuation();
