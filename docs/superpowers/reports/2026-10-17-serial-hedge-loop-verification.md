@@ -1,6 +1,6 @@
 # 串行循环对冲验收证据
 
-日期：2026-10-17。范围：Task 7 的组合验收与操作说明；生产错误修复归原 Task 处理。最终验证基线为 `623b04f9b425855d24f2499d292ee2bde128cd80`（包含原Task修复）。
+日期：2026-10-17。范围：串行循环对冲实施与验收。Task 7 组合验收实现基线为 `623b04f9b425855d24f2499d292ee2bde128cd80`；最终全仓验证覆盖代码提交 `672ce94`。
 
 ## 环境与边界
 
@@ -43,10 +43,14 @@
 | `env PATH=/Users/dayong/.nvm/versions/node/v20.19.4/bin:$PATH node --test dist/tests/acceptance/hedge-loop.test.js dist/tests/acceptance/hedge-opening.test.js dist/tests/acceptance/quote-budget.test.js` | exit0，tests92/pass92/fail0/cancelled0/skipped0；完整TAP `.superpowers/sdd/task-7-acceptance.log` |
 | `env PATH=/Users/dayong/.nvm/versions/node/v20.19.4/bin:$PATH node --test dist/tests/strategy/hedge-loop-service.test.js dist/tests/http/hedge-loop-routes.test.js` | exit0，tests89/pass89/fail0/cancelled0/skipped0；fixture影响的focused检查，完整TAP `.superpowers/sdd/task-7-focused.log` |
 | `env PATH=/Users/dayong/.nvm/versions/node/v20.19.4/bin:$PATH npm run build && env PATH=/Users/dayong/.nvm/versions/node/v20.19.4/bin:$PATH node --test --test-name-pattern='rollback verification failure' dist/tests/acceptance/hedge-loop.test.js` | 最后自检将注入错误准确命名为关联INSERT失败，并加强原INSERT错误与rollback读失败均保留的断言；exit0，pass1/skip25/fail0；日志 `.superpowers/sdd/task-7-rollback-final.log` |
-| `npm test`（相同Node20 PATH） | 待父代理最终全仓验证，不预填结果 |
-| 全分支affected-path-review、consistency-check、post-verification-check、finishing | 待父代理完成，不以文档自检替代交易代码审查 |
+| `env PATH=/Users/dayong/.nvm/versions/node/v20.19.4/bin:$PATH npm test > .superpowers/serial-loop-final-tests.log 2>&1` | 最终审查前父代理在 `d30d5e0` 执行，exit0；tests2161/pass2161/fail0/cancelled0/skipped0/todo0；严格TypeScript构建成功，测试耗时4583ms；日志10875行，未见运行期警告或未处理异常 |
+| `env PATH=/Users/dayong/.nvm/versions/node/v20.19.4/bin:$PATH npm run build && env PATH=/Users/dayong/.nvm/versions/node/v20.19.4/bin:$PATH node --test dist/tests/strategy/hedge-loop-service.test.js dist/tests/acceptance/hedge-loop.test.js dist/tests/http/hedge-loop-ui.test.js` | 最终审查两项修复的完整focused，exit0；tests161/pass161/fail0/skipped0；真实字节冲突、文件库重组、原ID恢复、临时守卫解除及真实HTTP与页面脚本合同均通过 |
+| `env PATH=/Users/dayong/.nvm/versions/node/v20.19.4/bin:$PATH npm test > .superpowers/serial-loop-final-tests-after-fixes.log 2>&1` | 父代理在修复提交 `672ce94` 执行，exit0；tests2173/pass2173/fail0/cancelled0/skipped0/todo0；严格TypeScript构建成功，测试耗时5248.686333ms；未见运行期警告或未处理异常 |
+| 全分支affected-path-review与修复复审 | 首次审查 `8650599..d30d5e0` 发现2项Important；修复 `d30d5e0..672ce94` 复审均关闭，Critical0/Important0/Minor0。逐项定位文件/符号并检查相邻路径；复用且独立核对161项focused和2173项全仓日志 |
 
-Task 7 的新增26例已全部通过；整个计划的最终全仓验证与全分支审查尚待父代理，不在本报告中提前声称完成。完成后须追加实际结果。
+Task 7 最初新增26例及审查补充回归均通过；修复后最终全仓2173例通过。最终全路径复审没有未解决发现。
+
+Node 26 的实施前基线有4个既有 `Error.stack` 属性描述符相关失败；本次没有扩大范围修改原错误读取机制。Node 20.19.4 的实施前基线1887/1887、本次最终2173/2173均退出0；不据此宣称Node 26全仓通过。
 
 ## 操作说明与人工处理
 
@@ -58,4 +62,39 @@ README、操作员手册和功能清单已同步：一次持续授权、关闭�
 
 `${failure} child stops the loop after full reconciliation and never reactivates` 的订单总数改用独立期望：FAILED固定2笔市价单，HEDGE_INCOMPLETE固定3笔订单。后者按1−0.6=0.4 BTC核对合约GTC的sell/limit/GTC请求，以及取消快照的requested0.4、filled0、remaining0.4；重组后仍核对原client/exchange ID集合、固定订单总数和父STOPPED终态。
 
-命令 `env PATH=/Users/dayong/.nvm/versions/node/v20.19.4/bin:$PATH npm run build && env PATH=/Users/dayong/.nvm/versions/node/v20.19.4/bin:$PATH node --test --test-name-pattern='^(FAILED|HEDGE_INCOMPLETE) child stops' dist/tests/acceptance/hedge-loop.test.js` exit0，pass2/fail0/skip24，无警告；日志 `.superpowers/sdd/task-7-failure-review-fix.log`。新增断言直接通过，证明已有正确行为，不记为生产RED；其余未改案例沿用前述92例及focused证据，父最终全仓验证仍待执行。
+命令 `env PATH=/Users/dayong/.nvm/versions/node/v20.19.4/bin:$PATH npm run build && env PATH=/Users/dayong/.nvm/versions/node/v20.19.4/bin:$PATH node --test --test-name-pattern='^(FAILED|HEDGE_INCOMPLETE) child stops' dist/tests/acceptance/hedge-loop.test.js` exit0，pass2/fail0/skip24，无警告；日志 `.superpowers/sdd/task-7-failure-review-fix.log`。新增断言直接通过，证明已有正确行为，不记为生产RED；这些断言也已纳入上述最终全仓2173项验证。
+
+## 最终全路径审查修复
+
+首次全分支审查范围为 `8650599..d30d5e0`，确认 Critical 0 / Important 2 / Minor 0。两项均属于批准合同的实现偏差，已由 `672ce94` 修复：
+
+- `src/strategy/hedge-loop-service.ts::blockStep` 原先把真实持久化完整性拒绝归为可自动恢复的步骤故障。现保留工厂验证通过的 `STORAGE_RECORD_INVALID` / `STORAGE_TRANSITION_REJECTED` 原始分类、对象、证据和原因，持续阻止新授权；已授权的 EXECUTING / WAITING_HEDGE 子任务仍查原订单，普通暂时故障经可靠子任务完成后仍可恢复。
+- `public/hedge-loops.js::validatePreflight` 原先用父输入原文匹配后端已规范化的子任务数量，拒绝 `1.000` 等合法输入。现只规范化派生首轮 Q，保留父 T/B 原文冻结、精确有效数字及单次任务的严格身份合同。
+
+I1 行为RED为exit1、pass2/fail4/skip98：真实第二轮 append/confirm raw JSON 字节漂移及执行完整性错误都错误地得到可恢复通用码。I2 行为RED为exit1、pass2/fail3/skip50：真实HTTP创建成功后，尾零和高精度输入在实际defer脚本组合中丢失循环ID。对应修复后focused161/161及父代理全仓2173/2173均退出0。
+
+补充测试同时证明：连续监控与真实临时文件库重新组合后，完整性issue、父版本、关联及原订单不变；原未知订单/GTC仍可查回且不加单；真实账户guard解除可继续；伪造错误对象不能获得可信分类。页面覆盖T2/B1.000、T0.300/B1、高精度尾零的预检、确认和重载，并拒绝实际Q偏差及父输入原文漂移。
+
+修复复审实际追踪 `blockStep → withLoopContext → recordLoopBlock → canResumeParent`、门禁前的原子任务恢复，以及 `validatePreflight → childInput → validatedPreview`、确认与重新加载。结论为Critical0/Important0/Minor0，原两项均关闭；没有要求进一步修改业务代码。
+
+## 一致性核对
+
+以下在最终全仓验证和代码复审后核对，会话授权、已批准spec、完整plan、绑定实现、HTTP/UI和操作说明互相比较；没有用再次运行同一测试替代文档检查。
+
+| 维度 | 核对结果 |
+| --- | --- |
+| 会话 | ✅ 当前结果符合用户已确认的串行方案、实际配平量口径和worktree实施授权；✅ 没有重新引入被排除的队列/并行/暂停/通知方案；✅ 已重新读取编码规范并遵循交易安全边界 |
+| 文档内部 | ✅ spec、plan、验收报告的授权、实施前基线、最终v4和验证阶段清楚区分；✅ T/B/C/R/Q/E、四种父状态及实际量含义一致 |
+| 跨文档/代码 | ✅ 实现和七个Task一致；✅ 提交说明对应实际范围；✅ 仓储/服务接口及main、monitor、HTTP、页面调用方一致；三接口响应与前端严格校验对应 |
+| 配置 | ✅ 没有新增环境变量或配置项，无需补模板；✅ package.json和锁文件与实施基线相同，各环境沿用原配置。测试明确Node20通过、Node26既有失败，不混淆支持声明与验证结果 |
+| 操作说明 | ✅ README、操作员手册、功能清单和实际接口/状态/迁移/恢复一致；npm test和构建已实际执行，启动命令与package脚本核对，未违反安全边界启动真实服务 |
+
+结论：全部通过。失效的未来草案链接改为普通文字引用；不将未批准文档当作实施依据。
+
+## 计划清单与交付
+
+一致性检查后重新读取完整plan并核对全部checkbox。总计50项，检查前已勾选40项，本次按证据补勾10项，剩余0项。Task7组合验收提交 `2edf953`、订单独立期望补强 `d30d5e0` 和最终两项修复 `672ce94` 均已保留；没有用未运行的命令或测试编译错误冒充通过/RED。
+
+文档本地链接检查最终exit0，25处引用均有效；`git diff --check` exit0，无输出；`git diff --exit-code 8650599 -- package.json package-lock.json` exit0，依赖与脚本保持原版本。后续只有本验收记录、授权状态、清单和timing文档更新，继续复用 `672ce94` 的最终2173项验证，无需重复执行相同交易测试。
+
+已按 `finishing-a-development-branch` 核实当前为独立worktree中的命名分支：`codex/serial-hedge-loop-20261017`，路径 `/Users/dayong/myspace/myproject/trade-ops/.worktrees/serial-hedge-loop`。按用户既有授权保留本地分支和worktree，不推送或合并；用户修改的 `docs/standards/code-rules.md` 不纳入任务提交，主工作区其他变更保持原样。
