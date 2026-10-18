@@ -26,13 +26,13 @@ export class PositionRiskMonitor {
  }
  private async collect(source:PositionRiskSource):Promise<void>{
   const generation=(this.generations.get(source.accountAlias)??0)+1;this.generations.set(source.accountAlias,generation);
-  const roundEnd=this.clock.monoMs()+15000,reads:RawRiskRead[]=[];
+  const roundEnd=this.clock.monoMs()+15000,reads:RawRiskRead[]=[],completed=new Map<RiskPart,number>();
   try{
    if(source.exchangeId==='okx'){
-    const settings=await this.read(source,'settings',generation,roundEnd);reads.push(settings);
-    if(!settings.failure&&normalizeRiskReads([settings]).accountMode!==null)reads.push(...await Promise.all((['positions','pools']as const).map(p=>this.read(source,p,generation,roundEnd))));
+    const settings=await this.read(source,'settings',generation,roundEnd,completed);reads.push(settings);
+    if(!settings.failure&&normalizeRiskReads([settings]).accountMode!==null)reads.push(...await Promise.all((['positions','pools']as const).map(p=>this.read(source,p,generation,roundEnd,completed))));
     else for(const part of ['positions','pools']as const)reads.push(this.failure(source,part,generation,'本轮设置未通过支持模式检查，依赖来源未启动'));
-   }else reads.push(...await Promise.all((['positions','pools','adl']as const).map(p=>this.read(source,p,generation,roundEnd))));
+   }else reads.push(...await Promise.all((['positions','pools','adl']as const).map(p=>this.read(source,p,generation,roundEnd,completed))));
    if(this.stopped)return;
    const observation=normalizeRiskReads(reads);
    const gap=this.gaps.get(source.accountAlias);
@@ -41,7 +41,7 @@ export class PositionRiskMonitor {
    }:undefined);
    this.gaps.delete(source.accountAlias);
    // Only current, validated source results renew monotonic freshness.
-   for(const state of observation.sourceStates)if(state.state==='VALID')this.successes.set(sourceKey(source,state.part),this.clock.monoMs());
+   for(const state of observation.sourceStates)if(state.state==='VALID'&&completed.has(state.part))this.successes.set(sourceKey(source,state.part),completed.get(state.part)!);
    this.fault=this.gaps.size?[...this.gaps.values()][0]!.evidence:null;
   }catch(error){this.rememberGap(source.accountAlias,error);}
  }
@@ -49,7 +49,7 @@ export class PositionRiskMonitor {
   this.fault=projectErrorEvidence(error,this.options.secrets??[],false);
   if(!this.gaps.has(accountAlias))this.gaps.set(accountAlias,{beganAtMs:this.clock.wallMs(),beganMonoMs:this.clock.monoMs(),evidence:this.fault});
  }
- private async read(source:PositionRiskSource,part:RiskPart,generation:number,roundEnd:number):Promise<RawRiskRead>{
+ private async read(source:PositionRiskSource,part:RiskPart,generation:number,roundEnd:number,completed:Map<RiskPart,number>):Promise<RawRiskRead>{
   if(this.stopped)return this.failure(source,part,generation,'风险采集已停止');
   const key=sourceKey(source,part);
   if(this.inFlight.has(key))return this.failure(source,part,generation,'前次真实调用尚未结束，保留来源占位');
@@ -62,6 +62,7 @@ export class PositionRiskMonitor {
   // Keep actual invocation ownership through timeout and stop until the original promise settles.
   const result=promise.then(raw=>{
    if(abort.signal.aborted||this.clock.monoMs()>=deadlineMonoMs)return this.failure(source,part,generation,'旧调用在整体截止后结束，结果已丢弃');
+   completed.set(part,this.clock.monoMs());
    return raw;
   },error=>{
    const reason=JSON.stringify(projectErrorEvidence(error,this.options.secrets??[],false));

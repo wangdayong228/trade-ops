@@ -32,7 +32,18 @@ export class SqlitePositionRiskRepository implements MonitoringRepository {
   if(alert.sourceKind!=='POSITION_RISK'){const snapshot=alert.strategyId?this.shared.snapshot(alert.strategyId):null;return snapshot?.coverage==='CURRENT'&&this.clock()-Date.parse(snapshot.observedAt)<30000;}
   const risk=validateRiskAlert(alert.evidence);if(risk.ruleId==='COVERAGE')return true;
   const snapshot=this.snapshot(risk.exchangeId,risk.accountAlias)?.observation;
-  return this.enabled&&!!snapshot&&this.refreshed.has(keyFor(snapshot))&&this.clock()-snapshot.observedAtMs<30000&&snapshot.sourceStates.every(s=>s.state==='VALID'&&(this.ages.get(JSON.stringify([risk.exchangeId,risk.accountAlias,s.part]))?.ageMs??0)<30000);
+  if(!this.enabled||!snapshot||!this.refreshed.has(keyFor(snapshot))||risk.evidence.currentValidity!=='CURRENT'||snapshot.accountMode===null)return false;
+  const subject=snapshot.subjects.find(s=>s.key===risk.subjectKey),metric=subject?.metrics.find(m=>m.ruleId===risk.ruleId);
+  if(!metric||metric.state!=='VALID'||this.clock()<metric.requestFinishedAtMs||this.clock()-metric.requestFinishedAtMs>=30000)return false;
+  // Object validity belongs to this metric. A failure of another metric or position
+  // does not invalidate it; account identity and its own source must remain fresh.
+  const parts:RiskPart[]=[metricPart(risk),risk.exchangeId==='bitget'?'pools':'settings'];
+  return parts.every(part=>{
+   const state=snapshot.sourceStates.find(s=>s.part===part);
+   const age=this.ages.get(JSON.stringify([risk.exchangeId,risk.accountAlias,part]));
+   return !!state&&state.lastSuccessAtMs!==null&&this.clock()>=state.lastSuccessAtMs&&this.clock()-state.lastSuccessAtMs<30000&&(!age||!age.awaitingRefresh&&age.ageMs!==null&&age.ageMs<30000)
+    &&(part!=='settings'&&part!=='pools'||state.state==='VALID');
+  });
  }
  setChannelHealth(provider:()=>ChannelView['state']):void {this.channelHealth=provider;}
  applyObservation(input:RiskObservation,policy:RiskPolicy,gap?:MonitoringGap):void {

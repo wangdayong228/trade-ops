@@ -22,14 +22,14 @@ export function evaluateRisk(previous: readonly AlertState[], observation: RiskO
     const old = remaining.get(key);
     remaining.delete(key);
     if (old && observation.generation <= old.lastGeneration) continue;
-    const modeMatches = !old || compatibleMode(old,observation);
+    const modeMatches = observation.accountMode !== null && (!old || compatibleMode(old,observation));
     const fresh = observation.observedAtMs - metric.requestFinishedAtMs < 30_000 && observation.observedAtMs >= metric.requestFinishedAtMs;
     const valid = metric.state === 'VALID' && fresh && modeMatches;
     const evidence = {
       subject, metric, policyVersion:policy.version, thresholds:policy.rules[metric.ruleId],
       previousInstanceId:old?.evidence.previousInstanceId??null,
       policyChangedFrom:old&&old.evidence.policyVersion!==policy.version?old.evidence.policyVersion:old?.evidence.policyChangedFrom??null,
-      accountMode:observation.accountMode, currentValidity:valid ? 'CURRENT' : fresh && modeMatches ? metric.state : 'UNVERIFIED',
+      accountMode:observation.accountMode??old?.evidence.accountMode??null, currentValidity:valid ? 'CURRENT' : fresh && modeMatches ? metric.state : 'UNVERIFIED',
       lastTrusted: valid ? {subject,metric} : old?.evidence.lastTrusted ?? null
     };
     const compare = (threshold:string) => compareMetric(subject,metric,threshold);
@@ -61,7 +61,7 @@ export function evaluateRisk(previous: readonly AlertState[], observation: RiskO
 }
 
 function compatibleMode(old:AlertState,observation:RiskObservation):boolean {
-  return old.evidence.accountMode === observation.accountMode || observation.exchangeId==='bitget' && observation.accountMode==='single/empty' && typeof old.evidence.accountMode==='string' && old.evidence.accountMode.startsWith('single/');
+  return observation.accountMode !== null && (old.evidence.accountMode === observation.accountMode || observation.exchangeId==='bitget' && observation.accountMode==='single/empty' && typeof old.evidence.accountMode==='string' && old.evidence.accountMode.startsWith('single/'));
 }
 
 function compareMetric(subject:RiskSubject,metric:RiskMetric,threshold:string):number {
