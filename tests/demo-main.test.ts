@@ -80,3 +80,13 @@ for(const declared of [false,true])test(`ordinary implicit entrypoint refuses de
  const result=spawnSync(process.execPath,['--input-type=module','-e',script],{env:declared?{TRADING_ENVIRONMENT:'demo'}:{},encoding:'utf8',timeout:5000});
  assert.equal(result.status,0);const observed=JSON.parse(result.stdout);assert.equal(observed.reads,declared?0:1);assert.match(observed.message,/start:demo/);
 });
+
+test('explicit demo risk monitoring receives only demo identity and shows the same account aliases',async t=>{
+ let constructed=0,started=0;
+ const service=await runDemo({env:{...SYNTHETIC_DEMO_ENV,TRADING_DATABASE_PATH:join(temp(t),'risk.sqlite'),TRADING_POSITION_RISK_ENABLED:'true',TRADING_OKX_API_KEY:'synthetic-production-key'},logger:false,gatewayFactory:id=>new FakeExchangeGateway(id),
+  riskSourceFactory:env=>{constructed++;assert.equal(env.TRADING_ENVIRONMENT,'demo');assert.equal(env.TRADING_OKX_API_KEY,undefined);assert.equal(env.TRADING_DEMO_OKX_ACCOUNT_ALIAS,'demo-okx');return [];},
+  positionRiskMonitorFactory:()=>({start(){started++;},async stop(){},health:()=>({status:'READY'})}),listen:async()=>{}});
+ t.after(()=>service.shutdown());assert.equal(constructed,1);assert.equal(started,1);
+ const overview=await service.composition.server.inject({url:'/api/position-risk',headers:{host:'127.0.0.1'}});
+ assert.equal(overview.statusCode,200,overview.body);assert.deepEqual(overview.json().accounts.map((account:{accountAlias:string})=>account.accountAlias),['demo-bitget','demo-okx']);
+});

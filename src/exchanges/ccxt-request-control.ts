@@ -81,7 +81,8 @@ export function controlledCcxtFetch(options:{environment?:ExchangeEnvironment;ex
  const transport=options.transport??fetch,control=options.control??sharedCcxtRequestControl,clock=options.clock??SYSTEM_RISK_CLOCK;
  return async(input,init)=>{
   const context=readContext.getStore(),deadline=context?.deadlineMonoMs;
-  const controller=new AbortController(),signals=[context?.signal,init?.signal].filter((s):s is AbortSignal=>s!==undefined&&s!==null);
+  const request=input instanceof Request?input:undefined;
+  const controller=new AbortController(),signals=[context?.signal,init?.signal,request?.signal].filter((s):s is AbortSignal=>s!==undefined&&s!==null);
   const abort=()=>controller.abort(signals.find(s=>s.aborted)?.reason??new Error('CCXT 请求整体截止已到达'));
   for(const signal of signals){if(signal.aborted)abort();else signal.addEventListener('abort',abort,{once:true});}
   const timerStop=new AbortController();
@@ -89,10 +90,15 @@ export function controlledCcxtFetch(options:{environment?:ExchangeEnvironment;ex
   const identity:RequestIdentity={exchangeId:options.exchangeId,accountAlias:options.accountAlias,owner:options.owner,endpoint:new URL(input instanceof Request ? input.url : String(input)).pathname};
   let release:(()=>void)|undefined;
   const check=()=>{if(deadline!==undefined&&clock.monoMs()>=deadline)controller.abort(new Error(`CCXT 请求整体截止已到达：${identity.endpoint}`));controller.signal.throwIfAborted();};
-  try{
-   check();assertCcxtRequestEnvironment(options.exchangeId,options.environment??'production',input,init);if(options.owner==='RISK'&&(init?.method??'GET')!=='GET')throw new Error(`风险请求 method 检查失败：期望 GET，实际 ${init?.method}`);
-   release=await control.acquire(identity,controller.signal);check();
+  const validateRequest=()=>{
    assertCcxtRequestEnvironment(options.exchangeId,options.environment??'production',input,init);
+   const method=(init?.method??request?.method??'GET').toUpperCase();
+   if(options.owner==='RISK'&&method!=='GET')throw new Error(`风险请求 method 检查失败：期望 GET，实际 ${method}`);
+  };
+  try{
+   check();validateRequest();
+   release=await control.acquire(identity,controller.signal);check();
+   validateRequest();
    const response=await transport(input,{...init,redirect:'error',signal:controller.signal});
    if(response.status===429)control.rateLimited(identity,response.headers.get('retry-after'));
    const body=await response.text();check();

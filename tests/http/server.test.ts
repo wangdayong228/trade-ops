@@ -785,6 +785,7 @@ async function browserHarness(
     throw new Error(`unexpected browser test URL: ${url}`);
   });
   const document = {
+    getElementById(id: string): FakeBrowserElement { return elements.get(id)!; },
     querySelector(selector: string): FakeBrowserElement {
       const element = elements.get(selector.replace(/^#/, ''));
       if (element === undefined) {
@@ -807,6 +808,7 @@ async function browserHarness(
       url: string,
       options?: Record<string, unknown>
     ): Promise<FakeBrowserResponse> => {
+      if (url === '/api/runtime-environment') return browserResponse(200, {environment:'production',accountAliases:{bitget:'bitget',okx:'okx'},fundingRateSyncEnabled:true,externalNotificationsEnabled:false});
       fetchCalls.push({ url, options });
       return currentFetch(url, options);
     },

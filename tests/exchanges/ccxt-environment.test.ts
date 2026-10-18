@@ -20,11 +20,11 @@ for (const id of ['bitget', 'okx'] as const) {
     assert.throws(() => assertCcxtRequestEnvironment(id, 'production', `https://synthetic.invalid${path}`, { headers: { [header]: '1' } }), /environment|环境/);
   });
 
-  test(`${id}: actual SDK signs private order/query requests with correct demo semantics once`, async () => {
+  for (const environment of ['demo','production'] as const) test(`${id}/${environment}: actual SDK signs private order/query requests once`, async () => {
     const calls: { path: string; method: string; headers: Headers; body: string }[] = [];
     const client = id === 'bitget' ? new bitget({ apiKey: 'synthetic-key', secret: 'synthetic-secret', password: 'synthetic-password', enableRateLimit: false }) : new okx({ apiKey: 'synthetic-key', secret: 'synthetic-secret', password: 'synthetic-password', enableRateLimit: false });
-    configureCcxtEnvironment(client, 'demo');
-    client.fetchImplementation = controlledCcxtFetch({ exchangeId: id, accountAlias: `demo-${id}`, owner: 'TRADING', environment: 'demo', control: new CcxtRequestControl(), transport: async (input, init) => {
+    configureCcxtEnvironment(client, environment);
+    client.fetchImplementation = controlledCcxtFetch({ exchangeId: id, accountAlias: `demo-${id}`, owner: 'TRADING', environment, control: new CcxtRequestControl(), transport: async (input, init) => {
       calls.push({ path: new URL(String(input)).pathname, method: init?.method ?? 'GET', headers: new Headers(init?.headers), body: String(init?.body ?? '') });
       return new Response(JSON.stringify({ code: id === 'bitget' ? '00000' : '0', data: [], msg: '' }));
     } });
@@ -40,7 +40,7 @@ for (const id of ['bitget', 'okx'] as const) {
     }
     assert.equal(calls.length, methods.length);
     for (const call of calls) {
-      assert.equal(call.headers.get(header), '1');
+      assert.equal(call.headers.get(header), environment==='demo'?'1':null);
       assert.ok(call.headers.get(id === 'bitget' ? 'access-sign' : 'ok-access-sign'));
     }
     assert.equal(calls.filter(call => call.method === 'POST').length, 2);
@@ -67,4 +67,13 @@ test('registered public discovery is permitted; mutation and mismatched methods 
   assert.throws(() => assertCcxtRequestEnvironment(id, 'demo', `https://synthetic.invalid${path}`, {method:'POST'}), /path/);
  }
  assert.throws(() => assertCcxtRequestEnvironment('okx','demo','https://synthetic.invalid/api/v5/account/set-leverage',{method:'POST',headers:{'x-simulated-trading':'1'}}), /path/);
+});
+
+for(const id of ['bitget','okx'] as const)test(`${id}: pinned SDK does not retry a rejected create POST internally`,async()=>{
+ let posts=0;
+ const options={apiKey:'synthetic-key',secret:'synthetic-secret',password:'synthetic-password',enableRateLimit:false,options:{maxRetriesOnFailure:0}};
+ const client=id==='bitget'?new bitget(options):new okx(options);configureCcxtEnvironment(client,'demo');
+ client.fetchImplementation=controlledCcxtFetch({exchangeId:id,environment:'demo',accountAlias:`demo-${id}`,owner:'TRADING',transport:async(_input,init)=>{assert.equal(init?.method,'POST');posts++;return new Response('synthetic upstream unavailable',{status:503});}});
+ await assert.rejects(id==='bitget'?(client as bitget).privateSpotPostV2SpotTradePlaceOrder({clientOid:'synthetic-original'}):(client as okx).privatePostTradeOrder({clOrdId:'synthetic-original'}),/503|unavailable/);
+ assert.equal(posts,1);
 });

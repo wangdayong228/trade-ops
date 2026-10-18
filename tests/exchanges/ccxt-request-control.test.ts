@@ -65,3 +65,17 @@ test('demo validation runs again after the budget wait immediately before transp
  await assert.rejects(send('https://synthetic.invalid/api/v2/mix/order/place-order', { method: 'POST', headers }), /paptrading/);
  assert.equal(sends, 0);
 });
+
+test('RISK rejects a POST carried by Request before transport', async()=>{
+ let sends=0;
+ const send=controlledCcxtFetch({...identity,transport:async()=>{sends++;return new Response('{}');}});
+ await assert.rejects(send(new Request('https://synthetic.invalid/api/v2/mix/position/all-position',{method:'POST'})),/GET/);
+ assert.equal(sends,0);
+});
+
+test('RISK method validation runs again after a budget wait',async()=>{
+ let sends=0;const init:RequestInit={method:'GET'};const control=new CcxtRequestControl();
+ control.acquire=async()=>{init.method='POST';return ()=>{};};
+ const send=controlledCcxtFetch({...identity,control,transport:async()=>{sends++;return new Response('{}');}});
+ await assert.rejects(send('https://synthetic.invalid/api/v2/mix/position/all-position',init),/GET/);assert.equal(sends,0);
+});

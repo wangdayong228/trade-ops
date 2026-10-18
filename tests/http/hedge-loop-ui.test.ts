@@ -94,9 +94,9 @@ async function browser() {
   let nextTimer = 0;
   let fetcher: Fetcher = async url => { assert.equal(url, '/api/exchanges'); return response({ exchanges: ['bitget', 'okx'] }); };
   const element = (id: string) => { assert.ok(elements.has(id), `index.html must provide #${id}`); return elements.get(id)!; };
-  const context = createContext({ document: { querySelector: (selector: string) => element(selector.slice(1)), createElement: (tag: string) => new Element(tag) },
+  const context = createContext({ document: { getElementById: (id: string) => element(id), querySelector: (selector: string) => element(selector.slice(1)), createElement: (tag: string) => new Element(tag) },
     window: { addEventListener: (event: string, callback: () => unknown) => events.set(event, callback) },
-    fetch: (url: string, init?: Json) => { calls.push({ url, ...(init === undefined ? {} : { init }) }); return fetcher(url, init); },
+    fetch: (url: string, init?: Json) => { if (url === '/api/runtime-environment') return Promise.resolve(response({environment:'production',accountAliases:{bitget:'bitget',okx:'okx'},fundingRateSyncEnabled:true,externalNotificationsEnabled:false})); calls.push({ url, ...(init === undefined ? {} : { init }) }); return fetcher(url, init); },
     setTimeout: (callback: () => unknown, ms: number) => { const id = ++nextTimer; timers.set(id, { callback, ms }); return id; }, clearTimeout: (id: number) => timers.delete(id),
     AbortController, TextEncoder, crypto: webcrypto });
   for (const match of html.matchAll(/<script src="\/([^"?]+)" defer><\/script>/g)) runInContext(await readFile(`public/${match[1]}`, 'utf8'), context, { filename: match[1]! });

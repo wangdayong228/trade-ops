@@ -83,3 +83,7 @@ test('a dangling file symlink to the default database is also a forbidden alias'
  assert.throws(()=>resolveDemoRuntimeEnvironment({...SYNTHETIC_DEMO_ENV,TRADING_DATABASE_PATH:join(directory,'alias.sqlite')}),/default-database-alias/);
  }finally{process.chdir(original);}
 });
+
+test('demo path validation cannot be bypassed by whitespace trimmed later by runtime config',()=>{
+ assert.throws(()=>resolveDemoRuntimeEnvironment({...SYNTHETIC_DEMO_ENV,TRADING_DATABASE_PATH:resolve('data/trade-ops.sqlite')+' '}),/TRADING_DATABASE_PATH/);
+});

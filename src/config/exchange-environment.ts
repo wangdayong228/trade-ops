@@ -60,9 +60,10 @@ export function resolveDemoRuntimeEnvironment(env: NodeJS.ProcessEnv): NodeJS.Pr
   }
   readRuntimeIdentity(env);
   const path = env.TRADING_DATABASE_PATH;
-  if (path === undefined || !isAbsolute(path) || path.includes('\0')) {
-    invalid('TRADING_DATABASE_PATH', 'absolute dedicated demo SQLite path', path === undefined ? 'missing' : 'present-but-invalid');
-  }
+  if (path === undefined) invalid('TRADING_DATABASE_PATH', 'absolute dedicated demo SQLite path', 'missing');
+  if (path.includes('\0')) invalid('TRADING_DATABASE_PATH', 'SQLite path without NUL', 'contains-NUL');
+  if (path !== path.trim()) invalid('TRADING_DATABASE_PATH', 'path without surrounding whitespace', 'surrounding-whitespace');
+  if (!isAbsolute(path)) invalid('TRADING_DATABASE_PATH', 'absolute dedicated demo SQLite path', 'relative-path');
   const candidate = canonicalPath(resolve(path));
   const defaultPath = resolve('./data/trade-ops.sqlite');
   const sameFile = existsSync(candidate) && existsSync(defaultPath)
