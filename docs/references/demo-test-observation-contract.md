@@ -19,7 +19,7 @@
 
 公开依据：
 
-- [Bitget fills](https://www.bitget.com/api-doc/spot/trade/Get-Fills)、[mix fills](https://www.bitget.com/api-doc/contract/trade/Get-Order-Fills)。当前官网部分旧链接重定向到新版说明，不能把重定向页面当作字段证明；classic 字段以锁定 SDK `bitget.js` 的 `parseTrade/fetchMyTrades/parseOrder/fetchLedger/fetchBalance/fetchPositions` 示例及实际原始响应严格验证。
+- [Bitget fills](https://www.bitget.com/api-doc/spot/trade/Get-Fills)、[mix fills](https://www.bitget.com/api-doc/contract/trade/Get-Order-Fills)。旧链接已重定向；实际核对[现货目录](https://www.bitget.com/docs/catalog/classic-spot-trade/classic-spot-trade#get-fills)及[合约目录](https://www.bitget.com/docs/catalog/classic-contract-trade/classic-contract-trade#get-order-fill-details)中的基础币量、费用及分页合同，并与锁定 SDK `bitget.js` 的 `parseTrade/fetchMyTrades/parseOrder/fetchLedger/fetchBalance/fetchPositions` 示例及实际原始响应严格验证。
 - [OKX v5 官方文档](https://www.okx.com/docs-v5/en/)：Get balance、Get positions、Get order details、Get transaction details、Get bills details。`cashBal`、`accFillSz/fillSz` 单位和费用符号已核对。
 - 锁定 SDK `okx.js`：`parseTrade/fetchMyTrades/fetchOrder/fetchBalance/fetchPositions`，观察器不调用应用 gateway 的归一化或对账函数。
 

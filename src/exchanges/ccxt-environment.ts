@@ -14,6 +14,10 @@ const PRIVATE_POST_PATHS = {
   okx: ['/api/v5/trade/order', '/api/v5/trade/batch-orders']
 };
 
+// Independent demo test observer. GET-only transport is enforced by its client.
+PRIVATE_GET_PATHS.bitget.push('/api/v2/spot/trade/fills', '/api/v2/mix/order/fills', '/api/v2/mix/account/bill');
+PRIVATE_GET_PATHS.okx.push('/api/v5/trade/fills-history', '/api/v5/account/bills');
+
 export function configureCcxtEnvironment(client: { setSandboxMode(enabled: boolean): void }, environment: ExchangeEnvironment): void {
   if (environment === 'demo') client.setSandboxMode(true);
 }

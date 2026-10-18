@@ -43,14 +43,14 @@
 
 **Interfaces:** `createSubmissionTransport(exchangeId, evidencePath, transport): typeof fetch`；`createConfiguredCcxtExchange(exchangeId, env, transport?): CcxtExchangeLike`。证据每条包括 UTC、exchange、method/path、client ID、market、side、数量、订单类型；每次实际 transport 调用分别计数。
 
-- [ ] 先写测试：最终签名 POST 的白名单投影、batch 拆分、重试分别计数、缺 client ID/未知方向阻断、落盘失败零发送；GET 不记为提交，秘密不入证据。
+- [x] 先写测试：最终签名 POST 的白名单投影、batch 拆分、重试分别计数、缺 client ID/未知方向阻断、落盘失败零发送；GET 不记为提交，秘密不入证据。
   ```ts
   assert.equal(sends, 0); // 证据文件不可写时
   assert.equal(JSON.stringify(facts).includes('synthetic-secret'), false);
   ```
-- [ ] 运行 `npm run build && node --test dist/tests/demo-test/evidence.test.js` 并保存预期 RED。
-- [ ] 阅读锁定 SDK 的 bitget/okx 原始订单、fills、balance、position、bills 结构及官方公开文档；记录字段单位、费用符号、分页 cursor、数量换算与允许 GET 路径。仅文档 lookup，不调用交易所 API。新增只读路径必须逐项登记；观察器 GET-only。
-- [ ] 实现 append+fsync 发送前证据，失败不调用 transport；提取已有客户端工厂以便专用入口注入，继续 sandbox、共享请求预算和禁 create 重试。运行证据与既有 CCXT 环境/协议测试；提交 `feat(testing): persist demo submission evidence before transport`。
+- [x] 运行 `npm run build && node --test dist/tests/demo-test/evidence.test.js` 并保存预期 RED。
+- [x] 阅读锁定 SDK 的 bitget/okx 原始订单、fills、balance、position、bills 结构及官方公开文档；记录字段单位、费用符号、分页 cursor、数量换算与允许 GET 路径。仅文档 lookup，不调用交易所 API。新增只读路径必须逐项登记；观察器 GET-only。
+- [x] 实现 append+fsync 发送前证据，失败不调用 transport；提取已有客户端工厂以便专用入口注入，继续 sandbox、共享请求预算和禁 create 重试。运行证据与既有 CCXT 环境/协议测试；提交 `feat(testing): persist demo submission evidence before transport`。
 
 ## Task 3：独立只读观察与精确核账
 
@@ -58,15 +58,15 @@
 
 **Interfaces:** `DemoObserver.baseline(symbol)`、`observeOrders(orders, markets)`、`finalize(symbol, since)`；`auditCase(local, remote, submissions)` 返回毛成交 S/C、残差、费用与断言；`auditAccount(baseline, final, fills, ledger)` 校验净变化。
 
-- [ ] 先写原始字段 fixtures 和手算：现货 1、合约 600 张×0.001、GTC 400 张；部分成交 100 张时残差 0.3、不得通过；全成时残差精确 0。覆盖 Bitget 基础币量与 OKX 张数、手续费负值/返佣、不同费用币、分页边界、重复/缺成交、原 ID/方向不符、额外持仓/订单、缺费用及无法解释净变化。
+- [x] 先写原始字段 fixtures 和手算：现货 1、合约 600 张×0.001、GTC 400 张；部分成交 100 张时残差 0.3、不得通过；全成时残差精确 0。覆盖 Bitget 基础币量与 OKX 张数、手续费负值/返佣、不同费用币、分页边界、重复/缺成交、原 ID/方向不符、额外持仓/订单、缺费用及无法解释净变化。
   ```ts
   assert.equal(result.spotBase, '1');
   assert.equal(result.contractBase, '1');
   assert.equal(result.residualBase, '0');
   ```
-- [ ] 运行对应测试确认有效 RED；不使用应用对账器构造期望。
-- [ ] 实现独立 raw 解码和显式分页（上限耗尽、cursor 不前进、冲突重复均阻断）。累计成交必须等于订单远端累计和本地快照；每原角色 POST 恰一次、每策略最多一个 GTC；费用与净资产变化分别核对，不用保证金差额当现货现金流。
-- [ ] 运行观察/核账及原 acceptance，审查浮点/单位/秘密输出；提交 `feat(testing): independently audit demo exchange facts`。
+- [x] 运行对应测试确认有效 RED；不使用应用对账器构造期望。
+- [x] 实现独立 raw 解码和显式分页（上限耗尽、cursor 不前进、冲突重复均阻断）。累计成交必须等于订单远端累计和本地快照；每原角色 POST 恰一次、每策略最多一个 GTC；费用与净资产变化分别核对，不用保证金差额当现货现金流。
+- [x] 运行观察/核账及原 acceptance，审查浮点/单位/秘密输出；提交 `feat(testing): independently audit demo exchange facts`。
 
 ## Task 4：专用子进程与生命周期
 
