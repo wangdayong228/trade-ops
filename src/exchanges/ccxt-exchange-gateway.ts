@@ -215,15 +215,16 @@ function profileFor(exchangeId: SupportedExchangeId): ExchangeProfile {
     : new OkxProfile();
 }
 
-function configuredExchange(
+export function createConfiguredCcxtExchange(
   exchangeId: SupportedExchangeId,
-  env: NodeJS.ProcessEnv
+  env: NodeJS.ProcessEnv,
+  transport?: typeof fetch
 ): CcxtExchangeLike {
   const identity = readRuntimeIdentity(env);
   const credentials = loadExchangeCredentials(exchangeId, env);
   const options = {
     ...credentials,
-    fetchImplementation: controlledCcxtFetch({exchangeId,accountAlias:identity.accountAliases[exchangeId],environment:identity.environment,owner:'TRADING'}),
+    fetchImplementation: controlledCcxtFetch({exchangeId,accountAlias:identity.accountAliases[exchangeId],environment:identity.environment,owner:'TRADING', ...(transport === undefined ? {} : { transport })}),
     enableRateLimit: true,
     options: { maxRetriesOnFailure: 0 }
   };
@@ -811,7 +812,7 @@ export class CcxtExchangeGateway implements ExchangeGateway {
   ) {
     this.exchangeId = supportedExchangeId(exchangeId);
     this.exchange = exchange
-      ?? configuredExchange(this.exchangeId, env);
+      ?? createConfiguredCcxtExchange(this.exchangeId, env);
     if (this.exchange.id !== this.exchangeId) {
       throw new Error(
         `CCXT adapter identity mismatch: expected ${this.exchangeId}`
