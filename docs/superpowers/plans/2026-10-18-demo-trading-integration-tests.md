@@ -167,11 +167,11 @@ interface PublicRuntimeEnvironment {
 
 先在交付报告建立 O01–O15 → 文件/测试符号/关键断言索引，再决定补哪些用例。已知已有六组合、十轮、响应丢失、文件库重组、父诊断失败和精确残差测试，不复制相同覆盖。
 
-- [ ] 每个新增组合通过 `composeService` 与真实预检/确认/协调器/对账器/仓储路径产生订单；独立 fake 账本记录每次提交尝试。不得直接 UPDATE 策略状态来伪造恢复。
-- [ ] 必补并发组合：现货 1 / 合约 0.6 → 原 GTC 0.4 → GTC 累计 0.1 → 多次/并发恢复 → 同 ID 累计 0.4；以及反向残差。期望取独立常量：部分成交时累计 1 / 0.7、残差 0.3、GTC 提交次数 1、总订单 3、轮数 1；不能再提交 0.3。最终 1 / 1，完全对账后才能进入下一轮。
-- [ ] 上述期间交叉注入提交响应丢失、原单暂不可见、attach 失败、重复确认、父记录诊断失败；每一步核对本地和远端 ID 集合不增、未知时非终态、无替代 GTC。费用导致净到账差异用合成成交证据独立解释，不能改变毛成交配平规则。
-- [ ] 复核市价 open/unknown、closed 少于目标、取消带成交、GTC 撤/拒、双零/单零、缺均价、精度/最小金额的下/等/上界、数据矛盾、漂移、终态、只读请求和监控过期断言；已有用例不足才补。发现实现违反已批准不变量时，先记录失败路径和 RED 再作限定修复，不降低断言。
-- [ ] `npm run build`；`node --test dist/tests/acceptance/hedge-integrity.test.js dist/tests/acceptance/hedge-loop.test.js dist/tests/acceptance/hedge-opening.test.js dist/tests/acceptance/quote-budget.test.js dist/tests/strategy/hedge-coordinator.test.js dist/tests/strategy/hedge-reconciliation.test.js dist/tests/strategy/order-monitor.test.js`，exit 0、fail 0；提交 `test(hedge): prove one residual order across recovery paths`。
+- [x] 每个新增组合通过 `composeService` 与真实预检/确认/协调器/对账器/仓储路径产生订单；独立 fake 账本记录每次提交尝试。不得直接 UPDATE 策略状态来伪造恢复。
+- [x] 必补并发组合：现货 1 / 合约 0.6 → 原 GTC 0.4 → GTC 累计 0.1 → 多次/并发恢复 → 同 ID 累计 0.4；以及反向残差。期望取独立常量：部分成交时累计 1 / 0.7、残差 0.3、GTC 提交次数 1、总订单 3、轮数 1；不能再提交 0.3。最终 1 / 1，完全对账后才能进入下一轮。
+- [x] 上述期间交叉注入提交响应丢失、原单暂不可见、attach 失败、重复确认、父记录诊断失败；每一步核对本地和远端 ID 集合不增、未知时非终态、无替代 GTC。费用导致净到账差异用合成成交证据独立解释，不能改变毛成交配平规则。
+- [x] 复核市价 open/unknown、closed 少于目标、取消带成交、GTC 撤/拒、双零/单零、缺均价、精度/最小金额的下/等/上界、数据矛盾、漂移、终态、只读请求和监控过期断言；已有用例不足才补。发现实现违反已批准不变量时，先记录失败路径和 RED 再作限定修复，不降低断言。
+- [x] `npm run build`；`node --test dist/tests/acceptance/hedge-integrity.test.js dist/tests/acceptance/hedge-loop.test.js dist/tests/acceptance/hedge-opening.test.js dist/tests/acceptance/quote-budget.test.js dist/tests/strategy/hedge-coordinator.test.js dist/tests/strategy/hedge-reconciliation.test.js dist/tests/strategy/order-monitor.test.js`，exit 0、fail 0；提交 `test(hedge): prove one residual order across recovery paths`。
 
 ## Task 6：增加真实进程退出的五个恢复检查点
 
