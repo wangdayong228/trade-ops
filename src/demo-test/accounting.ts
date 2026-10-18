@@ -13,7 +13,7 @@ export interface RemoteOrderFact {
   kind: 'spot' | 'swap'; side: string; type: string; status: string; filledBase: string; fills: FillFact[];
 }
 export interface LocalCase {
-  id: string; state: StrategyState; spotMarket: MarketRules; contractMarket: MarketRules;
+  id: string; state: StrategyState; completedAt?: string; spotMarket: MarketRules; contractMarket: MarketRules;
   orders: StrategyOrderRecord[];
 }
 export interface AccountFact {

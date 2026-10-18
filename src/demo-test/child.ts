@@ -33,7 +33,7 @@ export async function startDemoTestChild(options: { gatewayFactory?: RunOptions[
     const observer = options.observer ?? DemoObserver.fromEnvironment(process.env);
     const local = (id: string): LocalCase => {
       const strategy = service!.composition.repository.getStrategy(id);
-      return { id, state: strategy.state, spotMarket: strategy.preflight.spotMarket, contractMarket: strategy.preflight.contractMarket, orders: service!.composition.repository.listOrders(id) };
+      return { id, state: strategy.state, completedAt: strategy.updatedAt, spotMarket: strategy.preflight.spotMarket, contractMarket: strategy.preflight.contractMarket, orders: service!.composition.repository.listOrders(id) };
     };
     process.on('message', (message: unknown) => {
       void (async () => {

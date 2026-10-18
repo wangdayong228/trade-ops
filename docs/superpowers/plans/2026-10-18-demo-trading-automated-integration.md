@@ -74,14 +74,14 @@
 
 **Interfaces:** `DemoProcess.start()/stop()/restart()/rpc()`；测试子进程调用 `runDemo`，IPC 仅暴露白名单本地事实和只读观察结果。
 
-- [ ] 先写实际进程测试：启动/端口占用在联网前失败、正常停机真实 exit、同库重启、父进程退出/IPC 断开停止服务、启动或停机超时非零、子进程错误不含合成秘密。
+- [x] 先写实际进程测试：启动/端口占用在联网前失败、正常停机真实 exit、同库重启、父进程退出/IPC 断开停止服务、启动或停机超时非零、子进程错误不含合成秘密。
   ```ts
   assert.equal(child.exitCode, 0);
   assert.equal(restarted.databasePath, first.databasePath);
   ```
-- [ ] 运行测试确认 RED；fake 子进程使用临时库/账本，不能从 process.env 复制交易凭证。
-- [ ] 实现专用回环监听预占检查、最小 env 传递、IPC 请求 ID/超时、disconnect 关闭服务、shutdown 超时取真实 kill/exit 证据。子进程独立观察器与应用共享 CCXT 请求预算；普通 `start:demo` 不新增 crash 开关。
-- [ ] 运行真实 fake 进程测试及既有 demo-main、SIGKILL 测试；提交 `feat(testing): manage isolated demo test process lifecycle`。
+- [x] 运行测试确认 RED；fake 子进程使用临时库/账本，不能从 process.env 复制交易凭证。
+- [x] 实现专用回环监听预占检查、最小 env 传递、IPC 请求 ID/超时、disconnect 关闭服务、shutdown 超时取真实 kill/exit 证据。子进程独立观察器与应用共享 CCXT 请求预算；普通 `start:demo` 不新增 crash 开关。
+- [x] 运行真实 fake 进程测试及既有 demo-main、SIGKILL 测试；提交 `feat(testing): manage isolated demo test process lifecycle`。
 
 ## Task 5：自动案例矩阵与停止规则
 
@@ -89,15 +89,15 @@
 
 **Interfaces:** `runDemoSuite(config, driver, record): Promise<SuiteResult>`；driver 提供回环 HTTP、IPC 事实、restart/stop，测试注入独立 fake 账本。
 
-- [ ] 先写矩阵与故障测试：D01、D02 六种、D03 自然 GTC、D04 实际活跃停机后原库恢复、D05 六组 2–3 轮及一组真实十轮、D06；未知确认响应仅 GET 原 ID，GTC 超时不授权后例，D04 未捕获不能 exit 0。
+- [x] 先写矩阵与故障测试：D01、D02 六种、D03 自然 GTC、D04 实际活跃停机后原库恢复、D05 六组 2–3 轮及一组真实十轮、D06；未知确认响应仅 GET 原 ID，GTC 超时不授权后例，D04 未捕获不能 exit 0。
   ```ts
   assert.equal(confirmationsForOriginalId, 1);
   assert.equal(result.cases.find(c => c.id === 'D04')?.status, 'PASS');
   assert.equal(actualBatches.length, 10);
   ```
-- [ ] 运行 suite 测试确认 RED。
-- [ ] 实现逐例 preflight→保存原 ID→确认一次→查询→观察/核账。重启前捕获 EXECUTING/WAITING_HEDGE 且真实停止，重启后比较累计提交事实。循环从本地库取全部子任务逐一核账，核对上一轮可靠完成后才有下一轮提交；实际轮数不符即失败。全过程/单例超时不新增授权。
-- [ ] 运行组合测试，检查 FAIL/BLOCKED 后确认次数不增长；提交 `feat(testing): automate demo acceptance matrix`。
+- [x] 运行 suite 测试确认 RED。
+- [x] 实现逐例 preflight→保存原 ID→确认一次→查询→观察/核账。重启前捕获 EXECUTING/WAITING_HEDGE 且真实停止，重启后比较累计提交事实。循环从本地库取全部子任务逐一核账，核对上一轮可靠完成后才有下一轮提交；实际轮数不符即失败。全过程/单例超时不新增授权。
+- [x] 运行组合测试，检查 FAIL/BLOCKED 后确认次数不增长；提交 `feat(testing): automate demo acceptance matrix`。
 
 ## Task 6：命令、报告与简明手册
 
