@@ -2,6 +2,8 @@
 
 日期：2026-10-18。用户授权：本地合并 main，处理功能或模块重复。依据为已批准的[风险设计](../specs/2026-10-17-position-risk-monitoring-design.md)、[风险计划及合并补充](../plans/2026-10-17-position-risk-monitoring.md)和 main 已完成的对冲监控／串行循环。此次不新增交易行为或依赖。
 
+本地合并已完成：`main` 合并提交为 `d6c0dba`（父提交为风险修复 `6f74532` 和原 main `196b14b`），合并后在 main 再次运行完整测试通过。
+
 ## 合并范围与唯一职责
 
 | 路径及符号 | 集成结果 |
@@ -31,7 +33,7 @@
 
 ## 验证证据
 
-工作树：`.worktrees/position-risk-monitoring`。全部命令前缀为 `PATH=/Users/dayong/.nvm/versions/node/v20.19.4/bin:$PATH`；未 rebuild 共享 node_modules。
+修复与集成验证在工作树 `.worktrees/position-risk-monitoring` 执行，合并后完整验证在主目录 main 执行。全部 npm 命令前缀为 `PATH=/Users/dayong/.nvm/versions/node/v20.19.4/bin:$PATH`；未 rebuild 共享 node_modules。
 
 | 命令 | 退出状态 | 关键输出 |
 | --- | --- | --- |
@@ -41,13 +43,26 @@
 | `npm run build && node --test dist/tests/storage/*.test.js dist/tests/http/hedge-monitoring.test.js dist/tests/monitoring/*.test.js dist/tests/notifications/*.test.js dist/tests/main.test.js` | 0 | 当时 688 通过，0 失败 |
 | `npm run build && node --test dist/tests/monitoring/monitoring-coexistence.test.js dist/tests/acceptance/position-risk-monitoring.test.js` | 0 | 两类监控共用仓储／发送器，GET 不查所，风险提醒仅一份，fake 交易写入为零 |
 | `npm run build && node --test dist/tests/acceptance/position-risk-review-regressions.test.js dist/tests/storage/sqlite-position-risk-repository.test.js dist/tests/monitoring/monitoring-coexistence.test.js` | 0 | 停用／重启可信度补充后 22 通过，0 失败 |
+| `npm test`（集成工作树） | 0 | 2422 通过，0 失败，0 跳过 |
+| `npm test`（合并后 main `d6c0dba`） | 0 | 2422 通过，0 失败，0 跳过 |
+| `git diff 196b14b HEAD --name-only -- src/strategy src/domain src/storage/sqlite-hedge-loop-store.ts public/app.js public/hedge-loops.js` | 0 | 无输出，main 原交易、循环与对应页面实现保留 |
 
-`PATH=/Users/dayong/.nvm/versions/node/v20.19.4/bin:$PATH npm test` 最终退出 0：2422 通过、0 失败、0 跳过；包括串行循环、对冲完全对账、一次 GTC、不确定提交查回和新增风险回归。main 上验证在本地合并后补记。日志保存在本机 `/tmp/position-risk-*.log`，不是生产验证。
+完整测试包括串行循环、对冲完全对账、一次 GTC、不确定提交查回和新增风险回归。集成工作树日志为 `/tmp/position-risk-main-final-suite.log`，main 合并后日志为 `/tmp/trade-ops-main-position-risk-final.log`；阶段回归日志保存在本机 `/tmp/position-risk-*.log`。这些是离线验证证据。
 
 ## 安全与复核边界
 
 主代理内联复核了上述合并符号、共享调用方、schema 分支、配置、页面契约和既有交易接线；没有创建子代理。测试仅使用 fake gateways／transport／sender、合成环境和内存／临时 SQLite，process checks 发生在交易所访问之前的失败条件。没有读取真实 credentials、真实 `.env` 或业务数据库，没有调用真实交易所（包括 public endpoint）或发送真实钉钉。
 
-根目录 7 份未跟踪文档已比较：3 份一致，其余只包含较早的批准／任务状态，采用分支中已完成并同步后的文档。合并前保留原副本备份；工作树用户规范更新与 main 完全一致，已备份并由 main 的同一内容保留。历史实施报告保留为阶段证据，当前拓扑和验证以本报告为准。
+根目录 7 份未跟踪文档已比较：3 份一致，其余只包含较早的批准／任务状态，采用分支中已完成并同步后的文档。原副本备份在 `/tmp/trade-ops-main-risk-merge-20261018-d6c0dba`；工作树用户规范更新与 main 完全一致，备份在 `/tmp/position-risk-code-rules-user-backup.md`，由 main 的同一内容保留。历史实施报告保留为阶段证据，当前拓扑和验证以本报告为准。
+
+## 一致性与计划核销
+
+- ✅ 对话：经典 Bitget、CCXT 唯一交易所接入、OKX 三项指标及 G1 后置均保留；没有恢复被替代的通知策略或越过交易安全边界。
+- ✅ 文内：设计中的待接入表述已同步为 main 现状；当前集成报告与历史阶段报告职责明确，schema6 及指标术语一致。
+- ✅ 横向：设计／计划／代码与集成说明一致；共享仓储、发送器及其调用方已对齐，风险页面与只读 API 契约一致，main 原交易和循环实现保留。
+- ✅ 配置：占位模板、代码及说明对应，风险采集和 @ 全员均默认 false，钉钉只有一组配置；没有检查真实环境文件。
+- ✅ 文档：README、操作说明、API 路径、迁移边界和实际代码一致。
+
+计划共 56 个复选项，核销前已勾选 55 项；本次根据 main 合并及验证证据补勾最后 1 项，剩余 0 项。G1 属于已确认的后续范围，未冒充已解决。
 
 C 仍可能重复通知；本次未验证生产权限、实际配额余量或通知可达性。只做本地合并，不 push 或部署。
