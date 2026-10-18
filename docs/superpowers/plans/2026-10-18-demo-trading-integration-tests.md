@@ -195,12 +195,12 @@ export function openDurableFakeOrderLedger(path: string): DurableFakeOrderLedger
 
 接口类型取现有 domain 定义。实现使用真实持久记录、独立 ID 和成交常量；`updateSnapshot` 仅推进 fake 远端成交，不改本地业务状态。遇到重复 create 必须记录第二次尝试并令测试失败，不能用账本去重把 bug 隐藏。子进程 IPC 只传合成数据、原任务 ID 和检查点，不传环境变量全集。
 
-- [ ] 先实现测试专用账本与 IPC fixture，并测试“重复提交次数可见、账本重开内容保留”。子进程以 `process.execPath` 启动编译后的 support 文件，使用固定合成 env，不 spread 父 process.env；初始化阶段把任何未注入的 fetch 设为立即失败。
-- [ ] 使用真实公开方法驱动预检与确认，通过 fake 请求屏障或测试专用方法包装固定五个点：授权已保存但未计划、计划已保存、远端受理但未 attach、GTC 部分成交、子 HEDGED 但父未推进。不得在生产代码新增 crash 参数，也不得用随机 sleep 判定已到检查点。
-- [ ] 父进程取得检查点/账本持久提交证据后发 SIGKILL，等待子进程确实退出，再用原业务库重开。检查点等待和退出都有短超时及失败清理；超时是失败，不能 skip 或当作已覆盖。
-- [ ] 分点断言：无计划可正常计划一次；已有计划只查原 ID（未真正发出的计划可能保持未知，不自动重发）；远端受理只查回；部分 GTC 仍等原单；已可靠 HEDGED 的子任务只允许追加唯一下一轮。每点核对提交尝试次数、所有原 ID、累计量及前后轮顺序。
-- [ ] 进程退出案例至少覆盖并发市价原单、GTC 及父子推进；Task 5 覆盖三模式和双角色的完整组合。不把五个检查点乘成无必要的全部笛卡尔积，不声称验证了硬件断电。
-- [ ] `npm run build`；`node --test dist/tests/acceptance/hedge-crash-recovery.test.js`，要求所有检查点实际触发且 exit 0、fail 0、skip 0；提交 `test(recovery): verify durable hedge state after process kill`。
+- [x] 先实现测试专用账本与 IPC fixture，并测试“重复提交次数可见、账本重开内容保留”。子进程以 `process.execPath` 启动编译后的 support 文件，使用固定合成 env，不 spread 父 process.env；初始化阶段把任何未注入的 fetch 设为立即失败。
+- [x] 使用真实公开方法驱动预检与确认，通过 fake 请求屏障或测试专用方法包装固定五个点：授权已保存但未计划、计划已保存、远端受理但未 attach、GTC 部分成交、子 HEDGED 但父未推进。不得在生产代码新增 crash 参数，也不得用随机 sleep 判定已到检查点。
+- [x] 父进程取得检查点/账本持久提交证据后发 SIGKILL，等待子进程确实退出，再用原业务库重开。检查点等待和退出都有短超时及失败清理；超时是失败，不能 skip 或当作已覆盖。
+- [x] 分点断言：无计划可正常计划一次；已有计划只查原 ID（未真正发出的计划可能保持未知，不自动重发）；远端受理只查回；部分 GTC 仍等原单；已可靠 HEDGED 的子任务只允许追加唯一下一轮。每点核对提交尝试次数、所有原 ID、累计量及前后轮顺序。
+- [x] 进程退出案例至少覆盖并发市价原单、GTC 及父子推进；Task 5 覆盖三模式和双角色的完整组合。不把五个检查点乘成无必要的全部笛卡尔积，不声称验证了硬件断电。
+- [x] `npm run build`；`node --test dist/tests/acceptance/hedge-crash-recovery.test.js`，要求所有检查点实际触发且 exit 0、fail 0、skip 0；提交 `test(recovery): verify durable hedge state after process kill`。
 
 ## Task 7：交付离线证据与操作员验收手册
 
