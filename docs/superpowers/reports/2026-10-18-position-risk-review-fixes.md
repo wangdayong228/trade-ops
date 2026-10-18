@@ -12,7 +12,7 @@
 
 ## 测试证据
 
-所有命令在修复工作树运行，使用前缀：
+除明确标注 main 的一项外，命令在修复工作树运行；使用前缀：
 
 ```sh
 PATH=/Users/dayong/.nvm/versions/node/v20.19.4/bin:$PATH
@@ -27,6 +27,7 @@ PATH=/Users/dayong/.nvm/versions/node/v20.19.4/bin:$PATH
 | 复核追加 RED | `node --test --test-name-pattern='fresh Bitget no-estimate\|complete position-absence' dist/tests/acceptance/position-risk-merge-review-fixes.test.js` | 1；两项结束断言均得到 active=true，证明计数被错误清零 | `/tmp/trade-ops-risk-fixes-review-red.log` |
 | 最终构建与回归 | `npm run build`；`node --test dist/tests/acceptance/position-risk-merge-review-fixes.test.js` | 0；31通过，0失败、0跳过 | `/tmp/trade-ops-risk-fixes-review-green-build.log`、`/tmp/trade-ops-risk-fixes-review-green.log` |
 | 最终全量 | `npm test` | 0；2453通过，0失败、0跳过 | `/tmp/trade-ops-risk-fixes-full-final.log` |
+| 合并后 main | `npm test` | 0；2453通过，0失败、0跳过 | `/tmp/trade-ops-risk-fixes-main.log` |
 | 差异检查 | `git diff --check` | 0；无输出 | 当次工具输出 |
 
 新增测试为 `tests/acceptance/position-risk-merge-review-fixes.test.ts`。风险计算的独立核对样本：OKX 空头标记价98、强平价100，接近度98/100=0.98，高于0.97严重阈值；缺失 ADL 不应抑制该新鲜严重指标的已配置@全员。
@@ -48,3 +49,7 @@ PATH=/Users/dayong/.nvm/versions/node/v20.19.4/bin:$PATH
 - ✅ 文档：已同步风险设计和操作员说明，API 字段过滤与实际 HTTP 测试一致。
 
 结论：一致性检查通过。离线证据限于 fake 来源、fake transport/sender、HTTP inject 及内存 SQLite；未访问真实凭证、真实环境文件、业务数据库、交易所 API 或钉钉，也未推送或部署。
+
+## 本地交付
+
+修复提交 `dfc1056` 已通过 fast-forward 合并至 main。合并后 Node20 全量测试退出0，2453通过、0失败、0跳过；计划9项均已核销。后续仅记录本次交付证据，无生产代码变更。

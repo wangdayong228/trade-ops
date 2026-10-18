@@ -39,4 +39,6 @@
 
 - [x] `npm run build && node --test dist/tests/acceptance/position-risk-merge-review-fixes.test.js`：先 RED，修复后全部 GREEN；相关回归命令及证据记录在本次报告。
 - [x] `npm test`：构建及完整回归退出0；检查 diff、文档链接、调用方和安全边界，完成审查及一致性清单。
-- [ ] 同步设计/使用说明及验证报告，核销全部复选项并按用户已授权方式本地交付，不 push 或部署。
+- [x] 同步设计/使用说明及验证报告，核销全部复选项并按用户已授权方式本地交付，不 push 或部署。
+
+核销：9项全部完成。修复提交 `dfc1056` 已本地合并 main；合并后 `npm test` 退出0，2453通过、0失败、0跳过。验证与独立复核见[本次报告](../reports/2026-10-18-position-risk-review-fixes.md)。
