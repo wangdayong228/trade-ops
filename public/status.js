@@ -4,7 +4,7 @@ const REFRESH_MS = 10_000;
 const coverageLabels = { PENDING: '待回填', BACKFILLING: '回填中', CAUGHT_UP: '已覆盖', INCOMPLETE: '未完成' };
 const incrementalLabels = { IDLE: '空闲', RUNNING: '增量中', INCOMPLETE: '未完成' };
 const phaseLabels = { STARTING: '启动中', RUNNING: '运行中', STOPPING: '关闭中', STOPPED: '已停止' };
-const fundingLabels = { NOT_STARTED: '尚未启动', RUNNING: '运行中', STOPPED: '已停止', FAILED: '同步故障' };
+const fundingLabels = { DISABLED: '已关闭', NOT_STARTED: '尚未启动', RUNNING: '运行中', STOPPED: '已停止', FAILED: '同步故障' };
 const discoveryLabels = { NEVER: '尚无发现结果', SUCCEEDED: '最近发现成功', INCOMPLETE: '最近发现未完成' };
 const PAUSED_REQUEST = Symbol('page paused');
 const byId = (id) => document.getElementById(id);

@@ -1,7 +1,9 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>持仓风险 · Trade Ops</title><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/position-risk.css"></head>
-<body><main>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>持仓风险 · Trade Ops</title><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/position-risk.css">  <script src="/runtime-environment.js" defer></script>
+  </head>
+<body>
+    <p id="runtime-environment" class="runtime-environment" role="status">环境未知：正在读取环境信息</p><main>
 <header><nav><a href="/">对冲开仓</a> <a href="/status.html">运行状态</a></nav><h1>持仓风险</h1><p>每 5 秒读取本地记录。保证金池风险、仓位强平接近度和 ADL 分别判断。</p>
 <label>账户 <select id="risk-account"><option value="">全部</option><option value="bitget">Bitget</option><option value="okx">OKX</option></select></label>
 <button id="risk-refresh" type="button">刷新</button><p id="risk-message" role="alert">正在读取…</p></header>

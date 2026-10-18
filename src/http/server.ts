@@ -1,3 +1,4 @@
+import { registerRuntimeEnvironmentRoutes, type PublicRuntimeEnvironment } from './runtime-environment-routes.js';
 import { registerPositionRiskRoutes } from './position-risk-routes.js';
 import type { MonitoringRepository } from '../monitoring/monitoring-repository.js';
 import { resolve } from 'node:path';
@@ -73,6 +74,7 @@ import {
 export { LOGGER_REDACT_PATHS } from '../logging/logger.js';
 
 export interface BuildServerDependencies {
+  readonly runtimeEnvironment?: PublicRuntimeEnvironment;
   readonly monitoringRepository?: MonitoringRepository;
   readonly monitoringNowMs?:()=>number;
   readonly monitoring?: HedgeMonitoring;
@@ -1450,6 +1452,7 @@ export function buildServer(
   });
 
   registerStatusRoutes(app, dependencies.runtimeStatus);
+  registerRuntimeEnvironmentRoutes(app, dependencies.runtimeEnvironment);
   registerHedgeMonitoringRoutes(app, dependencies.monitoring);
   registerPositionRiskRoutes(app,dependencies.monitoringRepository,dependencies.monitoringNowMs,(request,reply,status,error)=>sendHttpError(request,reply,status,operationFailure('read-position-risk',error),{logDetail:true,fullLogMessage:true}),dependencies.secretProvider);
   if (dependencies.hedgeLoops !== undefined) {

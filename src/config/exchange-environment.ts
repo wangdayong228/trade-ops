@@ -1,4 +1,4 @@
-import { existsSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, realpathSync, statSync, lstatSync, readlinkSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { createTradeOpsError } from '../errors/trade-ops-error.js';
 
@@ -39,11 +39,13 @@ export function readRuntimeIdentity(env: NodeJS.ProcessEnv): RuntimeIdentity {
 }
 
 // Resolve existing parent symlinks even when the new database does not exist yet.
-function canonicalPath(path: string): string {
+function canonicalPath(path: string, depth = 0): string {
+  if (depth > 64) invalid('TRADING_DATABASE_PATH', 'resolvable path without symlink cycles', 'symlink-depth-exceeded');
+  if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) return canonicalPath(resolve(dirname(path), readlinkSync(path)), depth + 1);
   if (existsSync(path)) return realpathSync(path);
   const parent = dirname(path);
   if (parent === path) return path;
-  return join(canonicalPath(parent), path.slice(parent.length + (parent.endsWith('/') ? 0 : 1)));
+  return join(canonicalPath(parent, depth + 1), path.slice(parent.length + (parent.endsWith('/') ? 0 : 1)));
 }
 
 const DEMO_FIELDS = [

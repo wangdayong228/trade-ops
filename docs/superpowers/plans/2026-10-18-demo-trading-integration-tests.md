@@ -154,12 +154,12 @@ interface PublicRuntimeEnvironment {
 
 无显式 env 的普通 `run` 仅供原 production 流程：若进程环境已声明 demo，在默认 dotenv 读取前拒绝；若原生产 dotenv 读取后才发现 demo，也在构造客户端前拒绝并指向专用入口，不宣称已经撤销该次文件读取。由此区分“模拟入口从不加载 dotenv”和“普通入口误配后安全阻断”，不编造普通入口的零读取证明。
 
-- [ ] 先写组合测试，捕获 factory/monitor/recovery/listen 调用计数。绑定失败时全部为 0；第二进程争库仍在 gateway 构造前失败；默认 dotenv loader 在模拟入口的调用次数为 0。新增测试仅读取测试生成的文件。
-- [ ] main 依序执行环境/路径/凭证配置校验→单进程所有权→绑定检查→仓储初始化→初次绑定→其他工厂→恢复/启动。对创建后失败执行既有清理，保留主错误及清理错误，不能用清理成功伪造启动成功。
-- [ ] demo 不构造资金费率 CCXT 来源、不启动资金费率同步、不发通知；即使调用方同时提供合成正式/钉钉字段也不能产生外发。提供诚实的 disabled lifecycle，资金费率状态支持 `DISABLED`，不产生假的“发现成功”；现有 production 默认启动保持。风险默认关闭，显式开启时仅用 Task 3 的 demo 来源。
-- [ ] 新只读路由返回上面的冻结非秘密字段；GET 对 gateway 调用/业务写入均为 0。四页用一份 JS 显示“模拟盘 / 正式盘”、别名及后台关闭提示；读取失败显示环境未知，不能默认成某一环境；只用 textContent，防止别名成为 HTML。
-- [ ] 补 `start:demo` 脚本 `node dist/src/demo-main.js`；配置模板只有说明和占位，明确 `.env.demo.example` 不会自动加载。stdout 日志加入可脱敏的环境字段，操作员将输出保存到独立验收日志目录；不新增日志服务。
-- [ ] `npm run build`；`node --test dist/tests/main.test.js dist/tests/demo-main.test.js dist/tests/http/runtime-status.test.js dist/tests/http/runtime-environment.test.js dist/tests/http/runtime-environment-ui.test.js dist/tests/http/status-ui.test.js`，exit 0、fail 0；提交 `feat(runtime): add isolated demo startup and environment display`。
+- [x] 先写组合测试，捕获 factory/monitor/recovery/listen 调用计数。绑定失败时全部为 0；第二进程争库仍在 gateway 构造前失败；默认 dotenv loader 在模拟入口的调用次数为 0。新增测试仅读取测试生成的文件。
+- [x] main 依序执行环境/路径/凭证配置校验→单进程所有权→绑定检查→仓储初始化→初次绑定→其他工厂→恢复/启动。对创建后失败执行既有清理，保留主错误及清理错误，不能用清理成功伪造启动成功。
+- [x] demo 不构造资金费率 CCXT 来源、不启动资金费率同步、不发通知；即使调用方同时提供合成正式/钉钉字段也不能产生外发。提供诚实的 disabled lifecycle，资金费率状态支持 `DISABLED`，不产生假的“发现成功”；现有 production 默认启动保持。风险默认关闭，显式开启时仅用 Task 3 的 demo 来源。
+- [x] 新只读路由返回上面的冻结非秘密字段；GET 对 gateway 调用/业务写入均为 0。四页用一份 JS 显示“模拟盘 / 正式盘”、别名及后台关闭提示；读取失败显示环境未知，不能默认成某一环境；只用 textContent，防止别名成为 HTML。
+- [x] 补 `start:demo` 脚本 `node dist/src/demo-main.js`；配置模板只有说明和占位，明确 `.env.demo.example` 不会自动加载。stdout 日志加入可脱敏的环境字段，操作员将输出保存到独立验收日志目录；不新增日志服务。
+- [x] `npm run build`；`node --test dist/tests/main.test.js dist/tests/demo-main.test.js dist/tests/http/runtime-status.test.js dist/tests/http/runtime-environment.test.js dist/tests/http/runtime-environment-ui.test.js dist/tests/http/status-ui.test.js`，exit 0、fail 0；提交 `feat(runtime): add isolated demo startup and environment display`。
 
 ## Task 5：补齐独立账本的对冲完整性组合测试
 

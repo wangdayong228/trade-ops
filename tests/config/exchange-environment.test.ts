@@ -76,3 +76,10 @@ test('resolvable parent aliases of the default database are rejected without ope
     assert.throws(() => resolveDemoRuntimeEnvironment({ ...SYNTHETIC_DEMO_ENV, TRADING_DATABASE_PATH: join(directory, 'alias/trade-ops.sqlite') }), /default-database-alias/);
   } finally { process.chdir(original); }
 });
+
+test('a dangling file symlink to the default database is also a forbidden alias', t => {
+ const directory=mkdtempSync(join(tmpdir(),'demo-config-link-'));t.after(()=>rmSync(directory,{recursive:true,force:true}));
+ const original=process.cwd();try{process.chdir(directory);mkdirSync('data');symlinkSync(join(directory,'data/trade-ops.sqlite'),'alias.sqlite');
+ assert.throws(()=>resolveDemoRuntimeEnvironment({...SYNTHETIC_DEMO_ENV,TRADING_DATABASE_PATH:join(directory,'alias.sqlite')}),/default-database-alias/);
+ }finally{process.chdir(original);}
+});
