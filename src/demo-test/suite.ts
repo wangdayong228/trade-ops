@@ -1,5 +1,5 @@
 import type { ExecutionMode } from '../domain/types.js';
-import { auditAccount, auditCase, type AccountFact, type FillFact, type LocalCase, type RemoteOrderFact } from './accounting.js';
+import { auditAccount, auditCase, IncompleteEvidenceError, type AccountFact, type FillFact, type LocalCase, type RemoteOrderFact } from './accounting.js';
 import { check, object, type DemoTestConfig } from './config.js';
 import type { ExchangeId, SubmissionFact } from './evidence.js';
 import type { ExitFact } from './process.js';
@@ -59,7 +59,7 @@ export async function runDemoSuite(config: DemoTestConfig, driver: DemoSuiteDriv
     const submissions = await driver.submissions();
     let audited: ReturnType<typeof auditCase>;
     try { audited = auditCase(local, remote, submissions); }
-    catch (error) { throw new SuiteFailure('FAIL', error instanceof Error ? error.message : String(error)); }
+    catch (error) { throw new SuiteFailure(error instanceof IncompleteEvidenceError ? 'BLOCKED' : 'FAIL', error instanceof Error ? error.message : String(error)); }
     fills.push(...audited.fills);
     for (const order of local.orders) { knownIds.push(`${order.exchangeId}:${order.exchangeOrderId}`); knownClientIds.add(`${order.exchangeId}:${order.clientOrderId}`); }
     await event({ phase: 'independent-audit', local, remote, submissions: submissions.filter(s => local.orders.some(o => s.exchangeId === o.exchangeId && s.clientOrderId === o.clientOrderId)), totals: audited.totals });
@@ -174,7 +174,8 @@ export async function runDemoSuite(config: DemoTestConfig, driver: DemoSuiteDriv
     current.status = error instanceof SuiteFailure ? error.status : 'BLOCKED';
     current.detail = error instanceof Error ? error.message : String(error);
     result.error = `${current.id}: ${current.detail}`;
-    await event({ phase: 'stopped', result: current });
+    try { await event({ phase: 'stopped', result: current }); }
+    catch (writeError) { throw new AggregateError([error, writeError], `${current.id} stopped; original task IDs=${current.taskIds.join(',')}; stop evidence write failed`); }
     return result;
   }
 }

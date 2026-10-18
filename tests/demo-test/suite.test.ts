@@ -49,3 +49,17 @@ test('each case checks independent account deltas before authorizing the next ca
   assert.equal([...f.confirmations.values()].reduce((a: number, b: number) => a + b, 0), 1);
   assert.ok(result.cases.some((c: { status: string }) => c.status === 'FAIL'));
 });
+
+test('missing remote fee evidence is BLOCKED and stops further authorization', async () => {
+  const { runDemoSuite } = await import(modulePath);
+  const { makeSuiteFixture } = await import(fixturePath);
+  const f = makeSuiteFixture(), original = f.driver.rpc.bind(f.driver);
+  f.driver.rpc = async (operation: string, params: unknown) => {
+    const value = await original(operation, params);
+    if (operation === 'observe') value[0].fills[0].fees = [];
+    return value;
+  };
+  const result = await runDemoSuite(f.config, f.driver, async () => {});
+  assert.equal(result.cases.find((c: { id: string }) => c.id === 'D02-bitget-CONCURRENT').status, 'BLOCKED');
+  assert.equal(f.confirmations.size, 1);
+});

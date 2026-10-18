@@ -15,6 +15,14 @@ test('required NOT_RUN and any FAIL/BLOCKED prevent success; conditional absence
   assert.equal(exitCode([{ required: false, status: 'FAIL' }]), 1);
 });
 
+test('failure diagnostics retain every aggregate failure and cause while excluding secrets', async () => {
+  const { diagnosticError } = await import(modulePath);
+  const error = new AggregateError([new Error('original order lookup unavailable'), new Error('evidence ENOSPC synthetic-secret')], 'stopped with unresolved original IDs');
+  const output = diagnosticError(error, ['synthetic-secret']);
+  assert.match(output, /original order lookup unavailable/);
+  assert.match(output, /ENOSPC/); assert.doesNotMatch(output, /synthetic-secret/);
+});
+
 test('account markers survive interruption and redact report evidence', async () => {
   const { DemoReport } = await import(modulePath);
   const dir = mkdtempSync(join(tmpdir(), 'demo-report-'));

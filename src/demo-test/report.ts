@@ -22,7 +22,8 @@ export function diagnosticError(error: unknown, secrets: readonly string[]): str
   function describe(value: unknown): string {
     if (seen.has(value)) return '[circular cause]'; seen.add(value);
     if (!(value instanceof Error)) return String(value);
-    return `${value.stack ?? value.message}${value.cause === undefined ? '' : `\nCaused by: ${describe(value.cause)}`}`;
+    const children = value instanceof AggregateError ? value.errors.map(child => `\nFailure: ${describe(child)}`).join('') : '';
+    return `${value.stack ?? value.message}${children}${value.cause === undefined ? '' : `\nCaused by: ${describe(value.cause)}`}`;
   }
   return redactText(describe(error), secrets);
 }

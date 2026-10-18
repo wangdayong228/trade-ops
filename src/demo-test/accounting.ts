@@ -4,6 +4,10 @@ import type { StrategyOrderRecord } from '../storage/strategy-repository.js';
 import type { ExchangeId, SubmissionFact } from './evidence.js';
 import { check } from './config.js';
 
+export class IncompleteEvidenceError extends Error {}
+function requireEvidence(condition: unknown, field: string, expected: string, actual: unknown): asserts condition {
+  if (!condition) throw new IncompleteEvidenceError(`${field} check failed: expected ${expected}; actual ${String(actual)}`);
+}
 export interface FillFact {
   id: string; exchangeId: ExchangeId; kind: 'spot' | 'swap'; orderId: string;
   baseCurrency: string; base: string; quote: string; fees: { currency: string; delta: string }[];
@@ -30,6 +34,7 @@ export function auditCase(local: LocalCase, remote: RemoteOrderFact[], submissio
   check(local.state === 'HEDGED', 'local state', 'HEDGED', local.state);
   check(local.orders.length >= 2 && local.orders.length <= 3, 'local orders', 'two market legs and at most one GTC', local.orders.length);
   check(local.orders.filter(o => o.role.endsWith('HEDGE_GTC')).length <= 1, 'GTC count', '<=1', local.orders.length);
+  requireEvidence(remote.length >= local.orders.length, 'remote orders', String(local.orders.length), remote.length);
   check(remote.length === local.orders.length, 'remote orders', String(local.orders.length), remote.length);
   let spot = new Decimal(0), contract = new Decimal(0);
   const fillIds = new Set<string>(), orderIds = new Set<string>();
@@ -65,9 +70,10 @@ export function auditCase(local: LocalCase, remote: RemoteOrderFact[], submissio
       const fillKey = `${fill.exchangeId}:${observed.marketId}:${fill.id}`;
       check(!fillIds.has(fillKey), 'fill identity', 'unique trade', fillKey); fillIds.add(fillKey);
       check(fill.orderId === order.exchangeOrderId && fill.exchangeId === order.exchangeId && fill.kind === order.request.kind, 'fill identity', 'original order and kind', fill.orderId);
-      check(fill.fees.length > 0, 'fill fees', 'explicit currency and signed fee', 'missing');
+      requireEvidence(fill.fees.length > 0, 'fill fees', 'explicit currency and signed fee', 'missing');
       filled = filled.plus(fill.base);
     }
+    requireEvidence(filled.gte(observed.filledBase), `fill total ${key}`, observed.filledBase, `${filled.toString()} (incomplete pages or delayed fills)`);
     equalDecimal(filled.toString(), observed.filledBase, `fill total ${key}`);
     if (order.request.kind === 'spot') spot = spot.plus(filled); else contract = contract.plus(filled);
   }
