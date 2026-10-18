@@ -27,15 +27,15 @@
 
 **Interfaces:** `parseDemoTestConfig(value: unknown): DemoTestConfig`；`readDemoTestArguments(args: readonly string[]): string`；`integrationTestFiles(): string[]`。
 
-- [ ] 先写配置和聚合测试：拒绝缺 `--execute`、相对配置路径、未知字段、非正数量、端口 3000、无明确短循环/十轮组合；聚合文件必须存在。
+- [x] 先写配置和聚合测试：拒绝缺 `--execute`、相对配置路径、未知字段、非正数量、端口 3000、无明确短循环/十轮组合；聚合文件必须存在。
   ```ts
   assert.throws(() => readDemoTestArguments(['--config', '/tmp/test.json']), /execute/);
   assert.throws(() => parseDemoTestConfig({}), /symbol/);
   assert.ok(integrationTestFiles().includes('dist/tests/acceptance/hedge-crash-recovery.test.js'));
   ```
-- [ ] 运行 `npm run build && node --test dist/tests/demo-test/config.test.js`，确认因新增接口尚不存在失败，保存 RED 日志。
-- [ ] 实现严格白名单配置：symbol、六组合共同基础币量、短循环总量/单轮量、十轮总量/单轮量及所选并发角色、poll/case/suite/shutdown 时限、端口、绝对输出目录；不提供交易数量默认值。新增 `test:integration` 构建后使用显式文件清单运行 node:test；新增 `test:demo` 构建后启动 CLI。
-- [ ] 运行配置测试及聚合命令，要求 exit 0、fail/skip/cancelled 均 0；审查入口不会隐式读取 `.env`。提交 `feat(testing): add isolated integration entrypoints`。
+- [x] 运行 `npm run build && node --test dist/tests/demo-test/config.test.js`，确认因新增接口尚不存在失败，保存 RED 日志。
+- [x] 实现严格白名单配置：symbol、六组合共同基础币量、短循环总量/单轮量、十轮总量/单轮量及所选并发角色、poll/case/suite/shutdown 时限、端口、绝对输出目录；不提供交易数量默认值。新增 `test:integration` 构建后使用显式文件清单运行 node:test；新增 `test:demo` 构建后启动 CLI。
+- [x] 运行配置测试及聚合命令，要求 exit 0、fail/skip/cancelled 均 0；审查入口不会隐式读取 `.env`。提交 `feat(testing): add isolated integration entrypoints`。
 
 ## Task 2：最终提交证据与原始字段合同
 
