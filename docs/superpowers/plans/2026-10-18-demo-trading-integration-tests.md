@@ -72,7 +72,7 @@ export function resolveDemoRuntimeEnvironment(env: NodeJS.ProcessEnv): NodeJS.Pr
 | `TRADING_DEMO_BITGET_API_KEY` / `TRADING_DEMO_BITGET_SECRET` / `TRADING_DEMO_BITGET_PASSWORD` | demo 的 Bitget 专用三项；缺失时绝不回退 `TRADING_BITGET_*` |
 | `TRADING_DEMO_OKX_API_KEY` / `TRADING_DEMO_OKX_SECRET` / `TRADING_DEMO_OKX_PASSWORD` | demo 的 OKX 专用三项；缺失时绝不回退 `TRADING_OKX_*` |
 | `TRADING_DEMO_BITGET_ACCOUNT_ALIAS` / `TRADING_DEMO_OKX_ACCOUNT_ALIAS` | demo 必填、长度 1–64、仅 ASCII 字母/数字/下划线/短横线；production 沿用交易所 ID 作为本地别名 |
-| `TRADING_DATABASE_PATH` / `PORT` | demo 必填；库路径须绝对路径且不得指向默认业务库（包括可解析的路径别名），端口须与默认 3000 分离；普通入口沿用当前规则 |
+| `TRADING_DATABASE_PATH` / `PORT` | demo 必填；库路径须绝对路径、无首尾空白且不得指向默认业务库（包括可解析的路径别名），端口须与默认 3000 分离；普通入口沿用当前规则 |
 | `HOST` / `TRADING_EXCHANGES` | 沿用回环限制和当前两所集合校验 |
 | `TRADING_POSITION_RISK_ENABLED` / `TRADING_POSITION_RISK_CONFIG_PATH` | 只读风险专项沿用配置；默认关闭 |
 
@@ -206,12 +206,12 @@ export function openDurableFakeOrderLedger(path: string): DurableFakeOrderLedger
 
 **文件：** 新手册与离线报告；同步 `README.md`、`docs/usage/operator-guide.md` 的模拟入口/验证边界链接。依赖：Tasks 1–6。
 
-- [ ] 手册写明配置准备、专用 Demo key 由操作员保管、隔离库/端口/日志、双所能力逐项门禁、实际可用启动命令和环境显示；不要求上传 key，不复制真实配置。正式盘和模拟盘可能共域名，环境标签本身不是完整隔离证据。
-- [ ] 按设计 D01–D06 制作逐例表：六种单次组合、自然等待观察、至少一次活跃单次恢复、六组 2–3 轮和一组十轮、收尾。所有联网结果初始 NOT_RUN；风险/外部通知另给范围结论，不发送真实群消息。
-- [ ] 提供独立核账模板：应用完整对账、本地提交事实、两所 UI 成交三方比较；S、C、S-C、contractSize、费用/净变化、原 ID、UTC 时间、版本、结果和残差处置。GTC 不成交不是完成；人工补仓不能计为系统自动成功。
-- [ ] 写出故障收尾步骤：停止新增授权不等于循环停止；确认旧进程退出仍不代表远端撤单。沿原 ID 查清、人工处置后重核成交，不删库/改终态/新建循环绕过未知；恢复原持久授权前先审查。
-- [ ] 执行最终 `npm test`，日志保存到独立临时路径；记录完整命令、Node/CCXT 版本、commit、exit 0、tests/pass/fail/skip 与关键输出。检查 O01–O15 索引全部有证据，已覆盖案例注明复用出处；缺口如实 BLOCKED/NOT_RUN。
-- [ ] 最终代码审查使用全局规则要求的 `affected-path-review`，完成验证与一致性检查，再核对全部 checkbox；只按实际证据勾选。按技能核对本地分支范围后提交 `docs(testing): deliver offline evidence and demo acceptance guide`；不执行联网 D 系列，不声称通过模拟盘。
+- [x] 手册写明配置准备、专用 Demo key 由操作员保管、隔离库/端口/日志、双所能力逐项门禁、实际可用启动命令和环境显示；不要求上传 key，不复制真实配置。正式盘和模拟盘可能共域名，环境标签本身不是完整隔离证据。
+- [x] 按设计 D01–D06 制作逐例表：六种单次组合、自然等待观察、至少一次活跃单次恢复、六组 2–3 轮和一组十轮、收尾。所有联网结果初始 NOT_RUN；风险/外部通知另给范围结论，不发送真实群消息。
+- [x] 提供独立核账模板：应用完整对账、本地提交事实、两所 UI 成交三方比较；S、C、S-C、contractSize、费用/净变化、原 ID、UTC 时间、版本、结果和残差处置。GTC 不成交不是完成；人工补仓不能计为系统自动成功。
+- [x] 写出故障收尾步骤：停止新增授权不等于循环停止；确认旧进程退出仍不代表远端撤单。沿原 ID 查清、人工处置后重核成交，不删库/改终态/新建循环绕过未知；恢复原持久授权前先审查。
+- [x] 执行最终 `npm test`，日志保存到独立临时路径；记录完整命令、Node/CCXT 版本、commit、exit 0、tests/pass/fail/skip 与关键输出。检查 O01–O15 索引全部有证据，已覆盖案例注明复用出处；缺口如实 BLOCKED/NOT_RUN。
+- [x] 最终代码审查使用全局规则要求的 `affected-path-review`，完成验证与一致性检查，再核对全部 checkbox；只按实际证据勾选。按技能核对本地分支范围后提交 `docs(testing): deliver offline evidence and demo acceptance guide`；不执行联网 D 系列，不声称通过模拟盘。
 
 ## 覆盖索引与执行完成条件
 
@@ -227,4 +227,4 @@ export function openDurableFakeOrderLedger(path: string): DurableFakeOrderLedger
 
 开发完成只表示 Tasks 1–7 的代码、离线证据和操作说明已交付，且最终全仓通过；完整模拟盘通过仍须操作员取得设计第 9 节规定的全部必需 D 系列证据。未支持的现货/查单接口不能用正式盘替代。
 
-计划编写到此结束。执行前确认本计划；执行时默认主代理在独立 worktree 顺序推进，遇到不变量违例先用证据定位，不自动扩张功能范围或调整用户已确认的行为。
+本次离线执行已完成，41 项 checkbox 均已核对证据。代码、审查与验证结果见[离线报告](../reports/2026-10-18-demo-trading-offline-verification.md)，联网步骤交接见[操作手册](../../usage/demo-integration-test-guide.md)。保留本地分支与 worktree，不合并、推送或部署。

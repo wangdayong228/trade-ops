@@ -32,6 +32,8 @@ npm run build
 npm start
 ```
 
+> 模拟盘请使用[专用入口与操作员验收手册](docs/usage/demo-integration-test-guide.md)，从干净环境启动 `npm run start:demo`，使用专用 Demo key、端口及新库；该入口不加载 dotenv，强制关闭资金费率采集和外部通知。当前只交付[离线验证证据](docs/superpowers/reports/2026-10-18-demo-trading-offline-verification.md)，联网 D 系列全部 NOT_RUN。
+
 `npm start` 运行已经构建的 `dist/src/main.js`，因此修改源码后应先执行 `npm run build`。默认界面地址是 `http://127.0.0.1:3000/`。界面操作见 [操作员使用说明](docs/usage/operator-guide.md)。
 
 持仓风险页：`http://127.0.0.1:3000/position-risk.html`。默认关闭采集；启用配置、支持范围、阈值与钉钉投递说明见[持仓风险监控](docs/usage/operator-guide.md#持仓风险监控与钉钉)。
