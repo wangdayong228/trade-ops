@@ -58,16 +58,32 @@ export class DemoReport {
   }
   async record(event: unknown): Promise<void> { appendDurable(join(this.runDirectory, 'events.jsonl'), this.sanitize(event)); }
   finish(result: SuiteResult, processExit: ExitFact): number {
-    const code = processExit.code === 0 && processExit.signal === null ? exitCode(result.cases) : 1;
+    let code = processExit.code === 0 && processExit.signal === null ? exitCode(result.cases) : 1;
+    const blocked = (error: unknown) => {
+      code = 1;
+      const detail = diagnosticError(error, this.secrets);
+      result = { ...result, cases: [...result.cases, { id: 'REPORT', required: true, status: 'BLOCKED', taskIds: [], detail }] };
+    };
+    const verifyMarker = (path: string) => {
+      const marker = JSON.parse(readFileSync(path, 'utf8')) as { runId: string };
+      if (marker.runId !== this.runId) throw new Error(`demo account marker ownership check failed at ${path}: expected ${this.runId}; actual ${marker.runId}`);
+    };
+    // Check every owner before releasing any marker or publishing success.
+    if (code === 0) {
+      try { for (const path of this.locks) verifyMarker(path); }
+      catch (error) { blocked(error); }
+    }
+    this.writeReport(result, processExit, code);
+    if (code === 0) {
+      try { for (const path of this.locks) { verifyMarker(path); unlinkSync(path); } }
+      catch (error) { blocked(error); this.writeReport(result, processExit, code); }
+    }
+    return code;
+  }
+  private writeReport(result: SuiteResult, processExit: ExitFact, code: number): void {
     const final = this.sanitize({ runId: this.runId, utc: new Date().toISOString(), exitCode: code, processExit, ...result });
     durableWrite(join(this.runDirectory, 'report.json'), JSON.stringify(final, null, 2));
     const markdown = [`# 模拟盘自动测试报告`, '', `运行：${this.runId}`, `结果：${code === 0 ? 'PASS' : '未通过'}；退出码 ${code}`, `测试进程退出：code=${processExit.code}，signal=${processExit.signal}`, '', '| 案例 | 结果 | 说明 |', '| --- | --- | --- |', ...result.cases.map(c => `| ${c.id} | ${c.status} | ${c.detail.replaceAll('|', '/').replaceAll('\n', ' ')} |`), '', `保留持仓：${JSON.stringify(result.retainedPositions ?? '未完成最终核账，必须人工核对原订单')}`, '', '成功会保留已知配平模拟持仓；不自动撤单、平仓或还原账户。详细预检、原 ID、提交与核账证据见 events.jsonl / submissions.jsonl。', code === 0 ? '所有必需案例通过；D03 可因自然条件未出现而 NOT_RUN。' : '停止新测试；审查原任务、原数据库及未决订单后，再人工处置账户运行标记。'];
     durableWrite(join(this.runDirectory, 'report.md'), redactText(markdown.join('\n'), this.secrets));
-    if (code === 0) for (const path of this.locks) {
-      const marker = JSON.parse(readFileSync(path, 'utf8')) as { runId: string };
-      if (marker.runId !== this.runId) throw new Error(`demo account marker ownership check failed: expected ${this.runId}; actual ${marker.runId}`);
-      unlinkSync(path);
-    }
-    return code;
   }
 }

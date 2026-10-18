@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -57,6 +57,45 @@ test('report write failure cannot produce a successful return or release account
     assert.throws(() => report.finish({ cases: [{ id: 'D06', required: true, status: 'PASS', taskIds: [], detail: 'done' }] }, { code: 0, signal: null }), /ENOENT/);
     assert.throws(() => new DemoReport(config, identity, {}, [], join(dir, 'locks')), /unresolved/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('foreign marker blocks final success before releasing any account marker', async () => {
+  const { DemoReport } = await import(modulePath);
+  const dir = mkdtempSync(join(tmpdir(), 'demo-report-owner-'));
+  const config = { ...makeSuiteFixture().config, outputDirectory: join(dir, 'out') };
+  const identity = { environment: 'demo', accountAliases: { bitget: 'synthetic-bitget', okx: 'synthetic-okx' } };
+  const locks = join(dir, 'locks');
+  try {
+    const report = new DemoReport(config, identity, {}, [], locks);
+    const paths = readdirSync(locks).map(name => join(locks, name));
+    writeFileSync(paths[1]!, JSON.stringify({ runId: 'foreign-run' }));
+    assert.equal(report.finish({ cases: [{ id: 'D06', required: true, status: 'PASS', taskIds: [], detail: 'done' }] }, { code: 0, signal: null }), 1);
+    assert.equal(readdirSync(locks).length, 2);
+    assert.equal(JSON.parse(readFileSync(paths[1]!, 'utf8')).runId, 'foreign-run');
+    const saved = JSON.parse(readFileSync(join(report.runDirectory, 'report.json'), 'utf8'));
+    assert.equal(saved.exitCode, 1);
+    assert.equal(saved.cases.at(-1).status, 'BLOCKED');
+    assert.match(saved.cases.at(-1).detail, /expected .*actual foreign-run/);
+    assert.match(readFileSync(join(report.runDirectory, 'report.md'), 'utf8'), /退出码 1/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('marker deletion failure is recorded as nonzero in both final reports', async () => {
+  const { DemoReport } = await import(modulePath);
+  const dir = mkdtempSync(join(tmpdir(), 'demo-report-unlink-'));
+  const config = { ...makeSuiteFixture().config, outputDirectory: join(dir, 'out') };
+  const identity = { environment: 'demo', accountAliases: { bitget: 'synthetic-bitget', okx: 'synthetic-okx' } };
+  const locks = join(dir, 'locks');
+  try {
+    const report = new DemoReport(config, identity, {}, [], locks);
+    chmodSync(locks, 0o500);
+    assert.equal(report.finish({ cases: [{ id: 'D06', required: true, status: 'PASS', taskIds: [], detail: 'done' }] }, { code: 0, signal: null }), 1);
+    assert.equal(readdirSync(locks).length, 2);
+    const saved = JSON.parse(readFileSync(join(report.runDirectory, 'report.json'), 'utf8'));
+    assert.equal(saved.exitCode, 1);
+    assert.match(saved.cases.at(-1).detail, /EACCES|EPERM/);
+    assert.match(readFileSync(join(report.runDirectory, 'report.md'), 'utf8'), /退出码 1/);
+  } finally { chmodSync(locks, 0o700); rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('full fake suite produces reports, waits for exit, and releases only successful account markers', async () => {
