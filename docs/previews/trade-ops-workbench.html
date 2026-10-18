@@ -1,0 +1,755 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="color-scheme" content="light">
+  <title>Trade Ops 对冲工作台｜交互设计示例</title>
+  <style>
+    :root {
+      --navy: #203b5c; --blue: #2454d6; --canvas: #edf2f8; --white: #fff;
+      --muted: #53687f; --line: #cfd9e5; --ink: #20334c;
+      --good: #146c59; --good-bg: #eaf5f0; --warn: #8a4b12; --warn-bg: #fff4e4;
+      --bad: #b42338; --bad-bg: #fff0f1; --blue-bg: #edf2ff;
+      --font: "Avenir Next", "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    html { scroll-behavior: smooth; }
+    body { margin: 0; color: var(--ink); background: var(--canvas); font: 14px/1.6 var(--font); -webkit-font-smoothing: antialiased; }
+    button, input, select { font: inherit; }
+    button, a, summary, input, select { -webkit-tap-highlight-color: transparent; }
+    button, select, summary { cursor: pointer; }
+    button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 42px; padding: 9px 16px; border: 1px solid var(--line); border-radius: 6px; background: var(--white); color: var(--navy); font-weight: 600; }
+    button:hover { border-color: var(--blue); background: #f6f8ff; }
+    button:disabled { cursor: not-allowed; color: #748194; background: #e8edf4; border-color: #d8e0ea; }
+    a { color: var(--blue); text-underline-offset: 3px; }
+    :focus-visible { outline: 3px solid var(--blue); outline-offset: 4px; }
+    .primary { color: var(--white); background: var(--blue); border-color: var(--blue); }
+    .primary:hover { color: var(--white); background: #1d45b6; border-color: #1d45b6; }
+    .quiet { border-color: transparent; background: transparent; }
+    .icon { width: 19px; height: 19px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+    .svg-library { position: absolute; width: 0; height: 0; overflow: hidden; }
+    .skip { position: fixed; left: 20px; top: -80px; z-index: 10; padding: 10px 16px; border-radius: 6px; background: var(--white); }
+    .skip:focus { top: 12px; }
+    h1, h2, h3, p { margin: 0; }
+    h1 { font-size: 30px; line-height: 1.3; letter-spacing: -.045em; font-weight: 650; }
+    h2 { font-size: 18px; line-height: 1.5; font-weight: 650; letter-spacing: -.02em; }
+    h3 { font-size: 15px; font-weight: 650; }
+    .muted { color: var(--muted); }
+    .small { font-size: 12px; }
+    .number { font-variant-numeric: tabular-nums; }
+    .shell { min-height: 100vh; padding-left: 208px; }
+    .sidebar { position: fixed; inset: 0 auto 0 0; width: 208px; padding: 34px 18px 22px; background: var(--navy); color: #dbe6f5; display: flex; flex-direction: column; z-index: 4; }
+    .brand { display: flex; align-items: center; gap: 10px; padding: 0 12px; color: var(--white); font-size: 23px; font-weight: 650; letter-spacing: -.055em; text-decoration: none; }
+    .brand-mark { position: relative; width: 25px; height: 28px; display: inline-block; }
+    .brand-mark::before, .brand-mark::after { content: ""; position: absolute; width: 9px; border: 2px solid #c2d4f1; border-radius: 2px; transform: skewY(-23deg); }
+    .brand-mark::before { height: 20px; top: 1px; left: 0; }
+    .brand-mark::after { height: 20px; top: 7px; left: 14px; border-color: #7e9fe4; }
+    .workspace-name { margin: 10px 0 34px 47px; color: #bdcee3; font-size: 12px; }
+    .main-nav { display: grid; gap: 8px; }
+    .nav-link { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 1px solid transparent; border-radius: 7px; color: #cfdbed; text-decoration: none; font-size: 14px; }
+    .nav-link:hover { color: var(--white); background: #2b4769; }
+    .nav-link[aria-current="page"] { color: var(--white); background: #35547b; border-color: #4c6b94; }
+    .nav-count { margin-left: auto; min-width: 20px; text-align: center; background: #405678; border-radius: 4px; font-size: 11px; }
+    .sidebar-bottom { margin-top: auto; padding: 18px 12px 0; border-top: 1px solid #436080; color: #bdcee3; font-size: 12px; }
+    .sidebar-bottom p + p { margin-top: 6px; }
+    .sidebar-bottom strong { color: #e8eff9; font-weight: 500; }
+    .main { max-width: 1600px; margin: 0 auto; padding: 22px 32px 40px; min-width: 0; }
+    .preview-note { display: flex; align-items: center; gap: 10px; margin-bottom: 25px; color: var(--muted); font-size: 12px; }
+    .preview-tag { flex: none; padding: 3px 8px; border: 1px solid #b9c8dc; border-radius: 4px; color: var(--navy); font-weight: 600; background: #f5f8fd; }
+    .preview-note button { min-height: 30px; padding: 3px 9px; margin-left: auto; font-size: 12px; }
+    .page-heading { display: flex; align-items: center; justify-content: space-between; gap: 24px; margin-bottom: 24px; }
+    .page-heading p { color: var(--muted); margin-top: 7px; }
+    .header-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+    .snapshot { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted); }
+    .snapshot svg { width: 14px; height: 14px; }
+    .snapshot-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+    .summary-strip { display: grid; grid-template-columns: repeat(6, minmax(0,1fr)); border: 1px solid var(--line); background: var(--white); border-radius: 10px; padding: 20px 0; }
+    .summary-cell { padding: 0 24px; border-right: 1px solid #e0e6ee; }
+    .summary-cell:last-child { border: 0; }
+    .summary-cell span { display: block; color: var(--muted); font-size: 12px; }
+    .summary-cell strong { display: block; font-size: 28px; line-height: 1.35; font-weight: 600; letter-spacing: -.04em; margin-top: 4px; font-variant-numeric: tabular-nums; }
+    .summary-cell.attention strong { color: var(--warn); }
+    .alert-banner { display: flex; align-items: flex-start; gap: 12px; padding: 13px 16px; margin-top: 16px; background: var(--warn-bg); border: 1px solid #e7ccaa; border-radius: 6px; color: #6f4115; }
+    .alert-banner > .icon { margin-top: 2px; }
+    .alert-banner p { flex: 1; font-size: 13px; }
+    .alert-banner strong { font-weight: 650; }
+    .alert-banner button { align-self: center; padding: 2px 6px; min-height: 32px; color: #6f4115; border-color: transparent; background: transparent; white-space: nowrap; font-size: 12px; }
+    .channel-note { display: flex; align-items: center; gap: 7px; padding: 9px 2px 0; color: var(--muted); font-size: 12px; }
+    .channel-note .icon { width: 14px; height: 14px; }
+    .section { margin-top: 24px; background: var(--white); border: 1px solid var(--line); border-radius: 10px; min-width: 0; }
+    .section-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px 24px 16px; }
+    .section-header p { color: var(--muted); font-size: 12px; margin-top: 3px; }
+    .section-header .quiet { margin: -6px -8px -6px 0; }
+    .section-body { padding: 0 24px 24px; }
+    .stale-notice { margin: 16px 0 0; border: 1px solid #d6ad72; border-left: 4px solid var(--warn); padding: 12px 16px; color: #713e10; background: var(--warn-bg); border-radius: 4px; }
+    .is-stale .status-good { color: #5b6170; background: #edf0f5; }
+    .is-stale .fill-bar { background: #77889c; }
+    .is-stale #detail-integrity { color: var(--warn); background: var(--warn-bg); }
+    .is-stale .summary-strip { border-color: #c5a274; }
+    .composer-grid { display: grid; grid-template-columns: 1.1fr 1fr; }
+    .parameters { padding: 0 24px 24px; }
+    .preflight { padding: 0 24px 24px; border-left: 1px solid var(--line); }
+    .form-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px; margin-top: 20px; }
+    label { display: grid; gap: 7px; color: var(--muted); font-size: 12px; font-weight: 550; }
+    input, select { min-height: 42px; min-width: 0; width: 100%; padding: 9px 12px; border: 1px solid #a9b9cb; border-radius: 6px; color: var(--ink); background: var(--white); }
+    input::placeholder { color: #7c8b9c; }
+    .wide { grid-column: 1/-1; }
+    .form-footer { display: flex; align-items: center; gap: 14px; margin-top: 20px; }
+    .form-footer p { font-size: 12px; color: var(--muted); }
+    .empty-preview { display: flex; min-height: 240px; justify-content: center; flex-direction: column; padding: 28px 0; color: var(--muted); }
+    .empty-preview svg { width: 36px; height: 36px; margin-bottom: 16px; color: #8598b0; stroke-width: 1.2; }
+    .empty-preview h3 { color: var(--ink); margin-bottom: 6px; }
+    .preview-data { margin-top: 20px; }
+    .preview-data dl { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 16px 0; }
+    dt { font-size: 12px; color: var(--muted); }
+    dd { margin: 4px 0 0; font-weight: 550; overflow-wrap: anywhere; }
+    .preview-columns { display: grid; grid-template-columns: 1fr 1fr; border-block: 1px solid #e0e6ee; padding: 13px 0; gap: 16px; font-size: 12px; }
+    .preview-columns strong { display: block; font-size: 14px; margin-bottom: 6px; }
+    .risk-check { display: flex; align-items: flex-start; gap: 10px; margin-top: 16px; padding: 12px; background: var(--warn-bg); border-radius: 5px; color: #6f4115; font-weight: 400; }
+    .risk-check input { width: 17px; height: 17px; min-height: 17px; margin: 3px 0 0; flex: none; accent-color: var(--blue); }
+    .loop-note { margin-top: 12px; color: var(--warn); font-size: 12px; }
+    .resume { border-top: 1px solid var(--line); padding: 12px 24px; display: flex; justify-content: space-between; align-items: center; gap: 12px; color: var(--muted); font-size: 12px; }
+    .resume a { font-weight: 550; white-space: nowrap; }
+    .filters { display: flex; gap: 12px; align-items: center; padding: 0 24px 16px; }
+    .search-wrap { position: relative; max-width: 310px; flex: 1; min-width: 100px; }
+    .search-wrap .icon { position: absolute; top: 12px; left: 12px; width: 16px; height: 16px; color: var(--muted); }
+    .search-wrap input { padding-left: 36px; }
+    .filters select { width: 150px; }
+    .result-count { margin-left: auto; font-size: 12px; color: var(--muted); white-space: nowrap; }
+    .table-hint { display: none; }
+    .table-scroll { overflow: auto; border-radius: 0 0 10px 10px; }
+    table { width: 100%; border-collapse: collapse; text-align: left; }
+    th { background: #f7f9fc; padding: 10px 24px; color: var(--muted); font-weight: 500; font-size: 12px; white-space: nowrap; border-block: 1px solid #e1e7ef; }
+    td { padding: 14px 24px; border-bottom: 1px solid #e7ecf3; vertical-align: middle; font-size: 13px; }
+    tbody tr:last-child td { border-bottom: 0; }
+    tbody tr[aria-selected="true"] { background: #f0f4ff; }
+    tbody tr[aria-selected="true"] td:first-child { box-shadow: inset 3px 0 var(--blue); }
+    .task-button { display: flex; align-items: center; gap: 10px; min-height: 32px; background: none; border: 0; padding: 0; border-radius: 2px; text-align: left; font-weight: 650; }
+    .task-button:hover { background: transparent; text-decoration: underline; text-underline-offset: 3px; }
+    .coin-mark { width: 29px; height: 29px; display: inline-grid; place-items: center; border: 1px solid #bdcce1; border-radius: 50%; color: #3b5475; font-size: 15px; font-weight: 600; background: #f7f9fe; flex: none; }
+    .task-sub { margin: 3px 0 0 39px; color: var(--muted); font-size: 11px; }
+    .subline { display: block; font-size: 11px; color: var(--muted); margin-top: 4px; }
+    .badge { display: inline-flex; gap: 6px; align-items: center; padding: 3px 8px; border-radius: 4px; background: #edf1f6; color: var(--muted); font-size: 11px; font-weight: 550; white-space: nowrap; }
+    .badge::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+    .status-good { color: var(--good); background: var(--good-bg); }
+    .status-warn { color: var(--warn); background: var(--warn-bg); }
+    .status-active { color: var(--blue); background: var(--blue-bg); }
+    .status-bad { color: var(--bad); background: var(--bad-bg); }
+    .numeric-cell { font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .detail-title { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    .detail-meta { margin-top: 4px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+    .detail-head-end { text-align: right; font-size: 12px; color: var(--muted); flex: none; }
+    .execution-note { display: flex; gap: 12px; align-items: flex-start; background: #f2f5fc; padding: 14px 16px; border-radius: 5px; font-size: 13px; }
+    .execution-note .icon { color: var(--blue); margin-top: 1px; }
+    .execution-note p { margin-top: 3px; font-size: 12px; color: var(--muted); }
+    .legs { display: grid; grid-template-columns: 1fr 1fr; margin-top: 20px; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
+    .leg { padding: 20px; min-width: 0; }
+    .leg + .leg { border-left: 1px solid var(--line); }
+    .leg-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+    .leg-name { display: flex; align-items: center; gap: 7px; font-weight: 650; }
+    .leg-name .icon { width: 15px; height: 15px; }
+    .leg-exchange { margin-top: 4px; color: var(--muted); font-size: 12px; }
+    .fill-value { margin-top: 20px; font-size: 29px; letter-spacing: -.045em; line-height: 1.3; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .fill-value span { margin-left: 6px; font-size: 12px; letter-spacing: 0; color: var(--muted); font-weight: 400; }
+    .fill-track { height: 5px; border-radius: 2px; background: #e8edf4; margin-top: 13px; overflow: hidden; }
+    .fill-bar { height: 100%; background: #6583bd; border-radius: 2px; width: 0; }
+    .leg dl { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 16px 0 0; font-size: 12px; }
+    .leg dd { font-weight: 500; font-variant-numeric: tabular-nums; }
+    .reconciliation { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-top: 16px; padding: 14px 0; border-bottom: 1px solid #e2e8f0; }
+    .residual { font-size: 13px; }
+    .residual strong { color: var(--warn); font-size: 18px; margin-left: 6px; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .reconciliation .muted { margin-left: auto; font-size: 12px; }
+    details { margin-top: 16px; }
+    summary { min-height: 34px; padding: 4px 0; color: var(--navy); font-weight: 550; font-size: 13px; }
+    .evidence { background: #f6f8fc; border-radius: 6px; padding: 16px; margin-top: 10px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+    .evidence p + p { margin-top: 6px; }
+    .timeline { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 12px; }
+    .timeline li { display: grid; grid-template-columns: 82px 1fr; gap: 16px; font-size: 12px; }
+    .timeline time { font-variant-numeric: tabular-nums; color: var(--muted); }
+    .footer { margin-top: 24px; display: flex; justify-content: space-between; gap: 16px; font-size: 11px; color: var(--muted); }
+    .empty-row { padding: 32px; text-align: center; color: var(--muted); }
+    .toast { position: fixed; left: calc(50% + 104px); bottom: 24px; transform: translateX(-50%); max-width: min(580px,calc(100vw - 32px)); padding: 12px 20px; background: var(--navy); border: 1px solid #6380a6; color: var(--white); border-radius: 8px; z-index: 8; box-shadow: 0 4px 20px #203b5c20; }
+    .info-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 24px; }
+    .info-grid .section { margin-top: 0; }
+    .data-list { margin: 0; display: grid; }
+    .data-list > div { display: flex; align-items: baseline; justify-content: space-between; gap: 20px; padding: 13px 0; border-bottom: 1px solid #e3e9f1; }
+    .data-list > div:last-child { border: 0; }
+    .data-list dd { text-align: right; font-variant-numeric: tabular-nums; font-size: 14px; }
+    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+    .risk-heading { margin-bottom: 20px; }
+    .risk-heading p { display: flex; align-items: center; gap: 7px; color: var(--warn); font-size: 13px; }
+    .risk-heading p .icon { width: 15px; height: 15px; }
+    .risk-panel { margin-top: 0; overflow: hidden; }
+    .risk-panel .section-header { padding: 16px 20px; }
+    .risk-panel .section-header h2 { display: flex; align-items: baseline; gap: 12px; }
+    .risk-panel .section-header h2 span { color: var(--muted); font-size: 12px; font-weight: 400; letter-spacing: 0; }
+    .risk-grid { display: grid; grid-template-columns: minmax(150px,1.6fr) minmax(100px,.9fr) minmax(125px,1fr) 70px 70px 16px; gap: 12px; align-items: center; padding: 14px 20px; }
+    .risk-columns { padding-block: 9px; background: #f7f9fc; border-block: 1px solid #e1e7ef; color: var(--muted); font-size: 11px; }
+    .risk-columns > :nth-child(n+3), .risk-metric, .risk-adl, .risk-time { text-align: right; }
+    .risk-list { list-style: none; padding: 0; margin: 0; }
+    .risk-list > li + li { border-top: 1px solid #e1e7ef; }
+    .risk-entry { margin: 0; }
+    .risk-entry > summary { list-style: none; font-weight: 400; color: var(--ink); }
+    .risk-entry > summary::-webkit-details-marker { display: none; }
+    .risk-entry > summary:hover { background: #f6f8fc; }
+    .risk-entry > summary:focus-visible { outline-offset: -4px; }
+    .risk-entry.is-warning > summary { background: #fff8ee; box-shadow: inset 3px 0 var(--warn); }
+    .risk-entry.is-warning > summary:hover { background: #fff3e1; }
+    .risk-position { min-width: 0; }
+    .risk-position > strong { font-size: 15px; font-weight: 650; letter-spacing: -.02em; }
+    .risk-exchange { margin-left: 8px; color: var(--muted); font-size: 11px; }
+    .risk-position > small { display: flex; flex-wrap: wrap; gap: 0 8px; color: var(--muted); font-size: 11px; margin-top: 3px; }
+    .risk-signal { color: var(--muted); font-size: 12px; }
+    .risk-metric > strong { display: block; font-size: 18px; line-height: 1.3; font-weight: 600; letter-spacing: -.035em; font-variant-numeric: tabular-nums; }
+    .risk-metric > small { display: block; font-size: 11px; margin-top: 3px; color: var(--muted); }
+    .is-warning .risk-metric > strong { color: var(--warn); font-size: 23px; }
+    .risk-mobile-label { display: none; }
+    .risk-adl { font-size: 13px; font-variant-numeric: tabular-nums; }
+    .risk-time { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+    .risk-chevron { justify-self: end; width: 7px; height: 7px; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(45deg); margin: -4px 2px 0 0; }
+    .risk-entry[open] .risk-chevron { transform: rotate(225deg); margin-top: 4px; }
+    .risk-proof { padding: 16px 20px; border-top: 1px solid #e1e7ef; background: #f7f9fc; }
+    .risk-proof dl { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 16px; margin: 0; }
+    .risk-proof dd { font-size: 13px; font-variant-numeric: tabular-nums; }
+    .risk-proof p { margin-top: 12px; color: var(--muted); font-size: 12px; max-width: 76ch; }
+    .risk-note { display: flex; gap: 8px; align-items: baseline; padding: 12px 20px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; }
+    .risk-note strong { flex: none; color: var(--warn); font-weight: 550; }
+    .risk-support { margin-top: 24px; }
+    .risk-support h2 { font-size: 15px; margin-bottom: 10px; }
+    .pool-list { margin: 0; border-block: 1px solid var(--line); }
+    .pool-list > div { display: grid; grid-template-columns: minmax(180px,1fr) minmax(180px,1fr) auto; gap: 16px; align-items: baseline; padding: 12px 2px; }
+    .pool-list > div + div { border-top: 1px solid var(--line); }
+    .pool-list dt { font-size: 13px; color: var(--ink); }
+    .pool-list dd { margin: 0; font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums; }
+    .pool-value { color: var(--ink); }
+    .pool-value strong { font-size: 15px; font-weight: 600; margin-left: 10px; }
+    .pool-value.unsupported { color: var(--warn); }
+    .pool-time { text-align: right; color: var(--muted); font-size: 11px; }
+    .risk-notifications { margin-top: 12px; }
+    .risk-notifications > summary { font-size: 12px; color: var(--muted); }
+    @media (max-width:899px) {
+      .risk-columns { display: none; }
+      .risk-grid { grid-template-columns: minmax(0,1fr) 112px 12px; gap: 10px 12px; padding: 16px; }
+      .risk-position { grid-column: 1; grid-row: 1; }
+      .risk-exchange { display: block; margin: 2px 0 0; }
+      .risk-metric { grid-column: 2; grid-row: 1; }
+      .risk-mobile-label { display: block; color: var(--muted); font-size: 10px; margin-bottom: 3px; }
+      .risk-signal { grid-column: 1; grid-row: 2; font-size: 11px; }
+      .risk-adl { grid-column: 2; grid-row: 2; font-size: 11px; }
+      .risk-adl .risk-mobile-label { display: inline; margin-right: 5px; }
+      .risk-time { display: none; }
+      .risk-chevron { grid-column: 3; grid-row: 1 / 3; }
+      .risk-proof { padding: 16px; }
+      .risk-proof dl { grid-template-columns: 1fr 1fr; gap: 12px; }
+      .pool-list > div { grid-template-columns: 1fr 1fr; gap: 3px 12px; }
+      .pool-list .pool-time { grid-column: 2; font-size: 10px; }
+    }
+    .health-strip { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); background: var(--white); border: 1px solid var(--line); border-radius: 10px; padding: 22px 0; margin-bottom: 24px; }
+    .health-strip > div { padding: 0 24px; border-right: 1px solid var(--line); }
+    .health-strip > div:last-child { border: 0; }
+    .health-strip h3 { font-size: 12px; color: var(--muted); font-weight: 500; margin-bottom: 9px; }
+    .health-strip p { margin-top: 8px; color: var(--muted); font-size: 11px; }
+    .loop-progress { display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 16px 0; padding: 14px 16px; border: 1px solid var(--line); border-radius: 6px; background: #f7f9fc; font-size: 12px; }
+    .loop-progress strong { color: var(--ink); }
+    @media (min-width:1600px) { .main { padding-inline: 48px; } }
+    @media (max-width:1200px) { td, th { padding-inline: 16px; } .summary-cell { padding-inline: 18px; } .snapshot-row { align-items: flex-start; } }
+    @media (max-width:1099px) {
+      .shell { padding-left: 0; }
+      .sidebar { position: static; width: 100%; padding: 16px 24px; flex-direction: row; align-items: center; gap: 28px; }
+      .brand { padding: 0; font-size: 21px; white-space: nowrap; }
+      .workspace-name, .sidebar-bottom { display: none; }
+      .main-nav { display: flex; gap: 8px; flex-wrap: wrap; }
+      .nav-link { padding: 9px 12px; }
+      .main { padding: 20px 24px 32px; }
+      .toast { left: 50%; }
+      .composer-grid { grid-template-columns: 1fr; }
+      .preflight { border-left: 0; border-top: 1px solid var(--line); padding-top: 20px; }
+      .empty-preview { min-height: 130px; }
+    }
+    @media (max-width:719px) {
+      .sidebar { padding: 18px 16px 12px; flex-wrap: wrap; gap: 18px; }
+      .main-nav { width: 100%; gap: 4px; }
+      .nav-link { flex: 1; justify-content: center; padding: 9px 6px; gap: 6px; font-size: 12px; white-space: nowrap; }
+      .nav-link .icon { width: 16px; height: 16px; }
+      .nav-count { display: none; }
+      .main { padding: 16px 16px 28px; }
+      .preview-note { flex-wrap: wrap; gap: 7px; margin-bottom: 20px; }
+      .preview-note .preview-description { flex-basis: calc(100% - 85px); font-size: 11px; }
+      .preview-note button { margin-left: 0; }
+      h1 { font-size: 26px; }
+      .page-heading { align-items: flex-start; flex-direction: column; gap: 16px; margin-bottom: 20px; }
+      .page-heading p { font-size: 12px; }
+      .header-actions { width: 100%; }
+      .header-actions .primary { flex: 1; }
+      .snapshot-row { flex-direction: column; gap: 4px; }
+      .summary-strip { grid-template-columns: repeat(3,minmax(0,1fr)); padding: 0; }
+      .summary-cell { padding: 14px 16px; border-bottom: 1px solid #e0e6ee; }
+      .summary-cell:nth-child(3) { border-right: 0; }
+      .summary-cell:nth-child(n+4) { border-bottom: 0; }
+      .summary-cell:last-child { border-left: 0; }
+      .summary-cell strong { font-size: 24px; }
+      .summary-cell span { font-size: 11px; }
+      .alert-banner { padding: 12px; gap: 8px; flex-wrap: wrap; }
+      .alert-banner p { font-size: 12px; min-width: 0; }
+      .alert-banner button { margin-left: 26px; }
+      .channel-note { align-items: flex-start; font-size: 11px; }
+      .channel-note .icon { margin-top: 3px; }
+      .section { margin-top: 18px; }
+      .section-header { padding: 16px; align-items: flex-start; }
+      .section-header p { font-size: 11px; }
+      .section-body, .parameters, .preflight { padding-inline: 16px; padding-bottom: 16px; }
+      .preflight { padding-top: 16px; }
+      .form-grid { grid-template-columns: 1fr; }
+      .form-footer { align-items: flex-start; flex-direction: column; }
+      .filters { padding: 0 16px 14px; flex-wrap: wrap; gap: 8px; }
+      .search-wrap { flex-basis: 100%; max-width: none; }
+      .filters select { width: 140px; }
+      .result-count { font-size: 11px; }
+      .table-hint { display: block; padding: 0 16px 10px; color: var(--muted); font-size: 11px; }
+      #task-table { min-width: 700px; }
+      .detail-title { gap: 7px; }
+      .detail-title h2 { font-size: 17px; }
+      .detail-head-end { display: none; }
+      .execution-note { padding: 12px; }
+      .execution-note > div { min-width: 0; }
+      .legs { grid-template-columns: 1fr; }
+      .leg + .leg { border-left: 0; border-top: 1px solid var(--line); }
+      .leg { padding: 16px; }
+      .fill-value { font-size: 28px; }
+      .reconciliation { gap: 10px 16px; align-items: flex-start; }
+      .reconciliation .muted { width: 100%; margin: 0; }
+      .footer { flex-direction: column; gap: 4px; }
+      .resume { padding: 12px 16px; align-items: flex-start; flex-direction: column; }
+      .info-grid { grid-template-columns: 1fr; gap: 18px; }
+      .health-strip { grid-template-columns: 1fr 1fr; padding: 0; }
+      .health-strip > div { padding: 16px; border-bottom: 1px solid var(--line); }
+      .health-strip > div:nth-child(2) { border-right: 0; }
+      .health-strip > div:nth-child(n+3) { border-bottom: 0; }
+      .health-strip > div:last-child { border-right: 0; }
+      .data-list > div { gap: 14px; }
+      .data-list dd { max-width: 65%; overflow-wrap: anywhere; font-size: 13px; }
+      .risk-heading { gap: 10px; }
+      .risk-panel .section-header { padding: 14px 16px; gap: 10px; }
+      .risk-panel .section-header h2 { font-size: 16px; gap: 8px; }
+      .risk-panel .section-header p { max-width: 15ch; text-align: right; margin: 0; font-size: 10px; }
+      .risk-grid { grid-template-columns: minmax(0,1fr) 100px 8px; gap: 10px 8px; padding: 14px; }
+      .risk-position > strong { font-size: 14px; }
+      .risk-position > small { gap: 0 6px; font-size: 10px; }
+      .risk-note { padding: 12px 14px; gap: 6px; align-items: flex-start; }
+      .risk-support { margin-top: 20px; }
+      .pool-list > div { grid-template-columns: 1fr; padding-block: 10px; gap: 3px; }
+      .pool-list dt { font-size: 12px; }
+      .pool-list .pool-time { grid-column: 1; text-align: left; }
+      .loop-progress { flex-direction: column; gap: 8px; overflow-wrap: anywhere; }
+    }
+    @media (prefers-reduced-motion:reduce) { html { scroll-behavior: auto; } }
+  </style>
+</head>
+<body>
+  <svg class="svg-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-work" viewBox="0 0 24 24"><path d="M4 4h6v16H4zM14 4h6v16h-6zM7 9h0M17 15h0"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6zM12 8v5M12 17h.01"/></symbol>
+    <symbol id="i-status" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 10a8 8 0 0 0-14-5L3 8M3 3v5h5M4 14a8 8 0 0 0 14 5l3-3M21 21v-5h-5"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="m12 3 10 18H2zM12 9v5M12 17h.01"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 5 5"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></symbol>
+    <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 20V4m-6 6 6-6 6 6"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v16m-6-6 6 6 6-6"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+  </svg>
+  <a class="skip" href="#main">跳到主内容</a>
+  <div class="shell">
+    <aside class="sidebar">
+      <a class="brand" href="#workbench"><span class="brand-mark" aria-hidden="true"></span>Trade Ops</a>
+      <p class="workspace-name">交易操作工作区</p>
+      <nav class="main-nav" aria-label="主导航">
+        <a class="nav-link" href="#workbench" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#i-work"/></svg>对冲工作台</a>
+        <a class="nav-link" href="#risk"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>持仓风险<span class="nav-count" aria-label="1 条风险报警">1</span></a>
+        <a class="nav-link" href="#runtime"><svg class="icon" aria-hidden="true"><use href="#i-status"/></svg>运行状态</a>
+      </nav>
+      <div class="sidebar-bottom"><p><strong>开仓与监控，在同一处。</strong></p><p>预检、确认、执行、完整对账。</p><p style="margin-top:18px">交互设计示例<br>所有数据均为示意</p></div>
+    </aside>
+    <main class="main" id="main" tabindex="-1">
+      <div class="preview-note"><span class="preview-tag">交互示例</span><span class="preview-description">示意数据，可体验任务选择与新建流程。</span><button id="stale-toggle" type="button" aria-pressed="false">查看数据过期样式</button></div>
+      <section id="workbench-view" aria-labelledby="workbench-title">
+        <header class="page-heading">
+          <div><h1 id="workbench-title">对冲工作台</h1><p>从开仓到完整对账，持续跟踪每一条腿。</p></div>
+          <div class="header-actions"><button id="refresh-demo" type="button"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>刷新快照</button><button class="primary" id="new-hedge" type="button" aria-expanded="false" aria-controls="composer"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>新建对冲</button></div>
+        </header>
+        <div id="monitoring-content">
+          <div class="snapshot-row"><span class="small muted">任务概览</span><span class="snapshot" id="snapshot-label"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg><span id="snapshot-time">示例快照 14:36:20</span></span></div>
+          <div class="summary-strip" aria-label="任务摘要" id="summary"></div>
+          <div class="stale-notice" id="stale-notice" role="status" hidden><strong>数据已过期。</strong>示例请求超过 10 秒未获得新快照。下方保留最后已知状态，不能据此判断风险已恢复。</div>
+          <div class="alert-banner" id="task-alert">
+            <svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg>
+            <p><strong>1 个任务需要关注。</strong>BTC/USDT 等待既有 GTC 成交已超过 5 分钟，仍有 0.030 BTC 未匹配。</p>
+            <button type="button" id="inspect-alert">查看任务</button>
+          </div>
+          <p class="channel-note"><svg class="icon" aria-hidden="true"><use href="#i-bell"/></svg>钉钉示例：最近接收 14:35:18，当前待发 0。通知状态与交易风险分别判断。</p>
+
+          <section class="section" id="composer" aria-labelledby="composer-title" hidden>
+            <div class="section-header"><div><h2 id="composer-title">新建对冲</h2><p>先核对参数与预检，再确认开仓。</p></div><button class="quiet" id="close-composer" type="button" aria-label="收起新建区，保留参数"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+            <div class="composer-grid">
+              <form class="parameters" id="demo-form">
+                <h3>开仓参数</h3>
+                <div class="form-grid">
+                  <label>任务类型<select id="task-type" name="taskType"><option value="single">单次对冲</option><option value="loop">串行循环对冲</option></select></label>
+                  <label>交易对<select id="symbol" name="symbol"><option>BTC/USDT</option><option>ETH/USDT</option><option>SOL/USDT</option></select></label>
+                  <label>现货交易所<select id="spot-exchange" name="spotExchange"><option>Bitget</option><option>OKX</option></select></label>
+                  <label>合约交易所<select id="contract-exchange" name="contractExchange"><option>OKX</option><option>Bitget</option></select></label>
+                  <label><span id="quantity-label">基础资产数量</span><input id="quantity" name="quantity" value="0.100" inputmode="decimal" maxlength="40" pattern="(?:[0-9]*[1-9][0-9]*(?:[.][0-9]+)?|[0-9]*[.][0-9]*[1-9][0-9]*)" title="请输入大于 0 的十进制数量" required></label>
+                  <label id="batch-label" hidden>每轮基础资产上限<input id="batch-quantity" name="batch" value="0.020" inputmode="decimal" maxlength="40" pattern="(?:[0-9]*[1-9][0-9]*(?:[.][0-9]+)?|[0-9]*[.][0-9]*[1-9][0-9]*)" title="请输入大于 0 的每轮数量"></label>
+                  <label class="wide">执行模式<select id="execution-mode" name="mode"><option value="CONTRACT_FIRST">合约优先：合约市价，现货 GTC</option><option value="SPOT_FIRST">现货优先：现货市价，合约 GTC</option><option value="CONCURRENT">并发：两腿市价</option></select></label>
+                </div>
+                <div class="form-footer"><button class="primary" type="submit"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>查看示例预检</button><p>数量以基础币计，不是 USDT 金额。</p></div>
+              </form>
+              <div class="preflight">
+                <h3>预检快照</h3>
+                <div id="preview-empty" class="empty-preview"><svg class="icon" aria-hidden="true"><use href="#i-work"/></svg><h3>先核对，再执行。</h3><p>填写参数后，预检结果将在这里<br>按现货与合约两腿对照展示。</p></div>
+                <div class="preview-data" id="preview-data" hidden>
+                  <span class="badge status-active">示例预检</span>
+                  <dl><div><dt id="preview-quantity-label">输入基础资产数量</dt><dd id="preview-quantity"></dd></div><div><dt>执行模式</dt><dd id="preview-mode"></dd></div></dl>
+                  <div class="preview-columns"><div><strong id="preview-spot">现货 / Bitget</strong><p>参考价 <span id="preview-spot-price">60,000.00</span> USDT</p><p>可用余额 20,000.00 USDT</p></div><div><strong id="preview-contract">合约 / OKX</strong><p>参考价 <span id="preview-contract-price">60,012.00</span> USDT</p><p>可用余额 12,000.00 USDT</p></div></div>
+                  <p class="small muted" style="margin-top:12px">逐仓保证金 / 双向持仓 / 杠杆 2×</p>
+                  <p class="small muted">此处仅演示预检呈现，不代表账户检查结果。</p>
+                  <label class="risk-check"><input id="risk-ack" type="checkbox"><span>我理解顺序模式与差额补单可能长期产生单边敞口。</span></label>
+                  <p id="loop-authorization" class="loop-note" hidden>一次确认授权整个循环，关闭页面不会撤销授权。每轮可靠完成后，才会创建下一轮。</p>
+                  <button class="primary" id="confirm-demo" type="button" style="margin-top:14px" disabled>确认示例开仓</button>
+                </div>
+              </div>
+            </div>
+            <p class="resume"><span>已有任务？选择下方任务查看进度，草稿参数会保留。</span><a href="#task-list">查看已有任务</a></p>
+          </section>
+
+          <section class="section" id="task-list" aria-labelledby="tasks-title">
+            <div class="section-header"><h2 id="tasks-title">对冲任务</h2><span class="small muted">最近创建优先</span></div>
+            <div class="filters">
+              <div class="search-wrap"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input id="task-search" aria-label="搜索交易对或任务 ID" placeholder="搜索交易对或任务 ID" type="search"></div>
+              <select id="task-filter" aria-label="筛选任务状态"><option value="">全部状态</option><option value="active">对冲中</option><option value="waiting">等待 GTC</option><option value="complete">已对冲</option><option value="pending">待确认</option></select>
+              <span class="result-count" id="result-count"></span>
+            </div>
+            <p class="table-hint">左右滑动查看成交与对账。</p>
+            <div class="table-scroll" tabindex="0" role="region" aria-label="对冲任务表，可横向滚动">
+              <table id="task-table"><thead><tr><th scope="col">任务 / 交易对</th><th scope="col">交易所</th><th scope="col">状态</th><th scope="col">成交 / 未匹配量</th><th scope="col">对账</th></tr></thead><tbody id="task-rows"></tbody></table>
+            </div>
+          </section>
+
+          <section class="section" id="task-detail" aria-labelledby="detail-title" tabindex="-1">
+            <div class="section-header">
+              <div><div class="detail-title"><h2 id="detail-title">BTC/USDT</h2><span class="badge status-warn" id="detail-state">等待 GTC</span></div><p class="detail-meta" id="detail-meta"></p></div>
+              <div class="detail-head-end"><p>最近完成检查</p><p class="number" id="detail-checked">14:36:18</p></div>
+            </div>
+            <div class="section-body">
+              <div class="execution-note"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg><div><strong id="detail-action"></strong><p id="detail-next"></p></div></div>
+              <div class="loop-progress" id="loop-progress" hidden></div>
+              <div class="legs">
+                <article class="leg"><div class="leg-head"><div><p class="leg-name"><svg class="icon" aria-hidden="true"><use href="#i-up"/></svg>现货腿</p><p class="leg-exchange" id="spot-description"></p></div><span class="badge" id="spot-state"></span></div><p class="fill-value number" id="spot-fill"></p><div class="fill-track" role="img" id="spot-track"><div class="fill-bar" id="spot-bar"></div></div><dl><div><dt>委托角色</dt><dd id="spot-role"></dd></div><div><dt>成交均价</dt><dd id="spot-average"></dd></div><div class="wide"><dt>订单 ID</dt><dd id="spot-order"></dd></div></dl></article>
+                <article class="leg"><div class="leg-head"><div><p class="leg-name"><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg>合约腿</p><p class="leg-exchange" id="contract-description"></p></div><span class="badge" id="contract-state"></span></div><p class="fill-value number" id="contract-fill"></p><div class="fill-track" role="img" id="contract-track"><div class="fill-bar" id="contract-bar"></div></div><dl><div><dt>委托角色</dt><dd id="contract-role"></dd></div><div><dt>成交均价</dt><dd id="contract-average"></dd></div><div class="wide"><dt>订单 ID</dt><dd id="contract-order"></dd></div></dl></article>
+              </div>
+              <div class="reconciliation"><p class="residual">未匹配量<strong id="detail-residual"></strong></p><span class="badge" id="detail-integrity"></span><span class="muted" id="detail-matching"></span></div>
+              <p class="small muted" id="target-note" style="margin-top:10px"></p>
+              <details id="report-details"><summary>完整对账证据</summary><div class="evidence" id="report-evidence"></div></details>
+              <details><summary>执行时间线与通知</summary><ol class="timeline" id="timeline"></ol><p class="small muted" style="margin-top:12px">示例时间按 UTC+8 展示。跨来源同一时间不代表因果先后。</p></details>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <section id="risk-view" aria-labelledby="risk-title" hidden>
+        <header class="page-heading risk-heading">
+          <div><h1 id="risk-title">持仓风险</h1><p><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg>1 个仓位触发强平预警</p></div>
+          <span class="snapshot">示例快照 14:36:20 UTC+8</span>
+        </header>
+        <section class="section risk-panel" aria-labelledby="risk-positions-title">
+          <div class="section-header"><h2 id="risk-positions-title">仓位风险 <span>3 个仓位</span></h2><p>强平预警优先，点击行查看证据</p></div>
+          <div class="risk-grid risk-columns" aria-hidden="true"><span>仓位</span><span>强平预警</span><span>强平接近度</span><span>ADL 档位</span><span>样本时间</span><span></span></div>
+          <ul class="risk-list" aria-label="仓位风险，强平预警优先">
+            <li>
+              <details class="risk-entry is-warning">
+                <summary class="risk-grid">
+                  <span class="risk-position"><strong>BTC/USDT</strong><span class="risk-exchange">Bitget</span><small><span>全仓空头</span><span class="number">0.100 BTC</span></small></span>
+                  <span class="risk-signal"><span class="badge status-warn">强平预警</span></span>
+                  <span class="risk-metric"><span class="sr-only">强平接近度：</span><span class="risk-mobile-label" aria-hidden="true">强平接近度</span><strong>96.77%</strong><small>示例阈值 ≥ 95%</small></span>
+                  <span class="risk-adl"><span class="sr-only">ADL：</span><span class="risk-mobile-label" aria-hidden="true">ADL</span>3 / 5 档</span>
+                  <span class="risk-time"><span class="sr-only">样本时间：</span><time>14:36:15</time></span>
+                  <span class="risk-chevron" aria-hidden="true"></span><span class="sr-only">展开或收起判定证据</span>
+                </summary>
+                <div class="risk-proof">
+                  <dl><div><dt>标记价</dt><dd>60,000 USDT</dd></div><div><dt>预估强平价</dt><dd>62,000 USDT</dd></div><div><dt>强平接近度判定</dt><dd>96.77% ≥ 95%，触发预警</dd></div><div><dt>样本时间</dt><dd>14:36:15 UTC+8</dd></div></dl>
+                  <p>空头口径：标记价 / 预估强平价。ADL 为来源原始档位，本示例未提供 ADL 风险判定；全仓账户级保证金率暂不支持。</p>
+                </div>
+              </details>
+            </li>
+            <li>
+              <details class="risk-entry">
+                <summary class="risk-grid">
+                  <span class="risk-position"><strong>SOL/USDT</strong><span class="risk-exchange">OKX</span><small><span>全仓空头</span><span class="number">20.000 SOL</span></small></span>
+                  <span class="risk-signal">未触发强平预警</span>
+                  <span class="risk-metric"><span class="sr-only">强平接近度：</span><span class="risk-mobile-label" aria-hidden="true">强平接近度</span><strong>72.50%</strong><small>示例阈值 ≥ 95%</small></span>
+                  <span class="risk-adl"><span class="sr-only">ADL：</span><span class="risk-mobile-label" aria-hidden="true">ADL</span>1 / 5 档</span>
+                  <span class="risk-time"><span class="sr-only">样本时间：</span><time>14:36:18</time></span>
+                  <span class="risk-chevron" aria-hidden="true"></span><span class="sr-only">展开或收起判定证据</span>
+                </summary>
+                <div class="risk-proof">
+                  <dl><div><dt>标记价</dt><dd>145 USDT</dd></div><div><dt>预估强平价</dt><dd>200 USDT</dd></div><div><dt>强平接近度判定</dt><dd>72.50% &lt; 95%，未触发</dd></div><div><dt>样本时间</dt><dd>14:36:18 UTC+8</dd></div></dl>
+                  <p>空头口径：标记价 / 预估强平价。未触发仅指强平预警；ADL 为来源原始档位，本示例未提供 ADL 风险判定。保证金率在 OKX / USDT 全仓共享池上独立展示。</p>
+                </div>
+              </details>
+            </li>
+            <li>
+              <details class="risk-entry">
+                <summary class="risk-grid">
+                  <span class="risk-position"><strong>ETH/USDT</strong><span class="risk-exchange">Bitget</span><small><span>全仓空头</span><span class="number">2.000 ETH</span></small></span>
+                  <span class="risk-signal">未触发强平预警</span>
+                  <span class="risk-metric"><span class="sr-only">强平接近度：</span><span class="risk-mobile-label" aria-hidden="true">强平接近度</span><strong>68.57%</strong><small>示例阈值 ≥ 95%</small></span>
+                  <span class="risk-adl"><span class="sr-only">ADL：</span><span class="risk-mobile-label" aria-hidden="true">ADL</span>2 / 5 档</span>
+                  <span class="risk-time"><span class="sr-only">样本时间：</span><time>14:36:17</time></span>
+                  <span class="risk-chevron" aria-hidden="true"></span><span class="sr-only">展开或收起判定证据</span>
+                </summary>
+                <div class="risk-proof">
+                  <dl><div><dt>标记价</dt><dd>2,400 USDT</dd></div><div><dt>预估强平价</dt><dd>3,500 USDT</dd></div><div><dt>强平接近度判定</dt><dd>68.57% &lt; 95%，未触发</dd></div><div><dt>样本时间</dt><dd>14:36:17 UTC+8</dd></div></dl>
+                  <p>空头口径：标记价 / 预估强平价。未触发仅指强平预警；ADL 为来源原始档位，本示例未提供 ADL 风险判定；全仓账户级保证金率暂不支持。</p>
+                </div>
+              </details>
+            </li>
+          </ul>
+          <p class="risk-note"><strong>覆盖缺口</strong><span>Bitget 全仓账户级保证金率暂不支持；未触发强平预警不代表全部风险安全。</span></p>
+        </section>
+        <section class="risk-support" aria-labelledby="risk-pools-title">
+          <h2 id="risk-pools-title">保证金池与账户覆盖</h2>
+          <dl class="pool-list">
+            <div><dt>OKX / USDT 全仓共享池</dt><dd class="pool-value">保证金率<strong>3.12 ratio</strong></dd><dd class="pool-time">样本有效，14:36:16 UTC+8</dd></div>
+            <div><dt>Bitget 全仓账户</dt><dd class="pool-value unsupported">账户级保证金率暂不支持</dd><dd class="pool-time">仓位指标见上方列表</dd></div>
+          </dl>
+          <details class="risk-notifications"><summary>账户覆盖与通知详情</summary><div class="evidence"><p>OKX 合约账户：当前来源已刷新；Bitget 经典合约账户：部分指标不支持。共享保证金池独立计量，不将同一池的保证金率复制为每仓独立资金。</p><p>钉钉示例已接收。通知送达仅表示消息接收，不表示仓位风险恢复。</p></div></details>
+        </section>
+      </section>
+
+      <section id="runtime-view" aria-labelledby="runtime-title" hidden>
+        <header class="page-heading"><div><h1 id="runtime-title">运行状态</h1><p>服务可用与资金同步覆盖，分别查看。</p></div><span class="snapshot">示例快照 14:36:20 UTC+8</span></header>
+        <div class="health-strip"><div><h3>HTTP 服务</h3><span class="badge status-good">就绪</span><p>服务阶段 RUNNING</p></div><div><h3>数据库</h3><span class="badge status-good">可访问</span><p>本次快照的连接检查</p></div><div><h3>资金费率同步器</h3><span class="badge status-warn">部分市场待核实</span><p>同步器仍在运行</p></div><div><h3>本次服务运行</h3><strong class="number" style="font-size:20px">3 小时 24 分钟</strong><p>示例启动时间 11:12:20</p></div></div>
+        <div class="info-grid">
+          <section class="section"><div class="section-header"><h2>Bitget</h2><span class="badge status-good">发现成功</span></div><div class="section-body"><p class="small muted">示例最近发现 14:30:00 UTC+8</p><dl class="data-list"><div><dt>已知市场</dt><dd>412</dd></div><div><dt>活跃 / 非活跃</dt><dd>398 / 14</dd></div><div><dt>全范围状态</dt><dd>已覆盖 398 / 非活跃 14</dd></div><div><dt>增量状态</dt><dd>待同步 398 / 非活跃 14</dd></div></dl></div></section>
+          <section class="section"><div class="section-header"><h2>OKX</h2><span class="badge status-warn">发现不完整</span></div><div class="section-body"><p class="small muted">示例最近发现 14:30:00 UTC+8</p><dl class="data-list"><div><dt>已知市场</dt><dd>268</dd></div><div><dt>活跃 / 非活跃</dt><dd>260 / 8</dd></div><div><dt>全范围状态</dt><dd>已覆盖 257 / 失败 3 / 非活跃 8</dd></div><div><dt>增量状态</dt><dd>待同步 257 / 失败 3 / 非活跃 8</dd></div></dl><details><summary>查看发现失败证据</summary><div class="evidence"><p>示例检查：OKX 市场元数据完整性。</p><p>期望所有市场包含资金费率周期；实际有 3 个市场缺失该字段。</p><p>仅保留最后可信记录，不能据此宣称本次发现完整。</p></div></details></div></section>
+        </div>
+        <p class="small muted" style="margin-top:20px;max-width:76ch">服务就绪表示本机 HTTP 与数据库可用，不证明交易所可用或资金费率覆盖完整。这里为布局示例，省略零计数分类；实际页面仍需完整列出所有状态类别。</p>
+      </section>
+      <footer class="footer"><p>Trade Ops 交互设计示例。示意数据不代表真实账户状态。</p><p>示例时间为 UTC+8</p></footer>
+      <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+      <noscript><p class="stale-notice">请启用 JavaScript 体验任务选择与新建区；本示例无需网络连接。</p></noscript>
+    </main>
+  </div>
+  <script>
+    (() => {
+      'use strict';
+      const $ = id => document.getElementById(id);
+      const stateNames = { waiting: '对冲中，等待 GTC', complete: '已对冲', pending: '待确认', active: '对冲中' };
+      const stateTones = { waiting: 'status-warn', complete: 'status-good', pending: '', active: 'status-active' };
+      const modeNames = { CONTRACT_FIRST: '合约优先', SPOT_FIRST: '现货优先', CONCURRENT: '并发开仓' };
+      const tasks = [
+        { id: 'demo-hedge-8f2a', symbol: 'BTC/USDT', base: 'BTC', coin: '₿', state: 'waiting', mode: 'CONTRACT_FIRST', spot: 'Bitget', contract: 'OKX', time: '14:30:12', target: '0.100', spotFill: '0.070', contractFill: '0.100', residual: '0.030', spotBar: 70, contractBar: 100, matching: '70.00%', spotPrice: '60,000.00', contractPrice: '60,012.00', spotOrder: 'demo-spot-2186301', contractOrder: 'demo-swap-8612409', verified: false },
+        { id: 'demo-hedge-6b91', symbol: 'ETH/USDT', base: 'ETH', coin: 'Ξ', state: 'complete', mode: 'CONCURRENT', spot: 'OKX', contract: 'Bitget', time: '14:24:08', target: '2.000', spotFill: '2.000', contractFill: '2.000', residual: '0.000', spotBar: 100, contractBar: 100, matching: '100.00%', spotPrice: '2,400.00', contractPrice: '2,401.20', spotOrder: 'demo-spot-2186290', contractOrder: 'demo-swap-8612390', verified: true },
+        { id: 'demo-hedge-41de', symbol: 'SOL/USDT', base: 'SOL', coin: 'S', state: 'active', mode: 'CONCURRENT', spot: 'Bitget', contract: 'OKX', time: '14:20:36', target: '20.000', spotFill: '20.000', contractFill: '20.000', residual: '待核实', spotBar: 100, contractBar: 100, matching: null, spotPrice: '145.00', contractPrice: '145.05', spotOrder: 'demo-spot-2186277', contractOrder: 'demo-swap-8612377', verified: false },
+        { id: 'demo-hedge-2c70', symbol: 'BTC/USDT', base: 'BTC', coin: '₿', state: 'pending', mode: 'SPOT_FIRST', spot: 'OKX', contract: 'Bitget', time: '14:16:52', target: '0.050', spotFill: '0.000', contractFill: '0.000', residual: '尚未执行', spotBar: 0, contractBar: 0, matching: null, spotPrice: '—', contractPrice: '—', spotOrder: '尚未提交', contractOrder: '尚未提交', verified: false }
+      ];
+      let selectedId = tasks[0].id;
+      let prepared = null;
+      let isStale = false;
+      let toastTimer;
+      let demoSequence = 1;
+      function node(tag, value, className) {
+        const element = document.createElement(tag);
+        if (value !== undefined) element.textContent = value;
+        if (className) element.className = className;
+        return element;
+      }
+      function toast(message) {
+        clearTimeout(toastTimer);
+        $('toast').textContent = message;
+        $('toast').hidden = false;
+        toastTimer = setTimeout(() => { $('toast').hidden = true; }, 4500);
+      }
+      function badge(label, tone) { return node('span', label, 'badge ' + (tone || '')); }
+      function renderSummary() {
+        const values = [
+          ['执行中', tasks.filter(t => t.state === 'active' || t.state === 'waiting').length],
+          ['等待 GTC', tasks.filter(t => t.state === 'waiting').length],
+          ['待确认', tasks.filter(t => t.state === 'pending').length],
+          ['完整性已验证', tasks.filter(t => t.verified).length],
+          ['需处理', 1], ['全部任务', tasks.length]
+        ];
+        $('summary').replaceChildren(...values.map(([label, value], index) => {
+          const cell = node('div', undefined, 'summary-cell' + (index === 4 ? ' attention' : ''));
+          cell.append(node('span', label), node('strong', String(value)));
+          return cell;
+        }));
+      }
+      function renderTasks() {
+        const search = $('task-search').value.trim().toLowerCase();
+        const filter = $('task-filter').value;
+        const filtered = tasks.filter(t => (!filter || t.state === filter || (filter === 'active' && t.state === 'waiting')) && (!search || (t.symbol + ' ' + t.id).toLowerCase().includes(search)));
+        $('result-count').textContent = filtered.length + ' 个任务';
+        $('task-rows').replaceChildren(...filtered.map(t => {
+          const tr = node('tr');
+          tr.setAttribute('aria-selected', String(t.id === selectedId));
+          const name = node('td');
+          const action = node('button', undefined, 'task-button');
+          action.type = 'button';
+          action.setAttribute('aria-label', '查看 ' + t.symbol + ' 任务 ' + t.id);
+          action.append(node('span', t.coin, 'coin-mark'), node('span', t.symbol));
+          action.addEventListener('click', () => selectTask(t.id));
+          name.append(action, node('p', t.id, 'task-sub'));
+          const exchanges = node('td', t.spot + ' / ' + t.contract);
+          exchanges.append(node('span', modeNames[t.mode], 'subline'));
+          const state = node('td');
+          state.append(badge(stateNames[t.state], stateTones[t.state]), node('span', '创建于 ' + t.time, 'subline number'));
+          const fills = node('td', t.spotFill + ' / ' + t.contractFill + ' ' + t.base, 'numeric-cell');
+          fills.append(node('span', '未匹配 ' + t.residual + (t.state === 'waiting' || t.verified ? ' ' + t.base : ''), 'subline'));
+          const integrity = node('td');
+          integrity.append(badge(t.verified ? '完整性已验证' : t.state === 'pending' ? '尚未执行' : t.state === 'waiting' ? '等待既有订单' : '核实中', t.verified ? 'status-good' : ''));
+          tr.append(name, exchanges, state, fills, integrity);
+          return tr;
+        }));
+        if (!filtered.length) {
+          const row = node('tr');
+          const cell = node('td', '没有匹配的任务，请调整交易对或状态筛选。', 'empty-row');
+          cell.colSpan = 5; row.append(cell); $('task-rows').append(row);
+        }
+      }
+      function renderDetail(t) {
+        const waiting = t.state === 'waiting';
+        const pending = t.state === 'pending';
+        const created = Boolean(t.created);
+        $('detail-title').textContent = t.symbol;
+        $('detail-state').textContent = stateNames[t.state];
+        $('detail-state').className = 'badge ' + stateTones[t.state];
+        $('detail-meta').textContent = t.id + ' / ' + modeNames[t.mode] + (t.loop ? ' / 循环首轮准备中' : ' / 单次对冲');
+        $('detail-checked').textContent = pending || created ? '尚无执行检查' : '14:36:18';
+        $('detail-action').textContent = waiting ? '等待现货 GTC 成交' : t.verified ? '两腿已完成，完整对账已验证' : pending ? '预检完成，等待操作员确认' : created ? '示例确认已受理，等待执行检查' : '两腿已有成交记录，正在核实完整对账';
+        $('detail-next').textContent = waiting ? '下一步：按原订单 ID 继续查回。系统不会因等待重新提交订单。' : t.verified ? '报告绑定本次两腿订单和实际成交，截至 14:36:18 完成核对。' : pending ? '查看任务本身不会授权开仓。此任务为只读示例。' : created ? '示例状态停留于受理阶段，受理不代表成交或对冲完成。' : '数量已记录不代表完整性通过；身份、终态与落库一致性仍待核对。';
+        $('spot-description').textContent = t.spot + ' / 买入 / ' + t.symbol;
+        $('contract-description').textContent = t.contract + ' / 卖出开空 / ' + t.symbol;
+        for (const leg of ['spot', 'contract']) {
+          const unstarted = pending || created;
+          const partial = leg === 'spot' && waiting;
+          const label = unstarted ? '尚未提交' : partial ? '部分成交' : '成交已记录';
+          $(leg + '-state').textContent = label;
+          $(leg + '-state').className = 'badge ' + (partial ? 'status-warn' : unstarted ? '' : t.verified ? 'status-good' : 'status-active');
+          $(leg + '-fill').replaceChildren(document.createTextNode(t[leg + 'Fill']), node('span', t.base + ' 实际成交'));
+          $(leg + '-bar').style.width = t[leg + 'Bar'] + '%';
+          $(leg + '-track').setAttribute('aria-label', leg === 'spot' && waiting ? '示例现货目标 0.100 BTC，实际成交 0.070 BTC' : (leg === 'spot' ? '现货' : '合约') + '实际成交 ' + t[leg + 'Fill'] + ' ' + t.base + '；不是任务完成率');
+          $(leg + '-average').textContent = t[leg + 'Price'] === '—' ? '尚无成交' : t[leg + 'Price'] + ' USDT';
+          $(leg + '-order').textContent = t[leg + 'Order'];
+          $(leg + '-role').textContent = leg === 'spot' ? (t.mode === 'CONTRACT_FIRST' ? '现货 GTC 限价单' : '现货市价单') : (t.mode === 'SPOT_FIRST' ? '合约 GTC 限价单' : '合约市价单');
+        }
+        $('detail-residual').textContent = t.residual + (waiting || t.verified ? ' ' + t.base : '');
+        $('detail-residual').style.color = t.verified ? (isStale ? 'var(--muted)' : 'var(--good)') : 'var(--warn)';
+        $('detail-integrity').textContent = t.verified ? (isStale ? '历史已验证，快照已过期' : '完整性已验证') : pending || created ? '尚无完整对账报告' : '当前尚未完整对冲';
+        $('detail-integrity').className = 'badge ' + (t.verified ? 'status-good' : 'status-warn');
+        $('detail-matching').textContent = t.matching ? '成交匹配率 ' + t.matching + '，不是任务完成率' : '成交匹配率待核实';
+        $('target-note').textContent = t.loop ? '首轮目标以当轮预检为准。父循环总量、每轮上限和子任务成交分别展示。' : '目标 ' + t.target + ' ' + t.base + '；实际成交可能低于或超过目标，始终以查回记录为准。';
+        $('loop-progress').hidden = !t.loop;
+        $('loop-progress').replaceChildren();
+        if (t.loop) {
+          for (const [label, value] of [['父循环', t.loop.id], ['总量', t.loop.total + ' ' + t.base], ['每轮上限', t.loop.batch + ' ' + t.base], ['完成 / 剩余', '0 / ' + t.loop.total + ' ' + t.base]]) {
+            const part = node('span', label + '：'); part.append(node('strong', value)); $('loop-progress').append(part);
+          }
+        }
+        const evidence = t.verified ? ['报告 demo-report-6b91；截至 14:36:18。', '订单角色、订单身份、两腿可靠终态和本地持久化记录一致。', '现货成交 2.000 ETH；合约成交 2.000 ETH；未匹配量 0.000 ETH。', '结论：本示例报告完整、适用，完整性已验证。'] : waiting ? ['报告 demo-report-8f2a；截至 14:36:18。', '已核对现货 GTC 与合约市价订单的身份和数量。', '现货实际成交 0.070 BTC；合约实际成交 0.100 BTC；未匹配量 0.030 BTC。', '现货 GTC 仍为 open，目标尚未配平；不宣称完整对冲。'] : pending || created ? ['当前未取得实际执行订单的完整报告。', '预检快照或确认受理均不能代替最终对账。'] : ['两腿已记录 20.000 SOL 成交。', '本轮身份、可靠终态和持久化一致性仍未核对完成。', '未匹配量及完整性结论待核实，不把已有成交记录涂为完成。'];
+        $('report-evidence').replaceChildren(...evidence.map(s => node('p', s)));
+        const events = created ? [[t.time, '示例确认已受理，尚无真实订单。']] : pending ? [[t.time, '示例预检完成，等待显式确认。']] : waiting ? [['14:36:18', '查回既有 GTC：累计成交 0.070 BTC，继续等待。'], ['14:35:18', '等待超时报警已由示例钉钉通知接收。'], ['14:30:13', '合约市价成交 0.100 BTC，规划现货 GTC。']] : t.verified ? [['14:36:18', '完整对账通过，记录 HEDGED。'], ['14:24:10', '两腿成交均为 2.000 ETH，开始最终核对。']] : [['14:36:18', '已有成交快照，继续核对订单与本地记录。'], [t.time, '示例确认已受理。']];
+        $('timeline').replaceChildren(...events.map(([time, message]) => { const item = node('li'); item.append(node('time', time), node('span', message)); return item; }));
+      }
+      function selectTask(id, reveal = false) {
+        const task = tasks.find(t => t.id === id);
+        if (!task) return;
+        selectedId = id; renderTasks(); renderDetail(task);
+        if (reveal) { $('task-detail').scrollIntoView({ block: 'start' }); $('task-detail').focus({ preventScroll: true }); }
+      }
+      function setComposer(open) {
+        $('composer').hidden = !open;
+        $('new-hedge').setAttribute('aria-expanded', String(open));
+        if (open) { $('composer').scrollIntoView({ block: 'start' }); $('task-type').focus({ preventScroll: true }); }
+        else $('new-hedge').focus({ preventScroll: true });
+      }
+      function invalidatePreview() {
+        prepared = null; $('risk-ack').checked = false; $('confirm-demo').disabled = true;
+        $('preview-data').hidden = true; $('preview-empty').hidden = false;
+      }
+      function setStale(value) {
+        isStale = value;
+        $('monitoring-content').classList.toggle('is-stale', value);
+        $('stale-notice').hidden = !value;
+        $('stale-toggle').setAttribute('aria-pressed', String(value));
+        $('stale-toggle').textContent = value ? '恢复正常快照样式' : '查看数据过期样式';
+        $('snapshot-time').textContent = value ? '历史示例快照 14:36:20，已过期' : '示例快照 14:36:20';
+        renderDetail(tasks.find(t => t.id === selectedId));
+      }
+      function showView(hash) {
+        if (hash && !['#workbench', '#risk', '#runtime'].includes(hash)) return;
+        const view = hash ? hash.slice(1) : 'workbench';
+        $('stale-toggle').hidden = view !== 'workbench';
+        for (const key of ['workbench', 'risk', 'runtime']) $(key + '-view').hidden = key !== view;
+        for (const link of document.querySelectorAll('.nav-link')) {
+          if (link.getAttribute('href') === '#' + view) link.setAttribute('aria-current', 'page');
+          else link.removeAttribute('aria-current');
+        }
+      }
+      $('new-hedge').addEventListener('click', () => setComposer($('composer').hidden));
+      $('close-composer').addEventListener('click', () => setComposer(false));
+      $('task-search').addEventListener('input', renderTasks);
+      $('task-filter').addEventListener('change', renderTasks);
+      $('inspect-alert').addEventListener('click', () => selectTask('demo-hedge-8f2a', true));
+      $('stale-toggle').addEventListener('click', () => setStale(!isStale));
+      $('refresh-demo').addEventListener('click', () => { setStale(false); toast('已重新展示本地示例快照。'); });
+      $('demo-form').addEventListener('input', invalidatePreview);
+      $('demo-form').addEventListener('change', invalidatePreview);
+      $('task-type').addEventListener('change', () => {
+        const loop = $('task-type').value === 'loop';
+        $('batch-label').hidden = !loop; $('batch-quantity').required = loop;
+        $('quantity-label').textContent = loop ? '总基础资产数量' : '基础资产数量';
+      });
+      $('demo-form').addEventListener('submit', event => {
+        event.preventDefault();
+        if (!$('demo-form').reportValidity()) return;
+        prepared = { type: $('task-type').value, symbol: $('symbol').value, quantity: $('quantity').value, batch: $('batch-quantity').value, spot: $('spot-exchange').value, contract: $('contract-exchange').value, mode: $('execution-mode').value };
+        const base = prepared.symbol.split('/')[0];
+        $('preview-quantity').textContent = prepared.quantity + ' ' + base;
+        $('preview-quantity-label').textContent = prepared.type === 'loop' ? '循环总基础资产数量' : '输入基础资产数量';
+        $('preview-mode').textContent = modeNames[prepared.mode];
+        $('preview-spot').textContent = '现货 / ' + prepared.spot;
+        $('preview-contract').textContent = '合约 / ' + prepared.contract;
+        const prices = { BTC: ['60,000.00', '60,012.00'], ETH: ['2,400.00', '2,401.20'], SOL: ['145.00', '145.05'] };
+        $('preview-spot-price').textContent = prices[base][0]; $('preview-contract-price').textContent = prices[base][1];
+        $('risk-ack').checked = false; $('confirm-demo').disabled = true;
+        $('loop-authorization').hidden = prepared.type !== 'loop';
+        $('confirm-demo').textContent = prepared.type === 'loop' ? '确认示例循环授权' : '确认示例开仓';
+        $('preview-empty').hidden = true; $('preview-data').hidden = false;
+        toast('已生成示例预检，勾选风险确认后可体验同页跟踪。');
+      });
+      $('risk-ack').addEventListener('change', () => { $('confirm-demo').disabled = !prepared || !$('risk-ack').checked; });
+      $('confirm-demo').addEventListener('click', () => {
+        if (!prepared || !$('risk-ack').checked) return;
+        const p = prepared;
+        const base = p.symbol.split('/')[0];
+        const suffix = String(demoSequence++).padStart(3, '0');
+        const task = { id: 'demo-new-' + suffix, symbol: p.symbol, base, coin: base === 'BTC' ? '₿' : base === 'ETH' ? 'Ξ' : 'S', state: 'active', mode: p.mode, spot: p.spot, contract: p.contract, time: new Date().toLocaleTimeString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' }), target: p.quantity, spotFill: '0', contractFill: '0', residual: '待核实', spotBar: 0, contractBar: 0, matching: null, spotPrice: '—', contractPrice: '—', spotOrder: '尚未提交', contractOrder: '尚未提交', verified: false, created: true, loop: p.type === 'loop' ? { id: 'demo-loop-' + suffix, total: p.quantity, batch: p.batch } : null };
+        tasks.unshift(task); invalidatePreview();
+        $('task-filter').value = ''; $('task-search').value = '';
+        renderSummary(); selectTask(task.id);
+        toast('示例确认已受理，已在同一页选中对应任务。');
+        $('task-detail').scrollIntoView({ block: 'start' }); $('task-detail').focus({ preventScroll: true });
+      });
+      window.addEventListener('hashchange', () => showView(window.location.hash));
+      renderSummary(); renderTasks(); renderDetail(tasks[0]); showView(window.location.hash);
+    })();
+  </script>
+</body>
+</html>

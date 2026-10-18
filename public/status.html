@@ -7,11 +7,9 @@
     <link rel="stylesheet" href="/styles.css">
     <link rel="stylesheet" href="/status.css">
   </head>
-  <body>
-    <main class="status-page">
+  <body><a class="skip" href="#main">跳到主内容</a><div class="shell"><aside class="sidebar"><a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>Trade Ops</a><p class="workspace-name">交易操作工作区</p><nav class="main-nav" aria-label="主导航"><a href="/">对冲工作台</a><a href="/position-risk.html">持仓风险</a><a href="/status.html" aria-current="page">运行状态</a></nav><div class="sidebar-bottom">开仓与监控，在同一处。<br>预检、确认、执行、完整对账。</div></aside>
+    <main id="main" class="status-page" tabindex="-1">
       <header>
-        <nav aria-label="主导航"><a href="/">对冲开仓</a><a href="/hedges.html">对冲监控</a><a href="/status.html" aria-current="page">运行状态</a></nav>
-        <p class="eyebrow">TRADE OPS / STATUS</p>
         <h1>运行状态</h1>
         <p class="lead">查看服务健康与资金费率同步汇总。每 10 秒自动刷新，也可手动获取最新状态。</p>
         <div class="status-toolbar">
@@ -34,7 +32,7 @@
         </section>
       </div>
       <noscript><p class="message">需要启用 JavaScript 才能查看和刷新运行状态。</p></noscript>
-    </main>
+    <footer>Trade Ops · 服务就绪与交易可用性分别判断。</footer></main></div>
     <script src="/status.js" defer></script>
   </body>
 </html>

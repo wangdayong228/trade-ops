@@ -91,18 +91,19 @@ async function browser() {
   const timers = new Map<number, { callback: () => unknown; ms: number }>();
   const events = new Map<string, () => unknown>();
   const calls: Array<{ url: string; init?: Json }> = [];
+  const monitored: string[] = [];
   let nextTimer = 0;
   let fetcher: Fetcher = async url => { assert.equal(url, '/api/exchanges'); return response({ exchanges: ['bitget', 'okx'] }); };
   const element = (id: string) => { assert.ok(elements.has(id), `index.html must provide #${id}`); return elements.get(id)!; };
   const context = createContext({ document: { querySelector: (selector: string) => element(selector.slice(1)), createElement: (tag: string) => new Element(tag) },
-    window: { addEventListener: (event: string, callback: () => unknown) => events.set(event, callback) },
+    window: { tradeOpsMonitoring: { select: (id: string) => { monitored.push(id); } }, addEventListener: (event: string, callback: () => unknown) => events.set(event, callback) },
     fetch: (url: string, init?: Json) => { calls.push({ url, ...(init === undefined ? {} : { init }) }); return fetcher(url, init); },
     setTimeout: (callback: () => unknown, ms: number) => { const id = ++nextTimer; timers.set(id, { callback, ms }); return id; }, clearTimeout: (id: number) => timers.delete(id),
     AbortController, TextEncoder, crypto: webcrypto });
-  for (const match of html.matchAll(/<script src="\/([^"?]+)" defer><\/script>/g)) runInContext(await readFile(`public/${match[1]}`, 'utf8'), context, { filename: match[1]! });
+  for (const match of html.matchAll(/<script src="\/((?:hedge-loops|app)\.js)" defer><\/script>/g)) runInContext(await readFile(`public/${match[1]}`, 'utf8'), context, { filename: match[1]! });
   await settle();
   for (const [id, value] of Object.entries({ 'spot-exchange': 'bitget', 'contract-exchange': 'okx', symbol: 'BTC/USDT', 'base-quantity': '1', mode: 'SPOT_FIRST' })) element(id).value = value;
-  return { html, elements, element, timers, events, calls, text: (id: string) => element(id).textContent,
+  return { html, elements, element, timers, events, calls, monitored, text: (id: string) => element(id).textContent,
     setFetch: (next: Fetcher) => { fetcher = next; },
     loop: async () => { element('task-type').value = 'LOOP'; await element('task-type').emit('change'); element('total-quantity').value = '10'; element('batch-quantity').value = '1'; },
     load: async (data: Json) => { element('resume-type').value = 'LOOP'; await element('resume-type').emit('change'); element('resume-strategy-id').value = data.loop.id; fetcher = async url => { assert.equal(url, `/api/hedge-loops/${data.loop.id}`); return response(data); }; await element('resume-form').emit('submit'); },
@@ -473,4 +474,26 @@ for (const childId of ['not-a-child-uuid', undefined]) test(`invalid latest chil
   assert.equal(page.text('loop-id'), '—'); assert.equal(page.element('confirm-button').disabled, true);
   assert.match(page.text('operator-message'), /latestBatch\.strategy\.id检查失败.*期望.*UUID v4.*实际/s);
   assert.ok(page.text('operator-message').includes(String(childId)), 'the rejection must include the observed child ID');
+});
+
+
+test('loop monitoring entry follows the latest child only on explicit request and keeps parent authorization distinct', async () => {
+  const page = await browser(); await page.load(snapshot());
+  assert.equal(page.monitored.length, 0, 'loading and polling do not force monitoring selection');
+  await page.element('loop-monitor-child').emit('click');
+  assert.deepEqual(page.monitored, [CHILD_ID]);
+  assert.equal(page.text('loop-id'), LOOP_ID);
+  assert.equal(page.text('strategy-loop'), LOOP_ID);
+  assert.equal(page.element('confirm-button').disabled, true);
+  assert.equal(page.calls.filter(call => call.init?.method === 'POST').length, 0);
+});
+
+test('accepted loop confirmation locates the refreshed child without a second write', async () => {
+  const page = await pendingPage();
+  page.setFetch(async url => url.endsWith('/confirm') ? response({ accepted: true }, 202) : response(snapshot()));
+  page.element('risk-ack').checked = true; await page.element('risk-ack').emit('change');
+  await page.element('confirm-button').emit('click');
+  assert.deepEqual(page.monitored, [CHILD_ID]);
+  assert.equal(page.text('loop-id'), LOOP_ID);
+  assert.equal(page.calls.filter(call => call.url.endsWith('/confirm')).length, 1);
 });

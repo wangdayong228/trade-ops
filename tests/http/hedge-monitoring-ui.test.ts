@@ -40,7 +40,7 @@ async function monitoringPage(
   f: ReturnType<typeof monitoringFixture>,
   transform: (url: string, data: unknown) => unknown = (_url, data) => data
 ) {
-  const html = await readFile('public/hedges.html', 'utf8');
+  const html = await readFile('public/index.html', 'utf8');
   const elements = new Map(
     [...html.matchAll(/id="([^"]+)"/g)].map((m) => [m[1]!, new Element()])
   );

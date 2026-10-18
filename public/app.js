@@ -1,3 +1,5 @@
+(() => {
+'use strict';
 const spotExchange = document.querySelector('#spot-exchange');
 const contractExchange = document.querySelector('#contract-exchange');
 const symbolInput = document.querySelector('#symbol');
@@ -2061,9 +2063,16 @@ confirmButton.addEventListener('click', async () => {
     riskAck.checked = false;
     setMessage('确认已受理，正在后台执行', 'success');
     const monitoringLink = document.createElement('a');
-    monitoringLink.href = `/hedges.html?id=${encodeURIComponent(confirmedStrategyId)}`;
+    monitoringLink.href = `/?id=${encodeURIComponent(confirmedStrategyId)}#task-detail`;
     monitoringLink.textContent = '查看该任务的对冲进度与对账';
+    monitoringLink.addEventListener('click', event => {
+      if (window.tradeOpsMonitoring) {
+        event.preventDefault();
+        void window.tradeOpsMonitoring.select(confirmedStrategyId);
+      }
+    });
     operatorMessage.append(monitoringLink);
+    void window.tradeOpsMonitoring?.select(confirmedStrategyId);
   } catch (error) {
     if (
       confirmationRevision === inputRevision
@@ -2072,9 +2081,16 @@ confirmButton.addEventListener('click', async () => {
       riskAck.checked = false;
       setMessage(operatorFailureMessage('确认', error), 'error');
       const monitoringLink = document.createElement('a');
-      monitoringLink.href = `/hedges.html?id=${encodeURIComponent(confirmedStrategyId)}`;
+      monitoringLink.href = `/?id=${encodeURIComponent(confirmedStrategyId)}#task-detail`;
       monitoringLink.textContent = '只读核对原任务状态；请勿因响应丢失重复确认';
+      monitoringLink.addEventListener('click', event => {
+        if (window.tradeOpsMonitoring) {
+          event.preventDefault();
+          void window.tradeOpsMonitoring.select(confirmedStrategyId);
+        }
+      });
       operatorMessage.append(monitoringLink);
+      void window.tradeOpsMonitoring?.select(confirmedStrategyId);
     }
   } finally {
     if (
@@ -2142,3 +2158,5 @@ clearPreview();
 loopController.reset();
 updateConfirmButton();
 void loadExchanges();
+
+})();

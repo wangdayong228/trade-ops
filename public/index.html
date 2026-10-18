@@ -1,21 +1,21 @@
 <!doctype html>
-<html lang="zh-CN">
-  <head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>跨交易所对冲开仓</title>
-    <link rel="stylesheet" href="/styles.css">
-  </head>
-  <body>
-    <main>
-      <header>
-        <nav aria-label="主导航"><a href="/hedges.html">对冲监控</a><a href="/position-risk.html">持仓风险</a><a href="/status.html">运行状态与资金费率同步</a></nav>
-        <p class="eyebrow">TRADE OPS</p>
-        <h1>跨交易所对冲开仓</h1>
-        <p class="lead">先预检，再由操作员明确确认。仅支持双向持仓模式；受理不代表执行成功，请持续刷新状态。</p>
-      </header>
-
-      <section class="panel" aria-labelledby="opening-title">
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>对冲工作台 · Trade Ops</title><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/hedges.css"></head><body>
+<a class="skip" href="#main">跳到主内容</a><div class="shell"><aside class="sidebar"><a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>Trade Ops</a><p class="workspace-name">交易操作工作区</p><nav class="main-nav" aria-label="主导航"><a href="/" aria-current="page">对冲工作台</a><a href="/position-risk.html">持仓风险</a><a href="/status.html">运行状态</a></nav><div class="sidebar-bottom">开仓与监控，在同一处。<br>预检、确认、执行、完整对账。</div></aside>
+<main id="main" class="hedge-page" tabindex="-1">
+<header class="page-heading"><div><h1>对冲工作台</h1><p class="lead">从开仓到完整对账，持续跟踪每一条腿。</p></div><div class="header-actions"><button id="hedge-refresh" type="button">刷新监控</button><button id="new-hedge" class="primary" type="button" aria-expanded="false" aria-controls="composer">＋ 新建对冲</button></div></header>
+<div class="snapshot-row"><p id="hedge-age" role="status">正在获取监控数据…</p><p id="hedge-message" role="alert"></p></div>
+<div id="hedge-content" data-stale="true">
+<section class="panel overview-panel monitor-panel">
+          <h2>任务概览</h2>
+          <div id="hedge-summary" class="summary-grid"></div>
+          <p id="notification-health" role="status"></p>
+        </section>
+<section class="panel alerts-panel monitor-panel">
+          <h2>当前报警</h2>
+          <div id="hedge-alerts"></div>
+          <button id="alerts-next" type="button" hidden>更多报警</button>
+        </section>
+<section id="composer" class="panel composer" aria-labelledby="composer-title" hidden><div class="section-heading"><h2 id="composer-title">新建对冲</h2><button id="close-composer" type="button">收起</button></div><div class="composer-grid"><div><section class="parameters-panel" aria-labelledby="opening-title">
         <h2 id="opening-title">开仓参数</h2>
         <form id="preflight-form">
           <div class="form-grid">
@@ -63,9 +63,50 @@
           </div>
         </form>
         <p id="operator-message" class="message" role="status" aria-live="polite"></p>
-      </section>
+      </section></div><div class="preview-column"><section class="preflight-panel" aria-labelledby="preview-title">
+        <h2 id="preview-title">预检快照</h2>
+        <dl class="metrics">
+          <div><dt>输入数量</dt><dd id="requested-quantity">—</dd></div>
+          <div><dt>有效数量</dt><dd id="effective-quantity">—</dd></div>
+          <div><dt>现货参考价</dt><dd id="spot-price">—</dd></div>
+          <div><dt>合约参考价</dt><dd id="contract-price">—</dd></div>
+          <div><dt>现货 USDT 余额</dt><dd id="spot-balance">—</dd></div>
+          <div><dt>合约 USDT 余额</dt><dd id="contract-balance">—</dd></div>
+          <div><dt>保证金模式</dt><dd id="margin-mode">—</dd></div>
+          <div><dt>持仓模式</dt><dd id="position-mode">—</dd></div>
+          <div><dt>杠杆</dt><dd id="leverage">—</dd></div>
+        </dl>
+        <label class="risk">
+          <input id="risk-ack" type="checkbox">
+          我理解顺序模式和差额补单可能长期产生单边敞口
+        </label>
+        <div class="actions">
+          <button id="confirm-button" type="button" disabled>确认开仓</button>
+          <button id="refresh-button" type="button" disabled>核对预检任务</button>
+        </div>
+        <p id="loop-authorization" class="message" hidden>确认循环将授权后台逐轮执行；关闭页面不会撤销授权。每轮可靠完成后才会创建下一轮，页面每 5 秒只读刷新。</p>
+      </section><details class="prepared-evidence"><summary id="status-title">预检与加载证据</summary>
 
-      <section class="panel" aria-labelledby="resume-title">
+        <dl class="metrics">
+          <div><dt>对冲任务 ID</dt><dd id="strategy-id">—</dd></div>
+          <div><dt>对冲状态</dt><dd id="strategy-state">—</dd></div>
+          <div><dt>所属循环</dt><dd id="strategy-loop">—</dd></div>
+          <div><dt>现货实际成交</dt><dd id="spot-actual-fill">—</dd></div>
+          <div><dt>合约做空实际成交</dt><dd id="contract-actual-fill">—</dd></div>
+          <div><dt>未匹配基础资产数量</dt><dd id="unmatched-quantity">—</dd></div>
+        </dl>
+        <div class="orders">
+          <div>
+            <h3>现货订单 ID</h3>
+            <ul id="spot-order-ids"><li>暂无</li></ul>
+          </div>
+          <div>
+            <h3>合约订单 ID</h3>
+            <ul id="contract-order-ids"><li>暂无</li></ul>
+          </div>
+        </div>
+      </details></div></div></section>
+<details class="resume-panel"><summary>加载已有对冲任务</summary><section class="panel" aria-labelledby="resume-title">
         <h2 id="resume-title">加载已有对冲任务</h2>
         <p>服务重启后，可用原对冲任务 ID 恢复查看；只有待确认任务可以确认，预检失效后必须重新预检。</p>
         <form id="resume-form">
@@ -90,33 +131,50 @@
             <button id="load-strategy-button" type="submit">加载任务</button>
           </div>
         </form>
-      </section>
+      </section></details>
 
-      <section class="panel" aria-labelledby="preview-title">
-        <h2 id="preview-title">预检快照</h2>
-        <dl class="metrics">
-          <div><dt>输入数量</dt><dd id="requested-quantity">—</dd></div>
-          <div><dt>有效数量</dt><dd id="effective-quantity">—</dd></div>
-          <div><dt>现货参考价</dt><dd id="spot-price">—</dd></div>
-          <div><dt>合约参考价</dt><dd id="contract-price">—</dd></div>
-          <div><dt>现货 USDT 余额</dt><dd id="spot-balance">—</dd></div>
-          <div><dt>合约 USDT 余额</dt><dd id="contract-balance">—</dd></div>
-          <div><dt>保证金模式</dt><dd id="margin-mode">—</dd></div>
-          <div><dt>持仓模式</dt><dd id="position-mode">—</dd></div>
-          <div><dt>杠杆</dt><dd id="leverage">—</dd></div>
-        </dl>
-        <label class="risk">
-          <input id="risk-ack" type="checkbox">
-          我理解顺序模式和差额补单可能长期产生单边敞口
-        </label>
-        <div class="actions">
-          <button id="confirm-button" type="button" disabled>确认开仓</button>
-          <button id="refresh-button" type="button" disabled>刷新状态</button>
-        </div>
-        <p id="loop-authorization" class="message" hidden>确认循环将授权后台逐轮执行；关闭页面不会撤销授权。每轮可靠完成后才会创建下一轮，页面每 5 秒只读刷新。</p>
-      </section>
-
-      <section id="loop-progress" class="panel" aria-labelledby="loop-title" hidden data-stale="false">
+<section class="panel monitor-panel">
+          <h2>任务列表</h2>
+          <form id="hedge-filter" class="filters">
+            <label
+              >状态<select id="state-filter">
+                <option value="">全部状态</option>
+                <option value="PENDING_CONFIRMATION">待确认</option>
+                <option value="EXECUTING">对冲中</option>
+                <option value="WAITING_HEDGE">对冲中 · 等待 GTC</option>
+                <option value="HEDGED">已对冲</option>
+                <option value="HEDGE_INCOMPLETE">对冲不完整</option>
+                <option value="FAILED">失败</option>
+                <option value="PREFLIGHT_INVALIDATED">预检失效</option>
+              </select></label
+            ><label
+              >异常<select id="alert-filter">
+                <option value="">全部</option>
+                <option value="true">有活动报警</option>
+                <option value="false">无活动报警</option>
+              </select></label
+            ><label
+              >任务 ID / 交易对<input
+                id="hedge-search"
+                maxlength="100" /></label
+            ><button type="submit">筛选</button>
+          </form>
+          <div class="table-scroll" tabindex="0" role="region" aria-label="任务列表，可横向滚动">
+            <table>
+              <thead>
+                <tr>
+                  <th>任务 / 交易对</th>
+                  <th>状态 / 动作</th>
+                  <th>成交 / 未匹配量</th>
+                  <th>对账 / 报警</th>
+                </tr>
+              </thead>
+              <tbody id="hedge-rows"></tbody>
+            </table>
+          </div>
+          <button id="tasks-next" type="button" hidden>更多任务</button>
+        </section>
+<section id="loop-progress" class="panel" aria-labelledby="loop-title" hidden data-stale="false">
         <h2 id="loop-title">循环总进度</h2>
         <dl class="metrics">
           <div><dt>循环 ID</dt><dd id="loop-id">—</dd></div>
@@ -129,31 +187,28 @@
         </dl>
         <p id="loop-snapshot-age" class="message" role="status"></p>
         <p id="loop-issue" class="message" data-kind="error"></p>
-      </section>
-
-      <section class="panel" aria-labelledby="status-title">
-        <h2 id="status-title">执行状态</h2>
-        <dl class="metrics">
-          <div><dt>对冲任务 ID</dt><dd id="strategy-id">—</dd></div>
-          <div><dt>对冲状态</dt><dd id="strategy-state">—</dd></div>
-          <div><dt>所属循环</dt><dd id="strategy-loop">—</dd></div>
-          <div><dt>现货实际成交</dt><dd id="spot-actual-fill">0</dd></div>
-          <div><dt>合约做空实际成交</dt><dd id="contract-actual-fill">0</dd></div>
-          <div><dt>未匹配基础资产数量</dt><dd id="unmatched-quantity">0</dd></div>
-        </dl>
-        <div class="orders">
-          <div>
-            <h3>现货订单 ID</h3>
-            <ul id="spot-order-ids"><li>暂无</li></ul>
-          </div>
-          <div>
-            <h3>合约订单 ID</h3>
-            <ul id="contract-order-ids"><li>暂无</li></ul>
-          </div>
-        </div>
-      </section>
-    </main>
-    <script src="/hedge-loops.js" defer></script>
-    <script src="/app.js" defer></script>
-  </body>
-</html>
+      <button id="loop-monitor-child" type="button" disabled>查看最新子任务</button></section>
+<section id="task-detail" class="panel monitor-panel" aria-live="polite" tabindex="-1">
+          <h2 id="hedge-task">请选择任务</h2>
+          <p id="hedge-state" class="main-state"></p>
+          <div id="hedge-stages" class="stages"></div>
+          <div id="hedge-actions"></div>
+          <p id="hedge-residual"></p>
+          <p id="hedge-target"></p>
+          <div id="hedge-legs" class="leg-grid"></div>
+          <details><summary>完整对账</summary>
+          <div id="hedge-report"></div>
+          </details><details><summary>通知记录</summary>
+          <div id="hedge-notifications"></div>
+          </details><details><summary>事件时间线</summary>
+          <p>时间按本地时区显示；跨来源同一时间不代表因果先后。</p>
+          <div id="hedge-events"></div>
+          <button id="events-next" type="button" hidden>更早事件</button>
+        </details></section>
+</div><noscript><p class="message">需要 JavaScript 才能加载、预检和监控任务。</p></noscript>
+<footer>Trade Ops · 状态与证据分开核对，确认受理不代表已完成。</footer></main></div>
+<script src="/hedge-loops.js" defer></script>
+<script src="/app.js" defer></script>
+<script src="/hedges.js" defer></script>
+<script src="/workbench.js" defer></script>
+</body></html>

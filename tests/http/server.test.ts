@@ -812,7 +812,7 @@ async function browserHarness(
     },
     TextEncoder
   });
-  for (const match of html.matchAll(/<script src="\/([^"?]+)" defer><\/script>/g)) {
+  for (const match of html.matchAll(/<script src="\/((?:hedge-loops|app)\.js)" defer><\/script>/g)) {
     runInContext(await readFile(`public/${match[1]}`, 'utf8'), context, { filename: match[1]! });
   }
   await flushImmediate();
@@ -4362,7 +4362,7 @@ test('operator UI admits only one confirmation request across a double click', a
   resolveConfirmation?.(browserResponse(202, { accepted: true }));
   await Promise.all([firstClick, secondClick]);
   assert.equal(browser.element('confirm-button').disabled, true);
-  assert.equal(browser.element('operator-message').children.at(-1)?.href,'/hedges.html?id=strategy-browser-1');
+  assert.equal(browser.element('operator-message').children.at(-1)?.href,'/?id=strategy-browser-1#task-detail');
 });
 
 test('operator UI loads an EXECUTING strategy for observation without confirmation', async () => {

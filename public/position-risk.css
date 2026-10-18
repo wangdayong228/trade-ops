@@ -1,7 +1,73 @@
-nav a { margin-right: 1rem; }
-[data-stale="true"] { border-left: 4px solid #c77c18; padding-left: 1rem; }
-#risk-message { white-space: pre-wrap; color: #a34a18; }
-#risk-detail { white-space: pre-wrap; overflow-wrap: anywhere; }
-.risk-row { border-bottom: 1px solid #9995; padding: .8rem 0; overflow-wrap: anywhere; }
-.risk-row p { margin: .3rem 0; }
-#risk-scope { font-size: .9rem; opacity: .85; }
+.risk-focus { color: var(--warn); font-size: 13px; margin: 7px 0 0; }
+#risk-message { margin-bottom: 16px; color: var(--warn); }
+#risk-content[data-stale="true"] { border-top: 3px solid var(--warn); padding-top: 10px; }
+.risk-alerts-section { margin: 10px 0; }
+.risk-alerts-section > summary { font-size: 12px; color: var(--muted); }
+.risk-position-panel { padding: 0; overflow: hidden; margin-top: 16px; }
+.risk-position-panel .section-heading { padding: 16px 20px; margin: 0; border-bottom: 1px solid var(--line); }
+.risk-row { border-bottom: 1px solid #e1e7ef; margin: 0; overflow-wrap: anywhere; }
+.risk-row:last-child { border-bottom: 0; }
+.risk-row-summary { display: grid; grid-template-columns: minmax(160px,1.2fr) minmax(110px,.7fr) minmax(0,2fr); gap: 18px; padding: 14px 20px; list-style: none; font-weight: 400; position: relative; }
+.risk-row-summary::-webkit-details-marker { display: none; }
+.risk-row-summary::after { content: ""; position: absolute; right: 14px; top: 26px; width: 6px; height: 6px; border-right: 1px solid var(--muted); border-bottom: 1px solid var(--muted); transform: rotate(45deg); }
+.risk-row[open] > summary::after { transform: rotate(225deg); }
+.risk-row-summary:hover { background: #f6f8fc; }
+.risk-row-summary:focus-visible { outline-offset: -4px; }
+.risk-identity > strong { display: block; font-size: 15px; font-weight: 650; }
+.risk-identity > small { display: block; color: var(--muted); font-size: 11px; margin-top: 3px; }
+.risk-signal { color: var(--muted); font-size: 11px; align-self: center; }
+.risk-key-values { display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: 14px 24px; padding-right: 12px; }
+.risk-key-metric { text-align: right; }
+.risk-key-metric > small { display: block; color: var(--muted); font-size: 10px; }
+.risk-key-metric > strong { display: block; margin: 3px 0; color: var(--ink); font-size: 16px; font-weight: 550; font-variant-numeric: tabular-nums; }
+.risk-critical > summary { background: #fff5f5; box-shadow: inset 3px 0 var(--bad); }
+.risk-critical > summary .risk-signal, .risk-critical > summary .metric-alert > strong { color: var(--bad); }
+.risk-warning > summary { background: #fff8ee; box-shadow: inset 3px 0 var(--warn); }
+.risk-warning > summary .risk-signal, .risk-warning > summary .metric-alert > strong { color: var(--warn); }
+.risk-proof { padding: 14px 20px; border-top: 1px solid var(--line); background: #f7f9fc; color: var(--muted); font-size: 12px; }
+.risk-list-footer { display: flex; gap: 16px; align-items: center; justify-content: space-between; padding: 12px 20px; border-top: 1px solid var(--line); font-size: 11px; color: var(--muted); }
+.risk-list-footer button { min-height: 34px; padding: 5px 10px; flex: none; font-size: 12px; }
+.risk-support { margin-top: 24px; }
+.risk-support > h2 { font-size: 15px; margin-bottom: 12px; }
+#risk-summary, #risk-coverage, #risk-scope, #risk-channel { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; white-space: pre-line; margin: 8px 0; }
+#risk-scope { color: var(--warn); font-size: 11px; }
+.risk-support > h3 { margin-top: 18px; font-size: 13px; }
+#risk-pools { border-block: 1px solid var(--line); }
+#risk-pools .risk-row-summary { padding-inline: 2px 18px; }
+.risk-alert-link { display: block; width: 100%; min-height: 38px; text-align: left; white-space: normal; margin: 6px 0; padding: 9px 12px; font-size: 11px; font-weight: 400; overflow-wrap: anywhere; }
+.risk-alert-link.risk-critical { color: var(--bad); background: var(--bad-bg); border-color: #e9b8c0; }
+.risk-alert-link.risk-warning { color: var(--warn); background: var(--warn-bg); border-color: #e7ccaa; }
+#risk-detail { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--muted); background: #f7f9fc; max-height: 650px; overflow: auto; font-size: 12px; }
+#risk-detail:empty { display: none; }
+#risk-positions > p { padding: 16px 20px; color: var(--muted); font-size: 12px; }
+@media (max-width:899px) {
+  .risk-row-summary { grid-template-columns: minmax(0,1fr) minmax(125px,1fr); gap: 8px 14px; }
+  .risk-identity { grid-column: 1; grid-row: 1; }
+  .risk-signal { grid-column: 1; grid-row: 2; }
+  .risk-key-values { grid-column: 2; grid-row: 1 / 3; gap: 10px; }
+  .risk-key-metric > strong { font-size: 14px; }
+}
+@media (max-width:719px) {
+  .header-actions label { flex: 1; }
+  .header-actions button { align-self: end; }
+  .risk-position-panel .section-heading { padding: 14px; }
+  .risk-position-panel .section-heading p { max-width: 15ch; text-align: right; font-size: 10px; }
+  .risk-row-summary { padding: 14px; grid-template-columns: minmax(0,1fr) minmax(0,1fr); }
+  .risk-identity > strong { font-size: 14px; }
+  .risk-identity > small { font-size: 10px; }
+  .risk-signal { font-size: 10px; }
+  .risk-key-values { padding-right: 8px; }
+  .risk-key-metric > small { font-size: 10px; }
+  .risk-proof { padding: 14px; }
+  .risk-list-footer { padding: 12px 14px; align-items: flex-start; gap: 10px; }
+}
+
+@media (max-width:899px) {
+  .risk-key-values { display: contents; }
+  .risk-key-metric { grid-column: 2; align-self: center; padding-right: 8px; }
+  .risk-key-metric:first-child { grid-row: 1; }
+  .risk-key-metric > .risk-metric-time, .risk-key-metric:not(:first-child) > .risk-metric-threshold { display: none; }
+  .risk-key-metric:not(:first-child) > strong { display: inline; margin-left: 5px; font-size: 12px; }
+  .risk-key-metric:not(:first-child) > small:first-child { display: inline; }
+}
+@media (max-width:719px) { .header-actions label { display: flex; align-items: center; white-space: nowrap; gap: 8px; } .risk-position-panel .section-heading p { max-width: 17ch; } }

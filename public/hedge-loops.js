@@ -30,6 +30,7 @@ const createHedgeLoopController = (() => {
     let timer = null;
     let readController = null;
     let leftPage = false;
+    let latestChildId = null;
 
     const isLoop = () => taskType.value === 'LOOP';
     const isLoadingLoop = () => resumeType.value === 'LOOP';
@@ -64,6 +65,8 @@ const createHedgeLoopController = (() => {
     }
 
     function reset() {
+      latestChildId = null;
+      element('loop-monitor-child').disabled = true;
       revision += 1;
       clearTimer();
       readController?.abort();
@@ -170,6 +173,8 @@ const createHedgeLoopController = (() => {
     function renderSnapshot(snapshot) {
       const { loop, progress, latestBatch } = snapshot;
       state = loop.state;
+      latestChildId = latestBatch.strategy.id;
+      element('loop-monitor-child').disabled = false;
       stale = false;
       renderStatus(latestBatch);
       setText('strategy-loop', loop.id);
@@ -314,10 +319,16 @@ const createHedgeLoopController = (() => {
         if (current(token, confirmedId)) {
           setPending(false);
           await refresh(note);
+          if (current(token, confirmedId) && latestChildId !== null) {
+            void window.tradeOpsMonitoring?.select(latestChildId);
+          }
         }
       }
     }
 
+    element('loop-monitor-child').addEventListener('click', () => {
+      if (latestChildId !== null) void window.tradeOpsMonitoring?.select(latestChildId);
+    });
     window.addEventListener('pagehide', () => {
       revision += 1;
       leftPage = true;

@@ -1,3 +1,4 @@
+(() => {
 'use strict';
 const byId = (id) => document.getElementById(id);
 const states = {
@@ -410,7 +411,7 @@ function select(id) {
   window.history.replaceState(
     null,
     '',
-    `/hedges.html?id=${encodeURIComponent(id)}`
+    `/?id=${encodeURIComponent(id)}#task-detail`
   );
   return refresh();
 }
@@ -420,6 +421,7 @@ function renderTasks() {
       const tr = node('tr'),
         task = node('td'),
         link = node('button', `${row.symbol} · ${row.strategyId}`, 'task-link');
+      tr.setAttribute('aria-selected', String(row.strategyId === selected));
       link.addEventListener('click', () => select(row.strategyId));
       task.append(
         link,
@@ -447,6 +449,10 @@ function renderTasks() {
       return tr;
     })
   );
+  if (!taskRows.length) {
+    const row = node('tr'), cell = node('td', '没有符合条件的任务。可调整筛选，或点击“新建对冲”。', 'empty-row');
+    cell.setAttribute('colspan', '4'); row.append(cell); byId('hedge-rows').append(row);
+  }
   byId('tasks-next').hidden = !tasksCursor;
 }
 function renderAlerts() {
@@ -585,18 +591,9 @@ function renderDetail(data) {
   byId('hedge-legs').replaceChildren(
     ...['SPOT', 'CONTRACT'].map((leg) => {
       const el = node('div', undefined, 'leg');
-      el.append(
-        node(
-          'h3',
-          leg === 'SPOT'
-            ? `现货腿 · ${data.spotExchangeId} · 买入`
-            : `合约腿 · ${data.contractExchangeId} · 卖出开空`
-        ),
-        node(
-          'p',
-          `本腿累计实际成交 ${qty(leg === 'SPOT' ? data.quantities.spotBase : data.quantities.contractBase)} ${data.units.base}`
-        )
-      );
+      const filled = node('p', undefined, 'leg-fill');
+      filled.append(node('span', '本腿累计实际成交'), node('strong', `${qty(leg === 'SPOT' ? data.quantities.spotBase : data.quantities.contractBase)} ${data.units.base}`));
+      el.append(node('h3', leg === 'SPOT' ? `现货腿 · ${data.spotExchangeId} · 买入` : `合约腿 · ${data.contractExchangeId} · 卖出开空`), filled);
       const orders = data.orders.filter((o) => o.role.startsWith(leg));
       el.append(...orders.map((o) => orderCard(o, data.units.base)));
       if (!orders.length)
@@ -841,4 +838,12 @@ window.addEventListener('pagehide', () => {
   controller?.abort();
   if (refreshTimer !== null) clearTimeout(refreshTimer);
 });
+window.addEventListener('pageshow', () => {
+  if (!disposed) return;
+  disposed = false;
+  void refresh();
+});
+window.tradeOpsMonitoring = { select };
 void refresh();
+
+})();
