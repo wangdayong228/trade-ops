@@ -1,4 +1,4 @@
-import { Decimal } from 'decimal.js';
+import { Decimal } from './decimal.js';
 import type { MarketRules, StrategyState } from '../domain/types.js';
 import type { StrategyOrderRecord } from '../storage/strategy-repository.js';
 import type { ExchangeId, SubmissionFact } from './evidence.js';
@@ -10,7 +10,7 @@ export interface FillFact {
 }
 export interface RemoteOrderFact {
   exchangeId: ExchangeId; exchangeOrderId: string; clientOrderId: string; marketId: string;
-  kind: 'spot' | 'swap'; side: string; type: string; status: string; filledBase: string; fills: FillFact[];
+  kind: 'spot' | 'swap'; side: string; type: string; status: string; filledBase: string; fills: FillFact[]; positionSide?: string;
 }
 export interface LocalCase {
   id: string; state: StrategyState; completedAt?: string; spotMarket: MarketRules; contractMarket: MarketRules;
@@ -21,6 +21,7 @@ export interface AccountFact {
   positions: Record<ExchangeId, { short: string; long: string }>;
   openOrders: string[];
   funding: { id: string; exchangeId: ExchangeId; currency: string; delta: string }[];
+  valuation?: Record<string, { equity: string; unrealizedPnl: string }>;
 }
 export function equalDecimal(actual: string, expected: string, field: string): void {
   check(new Decimal(actual).eq(expected), field, expected, actual);
@@ -44,6 +45,10 @@ export function auditCase(local: LocalCase, remote: RemoteOrderFact[], submissio
     const attempts = submissions.filter(s => s.exchangeId === order.exchangeId && s.clientOrderId === order.clientOrderId);
     check(attempts.length === 1, 'submission count', `one final POST for ${key}`, attempts.length);
     const sent = attempts[0]!;
+    if (order.request.kind === 'swap') {
+      check(sent.positionSide === (order.exchangeId === 'okx' ? 'short' : 'open'), 'submission position side', 'opening short', sent.positionSide);
+      check(observed.positionSide === 'short', 'remote position side', 'opening short', observed.positionSide ?? 'missing');
+    }
     check(sent.marketId === market.marketId && sent.side === order.request.side && sent.type === order.request.type, 'submission identity fields', `${market.marketId}/${order.request.side}/${order.request.type}`, `${sent.marketId}/${sent.side}/${sent.type}`);
     const expectedQuantity = order.exchangeId === 'bitget' && order.request.kind === 'spot' && order.request.type === 'market'
       ? order.request.quoteBudget!

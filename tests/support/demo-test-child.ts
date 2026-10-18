@@ -1,10 +1,6 @@
 import { startDemoTestChild } from '../../src/demo-test/child.js';
-import { FakeExchangeGateway } from './fake-exchange-gateway.js';
-import { DemoObserver } from '../../src/demo-test/observer.js';
+import { makeDurableDemoExchange } from './demo-test-exchange.js';
 
-// Never instantiate a real exchange observer in the offline process fixture.
-const observer = new DemoObserver({
-  bitget: { async loadMarkets() { throw new Error('offline observer not configured'); }, async request() { throw new Error('offline transport blocked'); } },
-  okx: { async loadMarkets() { throw new Error('offline observer not configured'); }, async request() { throw new Error('offline transport blocked'); } }
-});
-void startDemoTestChild({ gatewayFactory: id => new FakeExchangeGateway(id), observer });
+globalThis.fetch = async () => { throw new Error('un-injected network forbidden in offline demo child'); };
+const exchange = makeDurableDemoExchange(process.argv[2]!);
+void startDemoTestChild({ gatewayFactory: id => exchange.gateways[id], observer: exchange.observer, monitorIntervalMs: 25 });

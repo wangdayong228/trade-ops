@@ -1,4 +1,4 @@
-import { Decimal } from 'decimal.js';
+import { Decimal } from './decimal.js';
 import { createConfiguredCcxtExchange, type CcxtMarket } from '../exchanges/ccxt-exchange-gateway.js';
 import type { MarketRules } from '../domain/types.js';
 import { check, object } from './config.js';
@@ -11,7 +11,7 @@ interface RawClient {
   request(path: string, api: string | string[], method: string, params: Record<string, unknown>): Promise<unknown>;
 }
 export function numberString(value: unknown, field: string, signed = false): string {
-  check(typeof value === 'string' && /^-?\d+(?:\.\d+)?$/.test(value) && (signed || !value.startsWith('-')), field, signed ? 'signed raw decimal string' : 'nonnegative raw decimal string', 'missing-or-invalid');
+  check(typeof value === 'string' && value.length <= 128 && /^-?\d+(?:\.\d+)?$/.test(value) && (signed || !value.startsWith('-')), field, signed ? 'signed raw decimal string <=128 characters' : 'nonnegative raw decimal string <=128 characters', 'missing-or-invalid');
   return new Decimal(value).toString();
 }
 function text(value: unknown, field: string): string {
@@ -105,14 +105,16 @@ export class DemoObserver {
       const statusValue = raw[id === 'okx' || kind === 'swap' ? 'state' : 'status'];
       const status = ['filled', 'full_fill'].includes(String(statusValue)) ? 'closed' : ['cancelled', 'canceled', 'cancel', 'mmp_canceled'].includes(String(statusValue)) ? 'canceled' : ['live', 'new', 'partially_filled', 'partial_fill'].includes(String(statusValue)) ? 'open' : 'unknown';
       const filled = numberString(raw[id === 'okx' ? 'accFillSz' : 'baseVolume'], 'order cumulative fill');
-      result.push({ exchangeId: id, exchangeOrderId: text(raw[id === 'okx' ? 'ordId' : 'orderId'], 'order ID'), clientOrderId: text(raw[id === 'okx' ? 'clOrdId' : 'clientOid'], 'order client ID'), marketId: text(raw[id === 'okx' ? 'instId' : 'symbol'], 'order market'), kind, side: text(raw.side, 'order side'), type: text(raw[id === 'okx' ? 'ordType' : 'orderType'], 'order type'), status, filledBase: id === 'okx' && kind === 'swap' ? new Decimal(filled).mul(market.contractSize).toString() : filled, fills: fills.map(row => decodeFill(id, market, row)) });
+      if (kind === 'swap') check(id === 'okx' ? raw.posSide === 'short' : raw.tradeSide === 'open' && raw.posSide === 'short', 'remote position side', 'opening short', `${String(raw.posSide)}/${String(raw.tradeSide)}`);
+      result.push({ exchangeId: id, exchangeOrderId: text(raw[id === 'okx' ? 'ordId' : 'orderId'], 'order ID'), clientOrderId: text(raw[id === 'okx' ? 'clOrdId' : 'clientOid'], 'order client ID'), marketId: text(raw[id === 'okx' ? 'instId' : 'symbol'], 'order market'), kind, side: text(raw.side, 'order side'), type: text(raw[id === 'okx' ? 'ordType' : 'orderType'], 'order type'), status, positionSide: kind === 'swap' ? 'short' : 'spot', filledBase: id === 'okx' && kind === 'swap' ? new Decimal(filled).mul(market.contractSize).toString() : filled, fills: fills.map(row => decodeFill(id, market, row)) });
     }
     return result;
   }
   async baseline(symbol: string): Promise<AccountFact> { return this.account(symbol); }
   async finalize(symbol: string, since: number, knownOrderIds: string[]): Promise<AccountFact> { return this.account(symbol, since, knownOrderIds); }
   private async account(symbol: string, since?: number, knownOrderIds: string[] = []): Promise<AccountFact> {
-    const facts: AccountFact = { wallets: {}, positions: { bitget: { short: '0', long: '0' }, okx: { short: '0', long: '0' } }, openOrders: [], funding: [] };
+    const valuation: NonNullable<AccountFact['valuation']> = {};
+    const facts: AccountFact = { wallets: {}, positions: { bitget: { short: '0', long: '0' }, okx: { short: '0', long: '0' } }, openOrders: [], funding: [], valuation };
     for (const id of ['bitget', 'okx'] as const) {
       const spot = await this.market(id, symbol, 'spot'), swap = await this.market(id, symbol, 'swap');
       if (id === 'bitget') {
@@ -122,9 +124,14 @@ export class DemoObserver {
         const usdt = accounts.find(a => a.marginCoin === 'USDT'); check(usdt, 'swap cash', 'USDT account', 'missing');
         check(numberString(usdt.coupon, 'swap coupon') === '0', 'swap coupon', '0', usdt.coupon);
         facts.wallets['bitget:swap'] = { USDT: new Decimal(numberString(usdt.accountEquity, 'account equity', true)).minus(numberString(usdt.unrealizedPL, 'unrealized PnL', true)).toString() };
+        valuation['bitget:swap:USDT'] = { equity: numberString(usdt.accountEquity, 'account equity', true), unrealizedPnl: numberString(usdt.unrealizedPL, 'unrealized PnL', true) };
       } else {
         const balances = list(await this.get(id, 'account/balance'), 'cash accounts'); check(balances.length === 1, 'cash account count', '1', balances.length);
-        facts.wallets['okx:cash'] = Object.fromEntries(list(balances[0]!.details, 'cash details').map(a => [text(a.ccy, 'cash currency'), numberString(a.cashBal, 'cash balance', true)]));
+        facts.wallets['okx:cash'] = Object.fromEntries(list(balances[0]!.details, 'cash details').map(a => {
+          const currency = text(a.ccy, 'cash currency');
+          valuation[`okx:cash:${currency}`] = { equity: numberString(a.eq, `${currency} equity`, true), unrealizedPnl: numberString(a.upl, `${currency} unrealized PnL`, true) };
+          return [currency, numberString(a.cashBal, 'cash balance', true)];
+        }));
       }
       const positions = list(await this.get(id, id === 'okx' ? 'account/positions' : 'v2/mix/position/all-position', id === 'okx' ? { instType: 'SWAP' } : { productType: 'USDT-FUTURES', marginCoin: 'USDT' }), 'positions');
       for (const p of positions) {

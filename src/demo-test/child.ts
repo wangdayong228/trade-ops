@@ -9,7 +9,7 @@ import { DemoObserver } from './observer.js';
 import { assertPortAvailable } from './process.js';
 import type { LocalCase } from './accounting.js';
 
-export async function startDemoTestChild(options: { gatewayFactory?: RunOptions['gatewayFactory']; observer?: DemoObserver } = {}): Promise<void> {
+export async function startDemoTestChild(options: { gatewayFactory?: RunOptions['gatewayFactory']; observer?: DemoObserver; monitorIntervalMs?: number } = {}): Promise<void> {
   check(process.connected && process.send !== undefined, 'test child IPC', 'parent IPC channel', 'missing');
   const directory = process.argv[2], port = Number(process.argv[3]);
   check(directory && directory.startsWith('/') && Number.isInteger(port), 'test child arguments', 'absolute run directory and port', 'missing-or-invalid');
@@ -27,9 +27,12 @@ export async function startDemoTestChild(options: { gatewayFactory?: RunOptions[
   try {
     await assertPortAvailable(port);
     if (stopping) return;
-    const gatewayFactory: NonNullable<RunOptions['gatewayFactory']> = options.gatewayFactory ?? ((id, _credentials, env) => new CcxtExchangeGateway(id, createConfiguredCcxtExchange(id, env, createSubmissionTransport(id, join(directory, 'submissions.jsonl'))), env));
+    const gatewayFactory: NonNullable<RunOptions['gatewayFactory']> = options.gatewayFactory ?? ((id, _credentials, env) => new CcxtExchangeGateway(id, createConfiguredCcxtExchange(id, env, createSubmissionTransport(id, join(directory, 'submissions.jsonl'), fetch, () => !stopping && process.connected)), env));
     service = await runDemo({ env: process.env, logger: false, gatewayFactory });
     if (stopping) { await stop(); return; }
+    // Offline process fixtures can accelerate the same recovery loop; the live entrypoint
+    // supplies no override and retains the application's normal interval.
+    if (options.monitorIntervalMs !== undefined) { await service.composition.monitor.stop(); service.composition.monitor.start(options.monitorIntervalMs); }
     const observer = options.observer ?? DemoObserver.fromEnvironment(process.env);
     const local = (id: string): LocalCase => {
       const strategy = service!.composition.repository.getStrategy(id);

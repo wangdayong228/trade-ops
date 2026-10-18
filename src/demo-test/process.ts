@@ -14,14 +14,17 @@ export class DemoProcess {
   private child: ChildProcess | undefined;
   private exited: Promise<ExitFact> | undefined;
   private nextId = 0;
+  private generation = 0;
   private pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
   lastExit: ExitFact | undefined;
   constructor(private readonly options: { env: NodeJS.ProcessEnv; runDirectory: string; port: number; timeoutMs: number; entry?: URL }) {}
   async start(): Promise<void> {
+    const generation = ++this.generation;
     check(this.child === undefined, 'test process start', 'previous process exited', 'still active');
     const env = resolveDemoRuntimeEnvironment({ ...this.options.env, TRADING_DATABASE_PATH: join(this.options.runDirectory, 'demo.sqlite'), PORT: String(this.options.port), HOST: '127.0.0.1', TRADING_POSITION_RISK_ENABLED: 'false' });
     loadRuntimeConfig(env); // Validate every credential field before fork or client construction.
     await assertPortAvailable(this.options.port);
+    check(generation === this.generation, 'test process startup admission', 'no intervening stop', 'superseded');
     const child = fork(this.options.entry ?? new URL('./child.js', import.meta.url), [this.options.runDirectory, String(this.options.port)], { env, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
     this.child = child; this.lastExit = undefined;
     let readyResolve!: () => void, readyReject!: (error: Error) => void;
@@ -59,7 +62,8 @@ export class DemoProcess {
     finally { this.pending.delete(id); }
   }
   async stop(): Promise<ExitFact> {
-    if (!this.child) return this.lastExit ?? { code: 0, signal: null };
+    this.generation++;
+    if (!this.child) return this.lastExit ?? { code: null, signal: null };
     const child = this.child;
     // Disconnect is a fail-closed stop request and remains effective when an RPC is stuck.
     if (child.connected) child.disconnect();
@@ -71,7 +75,9 @@ export class DemoProcess {
   }
   async disconnect(): Promise<ExitFact> { return this.stop(); }
   async restart(): Promise<ExitFact> {
-    const exit = await this.stop();
+    const stopping = this.stop(), generation = this.generation;
+    const exit = await stopping;
+    check(generation === this.generation, 'test process restart admission', 'no intervening external stop', 'superseded');
     check(exit.code === 0 && exit.signal === null, 'restart previous exit', 'normal exit 0', JSON.stringify(exit));
     await this.start(); return exit;
   }

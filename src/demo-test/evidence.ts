@@ -20,11 +20,12 @@ export function appendDurable(path: string, value: unknown): void {
     fsyncSync(fd);
   } finally { closeSync(fd); }
 }
-export function createSubmissionTransport(exchangeId: ExchangeId, evidencePath: string, transport: typeof fetch = fetch): typeof fetch {
+export function createSubmissionTransport(exchangeId: ExchangeId, evidencePath: string, transport: typeof fetch = fetch, submissionAllowed: () => boolean = () => true): typeof fetch {
   return async (input, init) => {
     const request = input instanceof Request ? input : undefined;
     const method = (init?.method ?? request?.method ?? 'GET').toUpperCase();
     if (method === 'POST') {
+      check(submissionAllowed(), 'submission admission', 'live parent and active test process', 'stopping-or-disconnected');
       const path = new URL(request?.url ?? String(input)).pathname;
       const allowed = exchangeId === 'bitget' ? ['/api/v2/spot/trade/place-order', '/api/v2/mix/order/place-order'] : ['/api/v5/trade/order', '/api/v5/trade/batch-orders'];
       check(allowed.includes(path), 'submission path', 'registered create endpoint', path);
@@ -50,6 +51,7 @@ export function createSubmissionTransport(exchangeId: ExchangeId, evidencePath: 
         return { utc: new Date().toISOString(), exchangeId, method: 'POST' as const, path, clientOrderId, marketId, side, quantity, type, price, positionSide: positionSide === undefined ? null : String(positionSide) };
       });
       // Every final transport attempt is recorded, including repeated SDK invocations.
+      check(submissionAllowed(), 'submission admission', 'live parent at final send', 'stopping-or-disconnected');
       for (const fact of facts) appendDurable(evidencePath, fact);
     }
     return transport(input, init);

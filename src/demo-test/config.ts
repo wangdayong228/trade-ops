@@ -1,6 +1,6 @@
 import { readdirSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
-import { Decimal } from 'decimal.js';
+import { Decimal } from './decimal.js';
 
 export interface LoopConfig { totalBaseQuantity: string; batchBaseQuantity: string }
 export interface DemoTestConfig {
@@ -48,7 +48,7 @@ export function parseDemoTestConfig(value: unknown): DemoTestConfig {
   const spotExchangeId = object(item.tenLoop, 'tenLoop').spotExchangeId;
   check(spotExchangeId === 'bitget' || spotExchangeId === 'okx', 'tenLoop.spotExchangeId', 'bitget or okx', spotExchangeId);
   for (const name of ['pollMs', 'caseTimeoutMs', 'suiteTimeoutMs', 'shutdownTimeoutMs', 'port'] as const) {
-    check(Number.isSafeInteger(item[name]) && Number(item[name]) > 0, name, 'positive safe integer', item[name]);
+    check(Number.isSafeInteger(item[name]) && Number(item[name]) > 0 && Number(item[name]) <= 2147483647, name, 'positive integer within Node timer range <=2147483647', item[name]);
   }
   check(Number(item.port) <= 65535 && item.port !== 3000, 'port', '1–65535 excluding 3000', item.port);
   check(Number(item.pollMs) < Number(item.caseTimeoutMs) && Number(item.caseTimeoutMs) <= Number(item.suiteTimeoutMs), 'timeouts', 'poll < case <= suite', `${item.pollMs}/${item.caseTimeoutMs}/${item.suiteTimeoutMs}`);
@@ -63,12 +63,19 @@ export function readDemoTestArguments(args: readonly string[]): string {
   return path;
 }
 export function integrationTestFiles(): string[] {
+  const requiredAcceptance = ['hedge-crash-recovery', 'hedge-integrity', 'hedge-loop', 'hedge-monitoring', 'hedge-opening', 'quote-budget', 'position-risk-merge-review-fixes', 'position-risk-monitoring', 'position-risk-review-regressions'];
+  const acceptance = readdirSync('dist/tests/acceptance').filter(f => f.endsWith('.test.js'));
+  for (const name of requiredAcceptance) check(acceptance.includes(`${name}.test.js`), 'offline integration file', `${name}.test.js`, 'missing');
   return [
-    ...readdirSync('dist/tests/acceptance').filter(f => f.endsWith('.test.js')).map(f => `dist/tests/acceptance/${f}`),
+    ...acceptance.map(f => `dist/tests/acceptance/${f}`),
     ...readdirSync('dist/tests/demo-test').filter(f => f.endsWith('.test.js')).map(f => `dist/tests/demo-test/${f}`),
     ...['demo-main', 'main'].map(f => `dist/tests/${f}.test.js`),
     ...['ccxt-environment', 'ccxt-gateway', 'ccxt-request-control'].map(f => `dist/tests/exchanges/${f}.test.js`),
     'dist/tests/config/exchange-environment.test.js',
     'dist/tests/storage/sqlite-runtime-binding.test.js'
   ].sort();
+}
+export function integrationExitCode(output: string, status: number | null): number {
+  const count = (label: string) => Number(new RegExp(`^# ${label} (\\d+)$`, 'm').exec(output)?.[1] ?? NaN);
+  return status === 0 && count('tests') > 0 && count('pass') === count('tests') && count('fail') === 0 && count('cancelled') === 0 && count('skipped') === 0 ? 0 : 1;
 }

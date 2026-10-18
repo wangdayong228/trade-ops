@@ -1,4 +1,3 @@
-import { Decimal } from 'decimal.js';
 import type { ExecutionMode } from '../domain/types.js';
 import { auditAccount, auditCase, type AccountFact, type FillFact, type LocalCase, type RemoteOrderFact } from './accounting.js';
 import { check, object, type DemoTestConfig } from './config.js';
@@ -23,7 +22,7 @@ export function acceptanceCases(): CaseResult[] {
 class SuiteFailure extends Error {
   constructor(readonly status: 'FAIL' | 'BLOCKED', message: string) { super(message); }
 }
-export async function runDemoSuite(config: DemoTestConfig, driver: DemoSuiteDriver, record: (event: unknown) => Promise<void>): Promise<SuiteResult> {
+export async function runDemoSuite(config: DemoTestConfig, driver: DemoSuiteDriver, record: (event: unknown) => Promise<void>, signal?: AbortSignal): Promise<SuiteResult> {
   const cases = acceptanceCases(), result: SuiteResult = { cases };
   const entry = (id: string) => cases.find(c => c.id === id)!;
   let current = entry('D01'), restarted = false;
@@ -31,8 +30,10 @@ export async function runDemoSuite(config: DemoTestConfig, driver: DemoSuiteDriv
   let caseDeadline = suiteDeadline;
   const fills: FillFact[] = [], knownIds: string[] = [], knownClientIds = new Set<string>();
   const gtcIds = new Map<string, string>(), gtcSeen = new Set<string>();
+  let baseline: AccountFact | undefined, since = 0;
   const event = (value: Record<string, unknown>) => record({ utc: new Date().toISOString(), caseId: current.id, ...value });
   async function bounded<T>(operation: () => Promise<T>): Promise<T> {
+    signal?.throwIfAborted();
     const remaining = Math.min(suiteDeadline, caseDeadline) - performance.now();
     if (remaining <= 0) throw new SuiteFailure('BLOCKED', `${current.id} deadline exceeded; original task IDs=${current.taskIds.join(',')}; no new authorization`);
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -62,6 +63,14 @@ export async function runDemoSuite(config: DemoTestConfig, driver: DemoSuiteDriv
     fills.push(...audited.fills);
     for (const order of local.orders) { knownIds.push(`${order.exchangeId}:${order.exchangeOrderId}`); knownClientIds.add(`${order.exchangeId}:${order.clientOrderId}`); }
     await event({ phase: 'independent-audit', local, remote, submissions: submissions.filter(s => local.orders.some(o => s.exchangeId === o.exchangeId && s.clientOrderId === o.clientOrderId)), totals: audited.totals });
+  }
+  async function accountCheckpoint() {
+    check(baseline !== undefined, 'account baseline', 'captured before authorization', 'missing');
+    const final = await bounded(() => driver.rpc<AccountFact>('finalize', { symbol: config.symbol, since, knownOrderIds: knownIds }));
+    try { auditAccount(baseline, final, fills); }
+    catch (error) { throw new SuiteFailure('FAIL', error instanceof Error ? error.message : String(error)); }
+    await event({ phase: 'account-checkpoint', baseline, final, cumulativeFills: fills });
+    return final;
   }
   async function inspectGtc(local: LocalCase) {
     const gtcs = local.orders.filter(o => o.role.endsWith('HEDGE_GTC'));
@@ -95,6 +104,7 @@ export async function runDemoSuite(config: DemoTestConfig, driver: DemoSuiteDriv
       await inspectGtc(local);
       if (local.state === 'HEDGED') {
         await audit(local);
+        await accountCheckpoint();
         if (entry('D04').taskIds.includes(id)) await pass(entry('D04'), '实际活跃任务停机、旧进程已退出、沿原库恢复且原角色各一次 POST');
         return;
       }
@@ -123,6 +133,7 @@ export async function runDemoSuite(config: DemoTestConfig, driver: DemoSuiteDriv
           }
           await audit(local);
         }
+        await accountCheckpoint();
         return;
       }
       if (state === 'STOPPED') throw new SuiteFailure('BLOCKED', `${current.id} loop ${id} stopped; preserve child identities`);
@@ -133,9 +144,9 @@ export async function runDemoSuite(config: DemoTestConfig, driver: DemoSuiteDriv
     await begin('D01');
     const environment = object(await bounded(() => driver.http('GET', '/api/runtime-environment')), 'environment response');
     check(environment.environment === 'demo' && environment.fundingRateSyncEnabled === false && environment.externalNotificationsEnabled === false, 'runtime environment', 'demo, funding/notifications disabled', JSON.stringify(environment));
-    const baseline = await bounded(() => driver.rpc<AccountFact>('baseline', { symbol: config.symbol }));
+    baseline = await bounded(() => driver.rpc<AccountFact>('baseline', { symbol: config.symbol }));
     check(baseline.openOrders.length === 0, 'baseline orders', 'no pending orders on dedicated account', baseline.openOrders.length);
-    const since = Date.now();
+    since = Date.now();
     await event({ phase: 'baseline', environment, baseline, since });
     const singles: { id: string; combination: typeof combinations[number] }[] = [];
     for (const combination of combinations) singles.push({ id: await create('/api/hedges', { ...combination, symbol: config.symbol, requestedBaseQuantity: config.baseQuantity }), combination });
@@ -154,9 +165,7 @@ export async function runDemoSuite(config: DemoTestConfig, driver: DemoSuiteDriv
     await begin('D06');
     const allSubmissions = await driver.submissions();
     check(allSubmissions.every(s => knownClientIds.has(`${s.exchangeId}:${s.clientOrderId}`)), 'run submissions', 'only known original client IDs', 'unattributed POST');
-    const final = await bounded(() => driver.rpc<AccountFact>('finalize', { symbol: config.symbol, since, knownOrderIds: knownIds }));
-    try { auditAccount(baseline, final, fills); }
-    catch (error) { throw new SuiteFailure('FAIL', error instanceof Error ? error.message : String(error)); }
+    const final = await accountCheckpoint();
     result.retainedPositions = final.positions;
     await event({ phase: 'account-audit', baseline, final, fills, retainedPositions: final.positions }); await pass();
     if (entry('D03').status === 'NOT_RUN') entry('D03').detail = '未自然观察到持续挂单/部分成交 GTC；条件覆盖未发生';

@@ -34,3 +34,18 @@ test('GTC timeout blocks later confirmations; missing active recovery cannot pas
   assert.equal(other.cases.find((c: { id: string }) => c.id === 'D04').status, 'NOT_RUN');
   assert.ok(other.cases.some((c: { required: boolean; status: string }) => c.required && c.status !== 'PASS'));
 });
+
+test('each case checks independent account deltas before authorizing the next case', async () => {
+  const { runDemoSuite } = await import(modulePath);
+  const { makeSuiteFixture } = await import(fixturePath);
+  const f = makeSuiteFixture();
+  const original = f.driver.rpc.bind(f.driver);
+  f.driver.rpc = async (operation: string, params: unknown) => {
+    const value = await original(operation, params);
+    if (operation === 'finalize') value.wallets['okx:cash'].USDT = '999999';
+    return value;
+  };
+  const result = await runDemoSuite(f.config, f.driver, async () => {});
+  assert.equal([...f.confirmations.values()].reduce((a: number, b: number) => a + b, 0), 1);
+  assert.ok(result.cases.some((c: { status: string }) => c.status === 'FAIL'));
+});

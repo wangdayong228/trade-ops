@@ -37,3 +37,19 @@ test('missing identity, invalid create and evidence write failure block all send
   await assert.rejects(transport('https://invalid.example/api/v2/spot/trade/place-order', { method: 'POST', body: JSON.stringify({ symbol: 'ETHUSDT', side: 'buy', size: '2', orderType: 'market' }) }), /client/);
   assert.equal(sends, 0);
 });
+
+test('submission admission is rechecked at the final transport boundary after parent loss', async () => {
+  const { createSubmissionTransport } = await import(modulePath);
+  const dir = mkdtempSync(join(tmpdir(), 'demo-stop-facts-'));
+  let allowed = false, sends = 0;
+  const path = join(dir, 'facts.jsonl');
+  try {
+    const transport = createSubmissionTransport('bitget', path, async () => { sends++; return new Response('{}'); }, () => allowed);
+    const input = { method: 'POST', body: JSON.stringify({ symbol: 'ETHUSDT', clientOid: 'cid1', side: 'buy', size: '2', orderType: 'market' }) };
+    await assert.rejects(transport('https://invalid.example/api/v2/spot/trade/place-order', input), /admission/);
+    assert.equal(sends, 0);
+    allowed = true;
+    await transport('https://invalid.example/api/v2/spot/trade/place-order', input);
+    assert.equal(sends, 1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

@@ -23,6 +23,7 @@ test('demo config rejects missing fields, unsafe defaults and unknown secrets', 
   assert.throws(() => parseDemoTestConfig({ ...valid, shortLoop: { totalBaseQuantity: '0.01', batchBaseQuantity: '0.01' } }), /2.*3/);
   assert.throws(() => parseDemoTestConfig({ ...valid, tenLoop: { ...valid.tenLoop, totalBaseQuantity: '0.09' } }), /10/);
   assert.throws(() => parseDemoTestConfig({}), /symbol/);
+  assert.throws(() => parseDemoTestConfig({ ...valid, suiteTimeoutMs: 2147483648 }), /suiteTimeoutMs/);
 });
 
 test('offline integration aggregation includes recovery, protocol and every new runner test', async () => {
@@ -33,4 +34,14 @@ test('offline integration aggregation includes recovery, protocol and every new 
   assert.ok(files.includes('dist/tests/demo-test/config.test.js'));
   assert.ok(files.every(existsSync));
   assert.equal(new Set(files).size, files.length);
+});
+
+test('offline integration does not turn skipped, cancelled, empty or timed-out runs into success', async () => {
+  const { integrationExitCode } = await import(modulePath);
+  const output = '# tests 4\n# pass 4\n# fail 0\n# cancelled 0\n# skipped 0\n';
+  assert.equal(integrationExitCode(output, 0), 0);
+  assert.equal(integrationExitCode(output.replace('# skipped 0', '# skipped 1'), 0), 1);
+  assert.equal(integrationExitCode(output.replace('# cancelled 0', '# cancelled 1'), 0), 1);
+  assert.equal(integrationExitCode(output, null), 1);
+  assert.equal(integrationExitCode('', 0), 1);
 });

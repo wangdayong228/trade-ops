@@ -10,8 +10,8 @@ function fixture() {
     { role: 'CONTRACT_HEDGE_GTC', exchangeId: 'okx', clientOrderId: 'g', exchangeOrderId: '3', request: { kind: 'swap', side: 'sell', type: 'limit', baseQuantity: '0.4', price: '100' }, snapshot: { status: 'closed', filledBaseQuantity: '0.4' } }
   ];
   const local = { id: 'task', state: 'HEDGED', spotMarket: { marketId: 'ETHUSDT', contractSize: '1' }, contractMarket: market, orders };
-  const remote = orders.map((o, i) => ({ exchangeId: o.exchangeId, clientOrderId: o.clientOrderId, exchangeOrderId: o.exchangeOrderId, marketId: i === 0 ? 'ETHUSDT' : market.marketId, kind: o.request.kind, side: o.request.side, type: o.request.type, status: 'closed', filledBase: o.snapshot.filledBaseQuantity, fills: [{ id: `fill${i}`, exchangeId: o.exchangeId, kind: o.request.kind, orderId: o.exchangeOrderId, baseCurrency: 'ETH', base: o.snapshot.filledBaseQuantity, quote: String(Number(o.snapshot.filledBaseQuantity) * 100), fees: [{ currency: i === 0 ? 'ETH' : 'USDT', delta: i === 0 ? '-0.001' : '-0.02' }] }] }));
-  const submissions = orders.map((o, i) => ({ exchangeId: o.exchangeId, clientOrderId: o.clientOrderId, marketId: i === 0 ? 'ETHUSDT' : market.marketId, side: o.request.side, type: o.request.type, quantity: ['100', '600', '400'][i], price: i === 2 ? '100' : null }));
+  const remote = orders.map((o, i) => ({ exchangeId: o.exchangeId, clientOrderId: o.clientOrderId, exchangeOrderId: o.exchangeOrderId, marketId: i === 0 ? 'ETHUSDT' : market.marketId, kind: o.request.kind, positionSide: i === 0 ? 'spot' : 'short', side: o.request.side, type: o.request.type, status: 'closed', filledBase: o.snapshot.filledBaseQuantity, fills: [{ id: `fill${i}`, exchangeId: o.exchangeId, kind: o.request.kind, orderId: o.exchangeOrderId, baseCurrency: 'ETH', base: o.snapshot.filledBaseQuantity, quote: String(Number(o.snapshot.filledBaseQuantity) * 100), fees: [{ currency: i === 0 ? 'ETH' : 'USDT', delta: i === 0 ? '-0.001' : '-0.02' }] }] }));
+  const submissions = orders.map((o, i) => ({ exchangeId: o.exchangeId, clientOrderId: o.clientOrderId, marketId: i === 0 ? 'ETHUSDT' : market.marketId, side: o.request.side, type: o.request.type, positionSide: i === 0 ? null : 'short', quantity: ['100', '600', '400'][i], price: i === 2 ? '100' : null }));
   return { local, remote, submissions };
 }
 
@@ -46,4 +46,20 @@ test('account audit distinguishes spot cash, swap cash, funding, fees and extra 
   assert.throws(() => auditAccount(baseline, final, f.remote.flatMap(o => o.fills)), /position/);
   final.positions.okx.long = '0'; final.wallets['okx:cash'].USDT = '500.07';
   assert.throws(() => auditAccount(baseline, final, f.remote.flatMap(o => o.fills)), /cash/);
+});
+
+test('cash audit preserves tiny fills beside balances longer than global Decimal precision', async () => {
+  const { auditAccount } = await import(modulePath);
+  const baseline = { wallets: { 'okx:cash': { ETH: '123456789012345678901234567890123456789012345678901234567890.000000000000001', USDT: '100' } }, positions: { bitget: { short: '0', long: '0' }, okx: { short: '0', long: '0' } }, openOrders: [], funding: [] };
+  const final = structuredClone(baseline);
+  final.wallets['okx:cash'].ETH = '123456789012345678901234567890123456789012345678901234567890.000000000000003';
+  final.wallets['okx:cash'].USDT = '99.9999999999999999999';
+  auditAccount(baseline, final, [{ id: 'tiny', exchangeId: 'okx', kind: 'spot', orderId: 'o', baseCurrency: 'ETH', base: '0.000000000000002', quote: '0.0000000000000000001', fees: [{ currency: 'ETH', delta: '0' }] }]);
+});
+
+test('a contract sell must prove opening-short direction in both request and remote facts', async () => {
+  const { auditCase } = await import(modulePath);
+  const f = fixture();
+  const submissions = f.submissions.map(s => ({ ...s, positionSide: 'net' }));
+  assert.throws(() => auditCase(f.local, f.remote, submissions), /position side/);
 });

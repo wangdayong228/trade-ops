@@ -17,7 +17,12 @@ export const CCXT_SHARED_BUDGETS:Readonly<Record<string,{limit:number;windowMs:n
  'bitget:/api/v2/mix/account/accounts':{limit:10,windowMs:1000},
  'okx:/api/v5/account/config':{limit:5,windowMs:2000},
  'okx:/api/v5/account/positions':{limit:10,windowMs:2000},
- 'okx:/api/v5/account/balance':{limit:10,windowMs:2000}
+ 'okx:/api/v5/account/balance':{limit:10,windowMs:2000},
+  'bitget:/api/v2/spot/trade/fills':{limit:1,windowMs:1000},
+  'bitget:/api/v2/mix/order/fills':{limit:1,windowMs:1000},
+  'bitget:/api/v2/mix/account/bill':{limit:1,windowMs:1000},
+  'okx:/api/v5/trade/fills-history':{limit:1,windowMs:1000},
+  'okx:/api/v5/account/bills':{limit:1,windowMs:1000}
 };
 interface WaitingRequest {identity:RequestIdentity;signal:AbortSignal;resolve:(release:()=>void)=>void;reject:(error:unknown)=>void;abort:()=>void}
 export class CcxtRequestControl implements RequestControl {
