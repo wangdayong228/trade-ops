@@ -6,7 +6,7 @@
 
 **Architecture:** 复用现有 demo 应用和 HTTP 预检/确认接口，runner 管理专用子进程、原任务 ID 与报告。专用入口记录最终发送前事实，独立只读观察器读取远端原始字段；缺证据即阻断。
 
-**Tech Stack:** Node >=20（验证固定 20.19.4）、TypeScript、node:test、CCXT 4.5.68、better-sqlite3、decimal.js、Node 原生文件/进程/HTTP API；不新增依赖。
+**Tech Stack:** Node >=20（验证固定 20.19.4）、TypeScript、node:test、CCXT 安装包 4.5.68、better-sqlite3、decimal.js、Node 原生文件/进程/HTTP API；不新增依赖。该 CCXT 包内 `ccxt.version` 导出 4.5.67，manifest 记录该导出标识；包与 lockfile 未修改。
 
 ## 全局约束
 
@@ -56,7 +56,7 @@
 
 **Files:** 新增 `src/demo-test/observer.ts`、`src/demo-test/accounting.ts`、对应 `tests/demo-test/observer.test.ts` 和 `accounting.test.ts`。
 
-**Interfaces:** `DemoObserver.baseline(symbol)`、`observeOrders(orders, markets)`、`finalize(symbol, since)`；`auditCase(local, remote, submissions)` 返回毛成交 S/C、残差、费用与断言；`auditAccount(baseline, final, fills, ledger)` 校验净变化。
+**Interfaces:** `DemoObserver.baseline(symbol)`、`observeOrders(local)`（local 含原订单和绑定市场）、`finalize(symbol, since, knownOrderIds)`；`auditCase(local, remote, submissions)` 返回毛成交 S/C、残差与带费用的 fills，缺证据/矛盾时抛错；`auditAccount(baseline, final, fills)` 校验净变化，资金费账单由 final 提供。此处按交付接口同步参数归属，核账范围不变。
 
 - [x] 先写原始字段 fixtures 和手算：现货 1、合约 600 张×0.001、GTC 400 张；部分成交 100 张时残差 0.3、不得通过；全成时残差精确 0。覆盖 Bitget 基础币量与 OKX 张数、手续费负值/返佣、不同费用币、分页边界、重复/缺成交、原 ID/方向不符、额外持仓/订单、缺费用及无法解释净变化。
   ```ts
@@ -118,7 +118,9 @@
 
 **Files:** 新增 `docs/superpowers/reports/2026-10-18-demo-trading-automated-verification.md`；核对 spec/plan/手册。
 
-- [ ] 运行 `env -i PATH=/Users/dayong/.nvm/versions/node/v20.19.4/bin:/usr/bin:/bin TMPDIR=/tmp npm run test:integration` 和同环境 `npm test`；完整日志保存 `/tmp/trade-ops-automation-evidence/`，记录命令、退出码、测试数量和 SHA256。
-- [ ] 使用 `affected-path-review` 全分支审查：入口→env→DB→HTTP→提交事实→远端观察→核账→串行下一轮→shutdown/restart；发现缺陷先 RED 再修复，并按影响重跑。
-- [ ] 使用 `verification-before-completion`、`consistency-check`、`post-verification-check` 核对所有 checkbox、文件链接、命令/配置、状态和实现依据；真实模拟盘明确 NOT_RUN，不冒称联网通过。
-- [ ] 提交最终证据和操作手册；按 `finishing-a-development-branch` 保留分支与 worktree，不推送、合并、部署。交付两个命令及验证摘要。
+- [x] 运行 `env -i PATH=/Users/dayong/.nvm/versions/node/v20.19.4/bin:/usr/bin:/bin TMPDIR=/tmp npm run test:integration` 和同环境 `npm test`；完整日志保存 `/tmp/trade-ops-automation-evidence/`，记录命令、退出码、测试数量和 SHA256。
+- [x] 使用 `affected-path-review` 全分支审查：入口→env→DB→HTTP→提交事实→远端观察→核账→串行下一轮→shutdown/restart；发现缺陷先 RED 再修复，并按影响重跑。
+- [x] 使用 `verification-before-completion`、`consistency-check`、`post-verification-check` 核对所有 checkbox、文件链接、命令/配置、状态和实现依据；真实模拟盘明确 NOT_RUN，不冒称联网通过。
+- [x] 提交最终证据和操作手册；按 `finishing-a-development-branch` 保留分支与 worktree，不推送、合并、部署。交付两个命令及验证摘要。
+
+执行完成：28 项均已核对。最终离线集成 679 PASS、全仓 2550 PASS；命令、退出码、日志摘要/哈希及主代理路径审查见[交付报告](../reports/2026-10-18-demo-trading-automated-verification.md)。真实模拟盘由操作员单独启动，结果仍为 NOT_RUN。

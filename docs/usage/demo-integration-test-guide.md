@@ -90,6 +90,6 @@ export TRADING_DEMO_OKX_ACCOUNT_ALIAS=demo-okx-acceptance-01
 
 三模式为并发、合约先、现货先；每种模式各覆盖 Bitget 现货/OKX 合约和 OKX 现货/Bitget 合约。原 GTC 只允许一笔，挂着就等原单；未知提交不能重新创建任务。十轮案例核对全部子任务，前一轮可靠完成后才有下一轮。
 
-依据：[自动化设计](../superpowers/specs/2026-10-18-demo-trading-automated-integration-design.md)、[原离线报告](../superpowers/reports/2026-10-18-demo-trading-offline-verification.md)、[原始字段合同](../references/demo-test-observation-contract.md)。
+依据：[自动化验证报告](../superpowers/reports/2026-10-18-demo-trading-automated-verification.md)、[自动化设计](../superpowers/specs/2026-10-18-demo-trading-automated-integration-design.md)、[原始字段合同](../references/demo-test-observation-contract.md)。安装包固定 CCXT 4.5.68，其内部 `ccxt.version` 导出 4.5.67，manifest 如实记录该导出标识。
 
 </details>
