@@ -1,140 +1,95 @@
-# 模拟盘操作手册
+# 自动集成测试：两条命令
 
-**当前进度：离线测试已通过；交易所模拟盘验收尚未执行（NOT_RUN）。** 以下联网操作由操作员执行。依据：[设计](../superpowers/specs/2026-10-18-demo-trading-integration-test-design.md)、[离线报告](../superpowers/reports/2026-10-18-demo-trading-offline-verification.md)。
+日常跑离线回归；需要检查交易所模拟盘时，再单独启动第二条。**配置完成后，预检、确认、等待、重启和核账都由程序完成，不用逐例点击页面。**
 
-## 1. 准备
+## 1. 离线回归
 
-准备两家的专用 Demo key、独立端口和一个新建空数据库。key 自行保管，不交给代理；不使用正式 key、正式库或真实 `.env`。先确认两家模拟盘都支持所需现货和永续功能，缺能力的组合先停下。
+在本分支 worktree 使用 Node 20.19.4：
 
-## 2. 启动
+```sh
+npm run test:integration
+```
 
-按下方「启动配置」在干净 shell 中执行 `npm run start:demo`，然后打开 **http://127.0.0.1:3100/**。
+使用 fake 网关和临时库，不需要交易所 key。`npm test` 仍是全仓离线测试。
 
-首页、监控页、状态页和风险页应显示「模拟盘」、正确账户别名，以及「资金费率采集已关闭」「外部通知已关闭」。显示不符或环境未知时停止授权。还须到两家模拟界面核对账户与订单，页面标签本身不能证明隔离。
+## 2. 自动模拟盘测试
 
-## 3. 验收
+首次把 [配置样例](demo-test.example.json) 复制到自己的绝对路径，填写交易对、数量和输出目录。数量故意留空，必须自行选择满足两家精度与最小金额的量。短循环配置 2–3 轮，十轮配置 10 轮；实际轮数也会检查。
 
-按顺序操作：**只读预检 → 六种单次组合 → 至少一次活跃任务重启 → 六组短循环 → 一组十轮 → 收尾**。完整清单见下方附录；一次只做一例。
+在专用 Demo 账户的干净 shell 中注入六项 Demo 凭证和账户别名（详见下方），再运行：
 
-每例保存原任务和订单 ID，比较应用记录、本地提交记录与两家模拟界面的实际成交。两腿基础币毛成交必须精确配平，手续费和净变化另记。`WAITING_HEDGE` 表示仍在等待；GTC 是持续挂着的限价单，未成交就继续等原单，不能反复补单。
+```sh
+npm run test:demo -- --config /absolute/demo-test.json --execute
+```
 
-**循环确认一次会自动执行后续轮次，没有暂停按钮。** 前轮未可靠完成时不能开下一轮；人工补仓不算系统自动成功。
+程序自动创建独立数据库和本轮目录，依次执行双所预检、六种单次组合、实际活跃任务重启、六组短循环、一组十轮和最终核账。普通 `start:demo` 仍可用于可选页面抽查。
 
-## 4. 遇到异常
+## 3. 看结果
 
-出现重复单、未知订单、数量不符或环境不符时，立即停止验收：
+命令结束会打印 `report.md` 路径。所有必需案例 PASS 才退出 0。`D03 NOT_RUN` 表示没有自然遇到持续挂单的 GTC，可接受；**D04 活跃重启未实际覆盖，不能算通过**。
 
-1. 停止新增授权；需要阻止后续本地提交时，停止服务并确认旧进程退出。
-2. 停服务不会撤单。沿全部原 ID 查清订单；人工撤单后再核对最终成交，避免撤单与成交竞争。
-3. 保留库和日志，不删库、改终态或新建循环绕过未知；人工处置单独记录，恢复原循环授权前先审查它是否还会继续执行。
+成功会保留已配平的模拟持仓，并在报告中列出数量，不会自动平仓。缺少模拟盘能力、缺费用数据、成交对不上或挂单等太久时会停止后续案例，报告 FAIL/BLOCKED。本次代理只做离线验证，真实模拟盘结果仍是 **NOT_RUN**。
 
-未查清的案例记为 BLOCKED，同账户先不要做下一例。
+## 4. 异常处理
 
----
+保留报告、原任务 ID、数据库和订单，不删库或反复重跑。停止本地程序不会撤销远端挂单；先人工查清原单和最终成交，再决定处置。程序不自动追价、撤单、平仓或改账户设置。
+
+中断/未通过会保留账户运行标记，下一次启动会拒绝继续。确认旧进程已退出、全部原单已查清、原授权不会再继续后，才可人工删除错误中指出的那一个标记。两家各一个标记，位置为 `~/.trade-ops/demo-test-locks/`；不要批量删除。账户别名须固定，不能换别名绕过未决运行。本期不自动续跑中断套件。
 
 <details>
-<summary>启动配置：首次运行时展开</summary>
+<summary>首次设置：环境与配置字段</summary>
 
-使用 Node 20.19.4 和锁定的 CCXT 4.5.68，不在验收时升级依赖。在交付 worktree 中打开干净 shell，将 Node 路径替换为本机安装路径：
+用专用模拟账户，验收期间不要运行其他交易程序或人工交易。先自行设置所需双向持仓、保证金和杠杆；测试只读取，不修改。任一家缺现货或永续模拟能力时完整验收会阻断。
+
+打开不继承其他环境的 shell（替换本机 Node 路径）：
 
 ```sh
 env -i PATH=/absolute/node-v20.19.4/bin:/usr/bin:/bin /bin/zsh -f
 ```
 
-在该 shell 内，通过自己的受控秘密注入方式设置以下六项；不要把值写入历史、输出、截图或共享文件：
+通过自己的受控秘密注入方式设置以下六项，不把值写进命令历史、报告或配置 JSON，也不交给代理：
 
 ```text
 TRADING_DEMO_BITGET_API_KEY / TRADING_DEMO_BITGET_SECRET / TRADING_DEMO_BITGET_PASSWORD
 TRADING_DEMO_OKX_API_KEY / TRADING_DEMO_OKX_SECRET / TRADING_DEMO_OKX_PASSWORD
 ```
 
-再配置非秘密字段并启动。将 `/absolute/demo-run` 替换为专用的新目录：
+设置非秘密环境：
 
 ```sh
-mkdir -p /absolute/demo-run/state /absolute/demo-run/logs
 export TRADING_ENVIRONMENT=demo
 export TRADING_EXCHANGES=bitget,okx
-export TRADING_DATABASE_PATH=/absolute/demo-run/state/demo.sqlite
 export TRADING_DEMO_BITGET_ACCOUNT_ALIAS=demo-bitget-acceptance-01
 export TRADING_DEMO_OKX_ACCOUNT_ALIAS=demo-okx-acceptance-01
-export HOST=127.0.0.1
-export PORT=3100
-export TRADING_POSITION_RISK_ENABLED=false
-npm run build
-npm run start:demo > /absolute/demo-run/logs/service.log 2>&1
 ```
 
-- 使用专用模拟账户，权限限查询和模拟交易、关闭提现；验收期间不要让其他机器人或人工交易干扰。
-- `start:demo` 不加载 dotenv；`.env.demo.example` 仅供查字段。普通 `npm start` 是 production 入口。
-- 库路径必须绝对、无首尾空白，端口不能是 3000。仅运行一个进程，保持回环访问，不对外暴露。
-- 别名允许 1–64 个 ASCII 字母、数字、下划线、短横线，只是本地声明。换账户时换别名并建新库。库绑定不匹配、损坏或非空未绑定时会拒绝启动；保留故障库，不手动补绑定。
-- 监控 `/hedges.html`、状态 `/status.html`、风险 `/position-risk.html`；`GET /api/runtime-environment` 只提供非秘密环境信息。
-- demo 关闭资金费率采集和外部通知，风险默认关闭。正式凭证、钉钉、代理及 `NODE_OPTIONS` 不进入 demo 配置；Node 启动本身由干净 shell 隔离。
+账户别名支持 1–64 个 ASCII 字母、数字、下划线和短横线；同一账户保持固定别名。程序自行指定新库、回环地址和配置中的端口，关闭资金费率采集、风险后台和真实通知，不加载 dotenv。CCXT 固定 4.5.68，不在测试时升级依赖。
 
-</details>
-
-<details>
-<summary>完整验收清单：逐例执行时展开</summary>
-
-先核对官方文档与模拟账户资格。模拟盘可与正式盘共域名；结合专用 key、离线请求头证据及模拟界面确认环境，不用正式盘补缺口。公共行情只提供元数据。
-
-| 必需能力 | Bitget | OKX |
-| --- | --- | --- |
-| USDT 现货买入、余额与订单查询 | NOT_RUN | NOT_RUN |
-| 线性 USDT 永续、双向持仓、空头设置与杠杆读取 | NOT_RUN | NOT_RUN |
-| 共同基础币市场、精度、最小数量/金额、contractSize | NOT_RUN | NOT_RUN |
-| 市价、GTC、按原 client/exchange ID 查询未结及已结单 | NOT_RUN | NOT_RUN |
-| 持仓、保证金池与 ADL 来源（风险专项） | NOT_RUN | NOT_RUN |
-
-服务只预检，不修改账户设置。首次订单前已有离线查询协议证据，随后随 D02 验证原单查询。某家不支持现货时完整双角色验收为 BLOCKED；可单列已通过子组合。
-
-| 阶段 | 怎么做 | 初始结果 |
-| --- | --- | --- |
-| D01 预检 | 核对设置、市场、初始余额/持仓/挂单，与两家模拟界面一致；不产生新订单 | NOT_RUN |
-| D02 单次 | 按下表做六例；检查有效量/预算/风险后确认一次，保存原 ID 并核账 | NOT_RUN |
-| D03 等待观察 | 自然遇到未成/部分 GTC 时刷新、加载原任务，原 ID 与提交次数不增；未遇到则保留 NOT_RUN | NOT_RUN |
-| D04 活跃重启 | 至少一例在 EXECUTING/WAITING_HEDGE 时正常停机；旧进程退出后用原库重启，原 ID 保留且不重发 | NOT_RUN |
-| D05 短循环 | 下表六组各跑 2–3 轮，逐轮核账，前轮可靠 HEDGED 后才有下一轮 | NOT_RUN |
-| D05-10 十轮 | 六组短循环全通过后，选一个已通过的并发组合跑十轮 | NOT_RUN |
-| D06 收尾 | 每阶段及最终查清全部原单、挂单、成交、持仓与残差，归档证据 | NOT_RUN |
-
-| 模式 | 现货 / 合约 | 单次结果 | 短循环结果 |
-| --- | --- | --- | --- |
-| CONCURRENT（并发） | Bitget / OKX | D02-1 NOT_RUN | D05-1 NOT_RUN |
-| SPOT_FIRST（现货先） | Bitget / OKX | D02-2 NOT_RUN | D05-2 NOT_RUN |
-| CONTRACT_FIRST（合约先） | Bitget / OKX | D02-3 NOT_RUN | D05-3 NOT_RUN |
-| CONCURRENT（并发） | OKX / Bitget | D02-4 NOT_RUN | D05-4 NOT_RUN |
-| SPOT_FIRST（现货先） | OKX / Bitget | D02-5 NOT_RUN | D05-5 NOT_RUN |
-| CONTRACT_FIRST（合约先） | OKX / Bitget | D02-6 NOT_RUN | D05-6 NOT_RUN |
-
-选择高于共同最小数量/金额、满足精度的最小实用量，并确认预算和最大可能持仓；**离线例子的 1 BTC 不是建议下单量**。报价币买入可能合法超额，循环累计/尾轮按实际成交计算。
-
-并发为两笔市价，等量时无需 GTC；顺序为第一腿市价加对侧一笔 GTC。跨所价差可能使 GTC 长期等待，不能改价追单、换单或手改完成。D03 不人为凑部分成交，确定性故障见离线报告；D04 仅重启已完成任务不算通过。
-
-完整放行需要必需能力、D01、六例 D02、至少一次 D04、六组短循环及一组十轮、D06 全部 PASS；O01–O15 证据齐备、全仓测试通过、全部差异可解释。D03 未自然发生须明示 NOT_RUN。结论只覆盖记录版本、市场、账户模式和场景，不扩大到正式资金保证。
-
-</details>
-
-<details>
-<summary>核账记录与风险专项：保存证据时展开</summary>
-
-每例比较三方：应用任务及完整对账报告、本地订单与提交事实、两家模拟 UI 成交。只保存脱敏白名单字段，不保存凭证、签名头/URL 或完整私有请求响应。
-
-| 记录 | 要填写的内容 |
+| JSON 字段 | 填写方式 |
 | --- | --- |
-| 身份与基线 | 案例、操作员、UTC 起止、commit、Node/CCXT 版本、环境、别名、专用库标识；初始余额/持仓/挂单 |
-| 输入与原 ID | 模式、两所角色、交易对、目标/有效基础币量、预算、价格、精度、contractSize；父循环/轮次/子任务及 client/exchange ID |
-| 提交与成交 | 每角色方向/类型/请求量、提交尝试次数、最终状态、累计毛成交、合约张数、GTC 成交；查询次数另列 |
-| 独立核账 | S=现货累计基础币；C=合约累计张数×绑定 contractSize；S-C 须精确零，包含原 GTC、不重复累计快照 |
-| 费用与恢复 | 手续费币种/数量、余额及持仓净变化、已有仓位/资金费/人工差异；检查点、重启前后 ID、前后轮可靠顺序 |
-| 判定与收尾 | 三方证据路径、预期/实际差异、PASS/FAIL/BLOCKED/NOT_RUN；未决单/敞口、操作员处置、重核及库/日志归档 |
+| `symbol` | 两家共同支持的 `BASE/USDT` |
+| `baseQuantity` | 每种单次组合请求的基础币量，正十进制字符串 |
+| `shortLoop` | `batchBaseQuantity` 为每轮量；`totalBaseQuantity` 为其 2–3 倍 |
+| `tenLoop` | 总量为单轮量的 10 倍；`spotExchangeId` 选 `bitget` 或 `okx`，模式为并发 |
+| `pollMs` | 查询间隔，正整数毫秒 |
+| `caseTimeoutMs` / `suiteTimeoutMs` | 单例/全套时限，毫秒 |
+| `shutdownTimeoutMs` | 启动、IPC 和停机等待时限，毫秒；超时会取强制退出证据并判未通过 |
+| `port` | 独立端口，不能为 3000；不要同时启动其他服务占用它 |
+| `outputDirectory` | 报告与新库的绝对目录；不要填业务数据目录 |
 
-`closed` 可能只成交部分量；不用委托量、舍入或容差替代事实。例：S=1、合约600张×0.001=0.6，原GTC400张成100张后 C=0.7、残差0.3；仍等原400张，不另补300张。反向残差只补现货0.4。HEDGED 按毛成交配平：现货毛成交1、费用0.001 BTC 时净到账0.999，差异另记。
+市价预计预算不是成交金额硬上限；Bitget 现货按报价币预算买入时，实际基础币可能超过请求量。循环按实际成交累计，实际不足或超过规定轮数会判未通过。
 
-UI 只有一条订单不能证明只发送一次，还须核对本地提交事实和离线账本。未知差异保持 BLOCKED；人工交易单列，不计为系统自动成功。人工处置后，系统不会自动核验原持久授权是否仍适合继续。
+</details>
 
-风险专项需显式设置 `TRADING_POSITION_RISK_ENABLED=true`，仅使用 demo 来源与别名；只核对正常字段、单位和页面，不提高杠杆或耗尽保证金制造强平/ADL。缺字段不能当零风险；Bitget 全仓不启用账户级 crossedRiskRate 数值报警，OKX 共享保证金池不复制为逐交易对独立风险。边界、过期和缺口由离线数据验证。
+<details>
+<summary>报告文件与核账口径</summary>
 
-外部通知在 demo 强制关闭；真实通知可达性须另行明确授权、在专用测试群验收。风险字段能力与真实通知目前均为 NOT_RUN，对冲通过不能代替专项通过。
+每轮目录包含 `manifest.json`（版本、参数和账户别名）、`report.md` / `report.json`、`events.jsonl`（预检、原 ID、查询、独立核账及退出证据）、`submissions.jsonl`（最终发送前 POST 白名单事实）、`demo.sqlite`（仅本轮数据库）。均不包含凭证或签名。
+
+程序读取原始订单与所有成交页，独立计算现货毛成交 S 和合约基础币成交 C，要求 S−C 精确为 0。手续费、资金费、现金与持仓净变化另外核对；不把未实现盈亏或可用保证金当作现金流。缺证据即阻断，发送前事实不代表交易所已经收到。
+
+三模式为并发、合约先、现货先；每种模式各覆盖 Bitget 现货/OKX 合约和 OKX 现货/Bitget 合约。原 GTC 只允许一笔，挂着就等原单；未知提交不能重新创建任务。十轮案例核对全部子任务，前一轮可靠完成后才有下一轮。
+
+依据：[自动化设计](../superpowers/specs/2026-10-18-demo-trading-automated-integration-design.md)、[原离线报告](../superpowers/reports/2026-10-18-demo-trading-offline-verification.md)、[原始字段合同](../references/demo-test-observation-contract.md)。
 
 </details>

@@ -1,0 +1,12 @@
+{
+  "symbol": "ETH/USDT",
+  "baseQuantity": "",
+  "shortLoop": { "totalBaseQuantity": "", "batchBaseQuantity": "" },
+  "tenLoop": { "totalBaseQuantity": "", "batchBaseQuantity": "", "spotExchangeId": "okx" },
+  "pollMs": 250,
+  "caseTimeoutMs": 180000,
+  "suiteTimeoutMs": 3600000,
+  "shutdownTimeoutMs": 30000,
+  "port": 3101,
+  "outputDirectory": "/absolute/path/to/demo-test-reports"
+}

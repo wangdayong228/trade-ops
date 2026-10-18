@@ -105,14 +105,14 @@
 
 **Interfaces:** CLI 只接受绝对配置路径与 `--execute`；每次输出目录通过 exclusive 创建保存 run manifest、JSON/Markdown report、提交事实，成功仅全部必需 PASS；D03 可明确 NOT_RUN。
 
-- [ ] 先写测试：各状态与退出码、report 写失败、错误脱敏、全新目录/库、上轮中断锁阻断新运行；缺执行标记在读取配置/凭证前失败。
+- [x] 先写测试：各状态与退出码、report 写失败、错误脱敏、全新目录/库、上轮中断锁阻断新运行；缺执行标记在读取配置/凭证前失败。
   ```ts
   assert.equal(exitCode([{ id: 'D04', status: 'NOT_RUN', required: true }]), 1);
   assert.equal(exitCode([{ id: 'D03', status: 'NOT_RUN', required: false }]), 0);
   ```
-- [ ] 运行 report/CLI 测试确认 RED。
-- [ ] 实现命令接线、atomic 报告和独占账户别名运行标记。失败/中断保留标记及原 ID，成功释放标记并报告保留持仓；不自动清理未知订单。手册正文仅解释两个命令、一次配置、看报告与异常处理；详细字段折叠。样例数量留空并由校验拒绝，避免默认下单量。
-- [ ] 用 env -i 跑缺参数/合成缺配置 smoke（发生在客户端构造前）、fake 全链路报告；提交 `feat(testing): deliver automated demo reports and usage`。
+- [x] 运行 report/CLI 测试确认 RED。
+- [x] 实现命令接线、atomic 报告和独占账户别名运行标记。失败/中断保留标记及原 ID，成功释放标记并报告保留持仓；不自动清理未知订单。手册正文仅解释两个命令、一次配置、看报告与异常处理；详细字段折叠。样例数量留空并由校验拒绝，避免默认下单量。
+- [x] 用 env -i 跑缺参数/合成缺配置 smoke（发生在客户端构造前）、fake 全链路报告；提交 `feat(testing): deliver automated demo reports and usage`。
 
 ## Task 7：完整验证、路径审查与交付
 
