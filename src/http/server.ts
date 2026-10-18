@@ -1451,7 +1451,7 @@ export function buildServer(
 
   registerStatusRoutes(app, dependencies.runtimeStatus);
   registerHedgeMonitoringRoutes(app, dependencies.monitoring);
-  registerPositionRiskRoutes(app,dependencies.monitoringRepository,dependencies.monitoringNowMs,(request,reply,status,error)=>sendHttpError(request,reply,status,operationFailure('read-position-risk',error),{logDetail:true,fullLogMessage:true}));
+  registerPositionRiskRoutes(app,dependencies.monitoringRepository,dependencies.monitoringNowMs,(request,reply,status,error)=>sendHttpError(request,reply,status,operationFailure('read-position-risk',error),{logDetail:true,fullLogMessage:true}),dependencies.secretProvider);
   if (dependencies.hedgeLoops !== undefined) {
     const hedgeLoops = dependencies.hedgeLoops;
     registerHedgeLoopRoutes(app, hedgeLoops, {

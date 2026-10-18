@@ -2,7 +2,7 @@ import type Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import type { RiskObservation, RiskPart, RiskSubject } from '../position-risk/risk-observation.js';
 import { DEFAULT_RISK_POLICY, type RiskPolicy } from '../position-risk/risk-policy.js';
-import { evaluateRisk, type AlertState, type AlertTransition } from '../position-risk/risk-evaluator.js';
+import { compatibleMode, evaluateRisk, type AlertState, type AlertTransition } from '../position-risk/risk-evaluator.js';
 import type { AlertDetail,Page,PageQuery,RiskOverview,SourceAge,ChannelView } from '../monitoring/monitoring-records.js';
 import { RiskQueryError, requireValue, validateRiskAlert, validateRiskObservation } from '../monitoring/monitoring-records.js';
 import type { MonitoringRepository,MonitoringGap } from '../monitoring/monitoring-repository.js';
@@ -33,19 +33,27 @@ export class SqlitePositionRiskRepository implements MonitoringRepository {
   if(alert.sourceKind!=='POSITION_RISK'){const snapshot=alert.strategyId?this.shared.snapshot(alert.strategyId):null;return snapshot?.coverage==='CURRENT'&&this.clock()-Date.parse(snapshot.observedAt)<30000;}
   const risk=validateRiskAlert(alert.evidence);if(risk.ruleId==='COVERAGE')return this.enabled&&this.verifiedCoverage.has(risk.businessKey);
   const snapshot=this.snapshot(risk.exchangeId,risk.accountAlias)?.observation;
-  if(!this.enabled||!snapshot||!this.refreshed.has(keyFor(snapshot))||risk.evidence.currentValidity!=='CURRENT'||snapshot.accountMode===null)return false;
+  if(!this.enabled||!snapshot||!this.refreshed.has(keyFor(snapshot))||!compatibleMode(risk,snapshot))return false;
+  const dependency=risk.exchangeId==='bitget'?'pools':'settings';
+  if(snapshot.sourceStates.find(s=>s.part===dependency)?.state!=='VALID'||!this.sourceFresh(snapshot,dependency))return false;
   const subject=snapshot.subjects.find(s=>s.key===risk.subjectKey),metric=subject?.metrics.find(m=>m.ruleId===risk.ruleId);
-  if(!metric||metric.state!=='VALID'||this.clock()<metric.requestFinishedAtMs||this.clock()-metric.requestFinishedAtMs>=30000)return false;
-  // Object validity belongs to this metric. A failure of another metric or position
-  // does not invalidate it; account identity and its own source must remain fresh.
-  const parts:RiskPart[]=[metricPart(risk),risk.exchangeId==='bitget'?'pools':'settings'];
-  return parts.every(part=>{
-   const state=snapshot.sourceStates.find(s=>s.part===part);
-   const age=this.ages.get(JSON.stringify([risk.exchangeId,risk.accountAlias,part]));
-   return !!state&&state.lastSuccessAtMs!==null&&this.clock()>=state.lastSuccessAtMs&&this.clock()-state.lastSuccessAtMs<30000&&(!age||!age.awaitingRefresh&&age.ageMs!==null&&age.ageMs<30000)
-    &&(part!=='settings'&&part!=='pools'||state.state==='VALID');
-  });
+  // An ended instance needs current proof of its specific ending, rather than
+  // requiring the metric or position whose absence legitimately ended it.
+  if(!risk.active&&risk.endReason==='POSITION_ABSENT')return risk.subjectScope==='POSITION'&&snapshot.completePositions&&!subject&&this.sourceFresh(snapshot,'positions',true);
+  const noEstimate=!risk.active&&risk.endReason==='NO_ESTIMATED_LIQUIDATION';
+  if(noEstimate&&(risk.exchangeId!=='bitget'||risk.ruleId!=='LIQUIDATION'))return false;
+  if(!noEstimate&&risk.evidence.currentValidity!=='CURRENT')return false;
+  return !!metric&&metric.state===(noEstimate?'NOT_APPLICABLE':'VALID')&&this.clock()>=metric.requestFinishedAtMs&&this.clock()-metric.requestFinishedAtMs<30000&&this.sourceFresh(snapshot,metricPart(risk),true);
  }
+ private sourceFresh(snapshot:RiskObservation,part:RiskPart,response=false):boolean {
+  const state=snapshot.sourceStates.find(s=>s.part===part);
+  const age=this.ages.get(JSON.stringify([snapshot.exchangeId,snapshot.accountAlias,part]));
+  if(!state||state.lastSuccessAtMs===null||this.clock()<state.lastSuccessAtMs||this.clock()-state.lastSuccessAtMs>=30000)return false;
+  if(!age)return true;
+  if(response&&age.responseAgeMs!==undefined)return age.responseAgeMs!==null&&age.responseAgeMs<30000;
+  return !age.awaitingRefresh&&age.ageMs!==null&&age.ageMs<30000;
+ }
+
  setChannelHealth(provider:()=>ChannelView['state']):void {this.channelHealth=provider;}
  applyObservation(input:RiskObservation,policy:RiskPolicy,gap?:MonitoringGap):void {
   const o=validateRiskObservation(input),accountKey=keyFor(o);
@@ -89,12 +97,22 @@ export class SqlitePositionRiskRepository implements MonitoringRepository {
   this.database.transaction(()=>{
    for(const age of ages){
     requireValue(age.ageMs===null||Number.isFinite(age.ageMs)&&age.ageMs>=0,'sourceAge.ageMs','非负单调时间/null',age.ageMs);
+    requireValue(age.responseAgeMs===undefined||age.responseAgeMs===null||Number.isFinite(age.responseAgeMs)&&age.responseAgeMs>=0,'sourceAge.responseAgeMs','非负单调时间/null/未提供',age.responseAgeMs);
     if(!this.enabled||age.ageMs===null||age.ageMs<30000)continue;
     const previous=this.riskAlerts().filter(a=>a.active&&a.exchangeId===age.exchangeId&&a.accountAlias===age.accountAlias);
     const old=previous.find(a=>a.businessKey===coverageKey(age.exchangeId,age.accountAlias,age.part));
     this.saveTransition(this.coverageTransition(age.exchangeId,age.accountAlias,age.part,nowMs,old?.lastGeneration??0,age.ageMs>=120000?'CRITICAL':'WARNING',
      `${age.awaitingRefresh?'待首次可信刷新':'可信数据已过期'}；单调时间间隔 ${age.ageMs}ms`,old,age.ageMs));
+    const snapshot=this.snapshot(age.exchangeId,age.accountAlias)?.observation;
+    const finished=snapshot?.sourceStates.find(s=>s.part===age.part)?.lastSuccessAtMs;
+    const responseFresh=age.responseAgeMs!==undefined&&age.responseAgeMs!==null&&age.responseAgeMs<30000&&finished!==undefined&&finished!==null&&nowMs>=finished&&nowMs-finished<30000;
     for(const state of previous.filter(a=>a.ruleId!=='COVERAGE'&&(age.part==='settings'||age.exchangeId==='bitget'&&age.part==='pools'||metricPart(a)===age.part)&&a.evidence.currentValidity!=='STALE')){
+     const dependency=age.part==='settings'||age.exchangeId==='bitget'&&age.part==='pools';
+     const metric=snapshot?.subjects.find(s=>s.key===state.subjectKey)?.metrics.find(m=>m.ruleId===state.ruleId);
+     const metricFresh=metric&&(metric.state==='VALID'||metric.state==='NOT_APPLICABLE')&&nowMs>=metric.requestFinishedAtMs&&nowMs-metric.requestFinishedAtMs<30000;
+     const absent=age.part==='positions'&&state.recoveryTarget==='POSITION_ABSENT'&&snapshot?.completePositions&&state.lastGeneration===snapshot.generation&&compatibleMode(state,snapshot);
+     // A source completeness gap must not erase fresh metric or ending samples.
+     if(!dependency&&responseFresh&&(metricFresh||absent))continue;
      this.saveTransition({businessKey:state.businessKey,kind:'UPDATE',state:{...state,revision:state.revision+1,recoveryCount:0,recoveryTarget:null,evidence:{...state.evidence,currentValidity:'STALE'}},endReason:null});
     }
    }

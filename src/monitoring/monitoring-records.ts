@@ -5,7 +5,13 @@ import type { RiskPolicy } from '../position-risk/risk-policy.js';
 import { decimalText, record, RISK_RULES } from '../position-risk/risk-observation.js';
 export interface PageQuery { accountAlias?:string;active?:boolean;cursor?:string;notificationCursor?:string;limit:number }
 export interface Page<T> {items:readonly T[];nextCursor:string|null}
-export interface SourceAge {exchangeId:RiskExchangeId;accountAlias:string;part:RiskPart;ageMs:number|null;awaitingRefresh:boolean}
+export interface SourceAge {
+ exchangeId:RiskExchangeId;accountAlias:string;part:RiskPart;
+ /** Time since the last fully valid source result; controls completeness gaps. */
+ ageMs:number|null;awaitingRefresh:boolean;
+ /** Parsed response age for individually valid metrics; null means never received. */
+ responseAgeMs?:number|null;
+}
 export interface ChannelView {
  state:'NOT_CONFIGURED'|'READY'|'COOLING_DOWN'|'BLOCKED'|'STORAGE_UNAVAILABLE';pendingCount:number;retryUnknownCount:number;
  historicalUnknownCount:number;lastAcceptedAtMs:number|null;oldestPendingAtMs:number|null;nextAttemptAtMs:number|null;

@@ -1,16 +1,17 @@
 import type { FastifyInstance,FastifyReply,FastifyRequest } from 'fastify';
 import type { MonitoringRepository } from '../monitoring/monitoring-repository.js';
 import type { PageQuery } from '../monitoring/monitoring-records.js';
+import { publicMonitoringEvidence } from '../monitoring/hedge-monitoring-read-model.js';
 import { RiskQueryError } from '../monitoring/monitoring-records.js';
 type SendError=(request:FastifyRequest,reply:FastifyReply,status:number,error:unknown)=>unknown;
-export function registerPositionRiskRoutes(app:FastifyInstance,repository:MonitoringRepository|undefined,nowMs:()=>number=Date.now,sendError?:SendError):void {
+export function registerPositionRiskRoutes(app:FastifyInstance,repository:MonitoringRepository|undefined,nowMs:()=>number=Date.now,sendError?:SendError,secretProvider:()=>readonly string[]=()=>[]):void {
  const read=(operation:(request:FastifyRequest,query:PageQuery)=>unknown)=>async(request:FastifyRequest,reply:FastifyReply)=>{
   try {
    const query=parseQuery(request.query);
    if(!repository)throw new Error('持仓风险存储不可用：本次服务未装配监控仓储');
    const result=operation(request,query);
    if(result===null)return reply.code(404).send({message:'报警不存在',id:(request.params as {id:string}).id});
-   return result;
+   return publicMonitoringEvidence(result,secretProvider());
   }catch(error){
    const status=error instanceof RiskQueryError?400:503;
    if(sendError)return sendError(request,reply,status,error);

@@ -60,7 +60,7 @@ export function evaluateRisk(previous: readonly AlertState[], observation: RiskO
   return transitions;
 }
 
-function compatibleMode(old:AlertState,observation:RiskObservation):boolean {
+export function compatibleMode(old:AlertState,observation:RiskObservation):boolean {
   return observation.accountMode !== null && (old.evidence.accountMode === observation.accountMode || observation.exchangeId==='bitget' && observation.accountMode==='single/empty' && typeof old.evidence.accountMode==='string' && old.evidence.accountMode.startsWith('single/'));
 }
 

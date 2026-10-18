@@ -12,6 +12,7 @@ export class PositionRiskMonitor {
  private readonly rounds=new Map<string,Promise<void>>();
  private readonly inFlight=new Map<string,InFlight>();
  private readonly successes=new Map<string,number>();
+ private readonly responses=new Map<string,number>();
  private readonly blocked=new Map<string,string>();
  private readonly generations=new Map<string,number>();
  private readonly gaps=new Map<string,{beganAtMs:number;beganMonoMs:number;evidence:unknown}>();
@@ -40,8 +41,13 @@ export class PositionRiskMonitor {
     beganAtMs:gap.beganAtMs,endedAtMs:this.clock.wallMs(),elapsedMs:this.clock.monoMs()-gap.beganMonoMs,evidence:gap.evidence
    }:undefined);
    this.gaps.delete(source.accountAlias);
-   // Only current, validated source results renew monotonic freshness.
-   for(const state of observation.sourceStates)if(state.state==='VALID'&&completed.has(state.part))this.successes.set(sourceKey(source,state.part),completed.get(state.part)!);
+   // Completeness and per-metric response freshness are independent. Only renew
+   // either clock after normalization and persistence have both succeeded.
+   for(const state of observation.sourceStates){
+    const finished=completed.get(state.part);if(finished===undefined)continue;
+    if(state.lastSuccessAtMs!==null)this.responses.set(sourceKey(source,state.part),finished);
+    if(state.state==='VALID')this.successes.set(sourceKey(source,state.part),finished);
+   }
    this.fault=this.gaps.size?[...this.gaps.values()][0]!.evidence:null;
   }catch(error){this.rememberGap(source.accountAlias,error);}
  }
@@ -82,7 +88,8 @@ export class PositionRiskMonitor {
  }
  scanCoverage():void {
   try{const now=this.clock.monoMs();this.options.repository.applyCoverageTick(this.clock.wallMs(),this.options.sources.flatMap(source=>(source.exchangeId==='okx'?['settings','positions','pools']as const:['positions','pools','adl']as const).map(part=>{
-   const last=this.successes.get(sourceKey(source,part));return {exchangeId:source.exchangeId,accountAlias:source.accountAlias,part,ageMs:now-(last??this.startedAt),awaitingRefresh:last===undefined};
+   const key=sourceKey(source,part),last=this.successes.get(key),response=this.responses.get(key);
+   return {exchangeId:source.exchangeId,accountAlias:source.accountAlias,part,ageMs:now-(last??this.startedAt),awaitingRefresh:last===undefined,responseAgeMs:response===undefined?null:now-response};
   })));}catch(error){for(const source of this.options.sources)this.rememberGap(source.accountAlias,error);}
  }
  start():void {
