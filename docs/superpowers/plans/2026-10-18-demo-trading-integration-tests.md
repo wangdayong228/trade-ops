@@ -102,11 +102,11 @@ export function bindFreshDemoDatabase(db: Database.Database, identity: RuntimeId
 
 规则：demo 仅接受完全空白的新库或匹配的 demo 绑定库；非空但无绑定的库一律拒绝，不从“没有订单”猜测它安全。production 可继续使用原无绑定库；只要存在 demo 绑定即拒绝。损坏、未知版本、账户别名不符及读取失败均拒绝，不自动修复或重新绑定。初次绑定事务失败即停止启动；留下无绑定非空库时保留诊断，不自动认领，操作员另建空测试库并保留故障文件。
 
-- [ ] 用临时库覆盖新库、匹配重启、两种环境互换、单个别名改变、非空无绑定旧库、同名异常对象、绑定缺/多行、版本/字段异常及 SQLite 读写失败。
-- [ ] 用合成旧 v6 库验证：demo 拒绝前业务行/版本/订单事件不变；production 原迁移与业务校验仍成立。新 demo 库初始化后可通过原仓储全部 schema 校验。
-- [ ] 实施检查与初次绑定事务；失败包含环境/非秘密别名的期望和实际、具体存储原因，不用通用“启动失败”覆盖它。
-- [ ] `npm run build`；`node --test dist/tests/storage/sqlite-runtime-binding.test.js dist/tests/storage/position-risk-main-integration.test.js`，预期 exit 0、fail 0。
-- [ ] 提交 `feat(storage): bind demo databases to runtime identity`；审查环境拒绝发生在恢复/交易所访问之前。
+- [x] 用临时库覆盖新库、匹配重启、两种环境互换、单个别名改变、非空无绑定旧库、同名异常对象、绑定缺/多行、版本/字段异常及 SQLite 读写失败。
+- [x] 用合成旧 v6 库验证：demo 拒绝前业务行/版本/订单事件不变；production 原迁移与业务校验仍成立。新 demo 库初始化后可通过原仓储全部 schema 校验。
+- [x] 实施检查与初次绑定事务；失败包含环境/非秘密别名的期望和实际、具体存储原因，不用通用“启动失败”覆盖它。
+- [x] `npm run build`；`node --test dist/tests/storage/sqlite-runtime-binding.test.js dist/tests/storage/position-risk-main-integration.test.js`，预期 exit 0、fail 0。
+- [x] 提交 `feat(storage): bind demo databases to runtime identity`；审查环境拒绝发生在恢复/交易所访问之前。
 
 ## Task 3：统一 CCXT 模拟语义与最终请求检查
 
