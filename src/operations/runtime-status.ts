@@ -5,7 +5,7 @@ import type { FundingExchangeId } from '../funding-rates/funding-rate-record.js'
 import type { FundingRateRepository } from '../storage/funding-rate-repository.js';
 
 type ServicePhase = 'STARTING' | 'RUNNING' | 'STOPPING' | 'STOPPED';
-type FundingStatus = 'NOT_STARTED' | 'RUNNING' | 'STOPPED' | 'FAILED';
+type FundingStatus = 'DISABLED' | 'NOT_STARTED' | 'RUNNING' | 'STOPPED' | 'FAILED';
 
 interface DiscoveryStatus {
   readonly status: 'NEVER' | 'SUCCEEDED' | 'INCOMPLETE';
@@ -17,6 +17,7 @@ interface DiscoveryStatus {
 }
 
 interface RuntimeStatusOptions {
+  readonly fundingEnabled?: boolean;
   readonly repository: Pick<FundingRateRepository, 'listMarketStates'>;
   readonly checkDatabase: () => void;
   readonly nowMs: () => number;
@@ -41,7 +42,9 @@ export class RuntimeStatus implements FundingRateEventSink {
     bitget: emptyDiscovery(), okx: emptyDiscovery()
   };
 
-  constructor(private readonly options: RuntimeStatusOptions) {}
+  constructor(private readonly options: RuntimeStatusOptions) {
+    if (options.fundingEnabled === false) this.fundingStatus = 'DISABLED';
+  }
 
   setPhase(phase: ServicePhase): void {
     if (phase === 'RUNNING' && this.startedAtMs === null) {
@@ -51,6 +54,7 @@ export class RuntimeStatus implements FundingRateEventSink {
   }
 
   record(event: Readonly<FundingRateEvent>): void {
+    if (this.fundingStatus === 'DISABLED') return;
     switch (event.event) {
       case 'funding_sync_started':
         if (this.lastFatal === null) this.fundingStatus = 'RUNNING';

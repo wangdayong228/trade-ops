@@ -1,3 +1,5 @@
+import { readRuntimeIdentity, readExchangeEnvironment, resolveDemoRuntimeEnvironment, type RuntimeIdentity } from './config/exchange-environment.js';
+import { checkRuntimeBinding, bindFreshDemoDatabase } from './storage/sqlite-runtime-binding.js';
 import { readPositionRiskConfig } from './config/position-risk-config.js';
 import { DEFAULT_RISK_POLICY } from './position-risk/risk-policy.js';
 import { createCcxtRiskSources } from './position-risk/ccxt-risk-source-factory.js';
@@ -82,6 +84,7 @@ export type ConfiguredExchangeId = 'bitget' | 'okx';
 export type Clock = () => Date;
 
 export interface RuntimeConfig {
+  readonly identity: RuntimeIdentity;
   readonly exchangeIds: readonly ConfiguredExchangeId[];
   readonly credentials: ReadonlyMap<ConfiguredExchangeId, ExchangeCredentials>;
   readonly fundingRateSyncIntervalMs: number;
@@ -176,6 +179,7 @@ export interface RunnableComposition {
   readonly hedgeLoopService?: Pick<HedgeLoopService, 'beginShutdown' | 'stop'>;
   readonly runtimeStatus?: Pick<RuntimeStatus, 'setPhase'>;
   readonly config: {
+    readonly identity?: RuntimeIdentity;
     readonly host: '127.0.0.1' | '::1';
     readonly port: number;
     readonly databasePath?: string;
@@ -339,9 +343,14 @@ export function resolveRuntimeEnvironment(
   load: typeof loadEnvironmentFile = loadEnvironmentFile
 ): ResolvedRuntimeEnvironment {
   if (explicitEnv !== undefined) {
-    return { env: explicitEnv, fileStatus: 'skipped' };
+    return { env: readExchangeEnvironment(explicitEnv) === 'demo' ? resolveDemoRuntimeEnvironment(explicitEnv) : explicitEnv, fileStatus: 'skipped' };
   }
+  const rejectDemo = (): void => {
+    if (readExchangeEnvironment(process.env) === 'demo') invalidConfiguration('TRADING_ENVIRONMENT', 'demo', 'production entrypoint requires production; use npm run start:demo');
+  };
+  rejectDemo();
   const fileStatus = load({ processEnv: process.env });
+  rejectDemo();
   return { env: process.env, fileStatus };
 }
 
@@ -446,6 +455,8 @@ function canonicalPort(raw: string | undefined): number {
 export function loadRuntimeConfig(
   env: NodeJS.ProcessEnv = process.env
 ): RuntimeConfig {
+  const identity = readRuntimeIdentity(env);
+  if (identity.environment === 'demo') env = resolveDemoRuntimeEnvironment(env);
   const configuredFundingRateSyncIntervalMs = fundingRateSyncIntervalMs(
     env.FUNDING_RATE_SYNC_INTERVAL_MS
   );
@@ -458,6 +469,7 @@ export function loadRuntimeConfig(
     credentials.set(exchangeId, loadExchangeCredentials(exchangeId, env));
   }
   return {
+    identity,
     exchangeIds: configuredExchangeIds,
     credentials,
     fundingRateSyncIntervalMs: configuredFundingRateSyncIntervalMs,
@@ -532,7 +544,8 @@ function closeDatabaseAfterConstructionFailure(
 export function composeService(
   options: ComposeServiceOptions = {}
 ): ServiceComposition {
-  const env = options.env ?? process.env;
+  const suppliedEnv = options.env ?? process.env;
+  const env = readExchangeEnvironment(suppliedEnv) === 'demo' ? resolveDemoRuntimeEnvironment(suppliedEnv) : suppliedEnv;
   const config = loadRuntimeConfig(env);
   runStartupBoundary(() => mkdirSync(dirname(resolve(config.databasePath)), {
     recursive: true,
@@ -566,6 +579,7 @@ export function composeService(
         expected: 'exclusive SQLite process ownership'
       }
     );
+    const binding = checkRuntimeBinding(database, config.identity);
     const clock = options.clock ?? (() => new Date());
     const repository = runStartupBoundary(
       () => new SqliteStrategyRepository(database, clock),
@@ -594,48 +608,54 @@ export function composeService(
       }
     );
 
+    if (binding === 'fresh-demo') bindFreshDemoDatabase(database, config.identity);
     const runtimeStatus = new RuntimeStatus({
+      fundingEnabled: config.identity.environment !== 'demo',
       repository: fundingRateRepository,
       checkDatabase: () => { database.prepare('SELECT 1').get(); },
       nowMs: options.fundingRateNowMs ?? Date.now,
       intervalMs: config.fundingRateSyncIntervalMs,
       secretProvider: () => configuredSecretValues(env)
     });
-    const fundingRateSourceFactory = options.fundingRateSourceFactory
-      ?? createCcxtFundingRateSources;
-    const [bitgetSource, okxSource] = runStartupBoundary(
-      () => fundingRateSourceFactory(),
-      componentContext('funding-rate-sources', 'constructed')
-    );
-    const fundingRateEvents = runStartupBoundary(
-      () => options.fundingRateEvents
-        ?? (options.loggerInstance === undefined
-          ? NOOP_FUNDING_RATE_EVENT_SINK
-          : new PinoFundingRateEventSink(
-              options.loggerInstance,
-              () => configuredSecretValues(env)
-            )),
-      componentContext('funding-rate-events', 'constructed')
-    );
-    const fundingRateSyncFactory = options.fundingRateSyncFactory
-      ?? defaultFundingRateSyncFactory;
-    const fundingRateSync = runStartupBoundary(
-      () => fundingRateSyncFactory({
-        bitgetSource,
-        okxSource,
-        repository: fundingRateRepository,
-        events: {
-          record(event): void {
-            nonThrowingLogCall(() => runtimeStatus.record(event));
-            nonThrowingLogCall(() => fundingRateEvents.record(event));
-          }
-        },
-        intervalMs: config.fundingRateSyncIntervalMs,
-        nowMs: options.fundingRateNowMs ?? Date.now,
-        sleep: options.fundingRateSleep ?? defaultFundingRateSleep
-      }),
-      componentContext('funding-rate-sync', 'constructed')
-    );
+    const fundingRateSync: FundingRateSyncLifecycle = config.identity.environment === 'demo'
+      ? { start() {}, async stop() {} }
+      : (() => {
+        const fundingRateSourceFactory = options.fundingRateSourceFactory
+          ?? createCcxtFundingRateSources;
+        const [bitgetSource, okxSource] = runStartupBoundary(
+          () => fundingRateSourceFactory(),
+          componentContext('funding-rate-sources', 'constructed')
+        );
+        const fundingRateEvents = runStartupBoundary(
+          () => options.fundingRateEvents
+            ?? (options.loggerInstance === undefined
+              ? NOOP_FUNDING_RATE_EVENT_SINK
+              : new PinoFundingRateEventSink(
+                  options.loggerInstance,
+                  () => configuredSecretValues(env)
+                )),
+          componentContext('funding-rate-events', 'constructed')
+        );
+        const fundingRateSyncFactory = options.fundingRateSyncFactory
+          ?? defaultFundingRateSyncFactory;
+        return runStartupBoundary(
+          () => fundingRateSyncFactory({
+            bitgetSource,
+            okxSource,
+            repository: fundingRateRepository,
+            events: {
+              record(event): void {
+                nonThrowingLogCall(() => runtimeStatus.record(event));
+                nonThrowingLogCall(() => fundingRateEvents.record(event));
+              }
+            },
+            intervalMs: config.fundingRateSyncIntervalMs,
+            nowMs: options.fundingRateNowMs ?? Date.now,
+            sleep: options.fundingRateSleep ?? defaultFundingRateSleep
+          }),
+          componentContext('funding-rate-sync', 'constructed')
+        );
+    })();
 
     const gatewayFactory = options.gatewayFactory ?? defaultGatewayFactory;
     const gateways = new Map<string, ExchangeGateway>();
@@ -688,9 +708,11 @@ export function composeService(
         monotonicMs:()=>performance.now(),
         atAllOnCritical:dingtalkConfig.status==='READY'&&dingtalkConfig.atAllOnCritical,
         onFault:evidence=>operationalLog?.warn('hedge_monitoring_degraded',{evidence})}),componentContext('hedge-monitoring','constructed'));
-    const risk=composeRiskMonitoring(options,database,env,config.exchangeIds,operationalLog,monitoringStore,dingtalkConfig.status==='READY'&&dingtalkConfig.atAllOnCritical);
+    const risk=composeRiskMonitoring(options,database,env,config.exchangeIds.map(id=>config.identity.accountAliases[id]),operationalLog,monitoringStore,dingtalkConfig.status==='READY'&&dingtalkConfig.atAllOnCritical);
     let lastChannelHealth='';
-    const notificationDispatcher=runStartupBoundary(()=>{
+    const notificationDispatcher:NotificationLifecycle=config.identity.environment==='demo'
+      ? {start(){},async stop(){},health(){return {status:'DISABLED',reason:'模拟验收关闭外部通知'};}}
+      : runStartupBoundary(()=>{
       const notificationClock=options.riskClock??{...SYSTEM_RISK_CLOCK,wallMs:()=>clock().getTime()};
       const sender=new DingtalkClient({config:dingtalkConfig,fetch:options.dingtalkFetch??globalThis.fetch,nowMs:notificationClock.wallMs,secretProvider:()=>configuredSecretValues(env)});
       const dispatcherOptions:DispatcherOptions={store:monitoringStore,sender:options.notificationSender??sender,nowMs:notificationClock.wallMs,monotonicMs:notificationClock.monoMs,random:options.notificationRandom??Math.random,configured:dingtalkConfig.status,
@@ -765,6 +787,7 @@ export function composeService(
     const server = runStartupBoundary(
       () => buildServer({
         runtimeStatus,
+        runtimeEnvironment: Object.freeze({ ...config.identity, fundingRateSyncEnabled: config.identity.environment !== 'demo', externalNotificationsEnabled: config.identity.environment !== 'demo' && dingtalkConfig.status === 'READY' }),
         monitoring:hedgeMonitoring,
         ...(risk.repository?{monitoringRepository:risk.repository}:{}),
         monitoringNowMs:options.riskClock?.wallMs??(()=>clock().getTime()),
@@ -856,6 +879,7 @@ export async function startService<T extends RunnableComposition>(
   const listen = options.listen ?? defaultListen;
   const operationalLog = nonThrowingOperationalLog(options.operationalLog);
   const runtimeFields: Readonly<OperationalFields> = {
+    ...(composition.config.identity === undefined ? {} : composition.config.identity),
     host: composition.config.host,
     port: composition.config.port,
     ...(composition.config.databasePath === undefined

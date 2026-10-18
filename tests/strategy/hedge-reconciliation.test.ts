@@ -3226,3 +3226,14 @@ test('precision-limit evidence does not claim a canonical-width failure', async 
   assert.equal(f.repository.getStrategy(f.strategyId).state, 'EXECUTING');
   assertNoTradingSideEffects(f);
 });
+
+
+test('authorizes a residual above minimum notional without enlarging or rounding its amount', async t => {
+ const f=decisionFixture(t,'CONCURRENT',undefined,'0.011');
+ const market=f.contract.markets.get(`swap:${SYMBOL}`)!;
+ f.contract.markets.set(`swap:${SYMBOL}`,{...market,minQuoteNotional:'10'});
+ seedClosedConcurrentMarkets(f,{requested:'0.011',spotFill:'0.011',spotRemaining:'0',spotAverage:'1000',contractFill:'0',contractRemaining:'0.011',contractAverage:null});
+ const result=await f.reconciliation.run(f.strategyId);
+ assert.deepEqual(result,{kind:'need_gtc',role:'CONTRACT_HEDGE_GTC',baseQuantity:'0.011',referencePrice:'1000'});
+ assertNoTradingSideEffects(f);
+});

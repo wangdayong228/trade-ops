@@ -29,6 +29,12 @@ export const LOGGER_REDACT_PATHS: readonly string[] = [
 ];
 
 const CREDENTIAL_KEYS = [
+  'TRADING_DEMO_BITGET_API_KEY',
+  'TRADING_DEMO_BITGET_SECRET',
+  'TRADING_DEMO_BITGET_PASSWORD',
+  'TRADING_DEMO_OKX_API_KEY',
+  'TRADING_DEMO_OKX_SECRET',
+  'TRADING_DEMO_OKX_PASSWORD',
   'TRADING_BITGET_API_KEY',
   'TRADING_BITGET_SECRET',
   'TRADING_BITGET_PASSWORD',
@@ -42,6 +48,8 @@ const CREDENTIAL_KEYS = [
 export interface SafeError extends ErrorEvidence {}
 
 export interface OperationalFields {
+  readonly environment?: string;
+  readonly accountAliases?: Readonly<Record<string, string>>;
   readonly phase?: string;
   readonly host?: string;
   readonly port?: number;
@@ -137,6 +145,8 @@ function operationalFields(
   const output: Record<string, unknown> = {
     event: redactText(event, secrets)
   };
+  if (fields?.environment !== undefined) output.environment = redactText(fields.environment, secrets);
+  if (fields?.accountAliases !== undefined) output.accountAliases = Object.fromEntries(Object.entries(fields.accountAliases).map(([id, alias]) => [id, redactText(alias, secrets)]));
   if (fields?.phase !== undefined) {
     output.phase = redactText(fields.phase, secrets);
   }

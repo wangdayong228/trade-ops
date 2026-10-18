@@ -125,11 +125,18 @@ for (const lost of [false, true]) test(`confirmation ${lost ? 'response lost' : 
 
 test('compatibility entry only redirects the task ID to the same workbench without network access', async () => {
   const html = await readFile('public/hedges.html', 'utf8');
-  assert.match(html, /hedges-redirect.js/); let target = '';
-  runInNewContext(await readFile('public/hedges-redirect.js', 'utf8'), {
-    URLSearchParams, window: { location: { search: '?id=task%2Fexample&unexpected=discard', replace: (url: string) => { target = url; } } }
-  });
+  assert.match(html, /hedges-redirect.js/); let target = '', requests = 0;
+  for (const match of html.matchAll(/<script src="\/([^"?]+)" defer><\/script>/g)) {
+    runInNewContext(await readFile(`public/${match[1]}`, 'utf8'), {
+      URLSearchParams, AbortController, setTimeout, clearTimeout,
+      document: { getElementById: () => ({ textContent: '', dataset: {} }) },
+      fetch: async () => { requests++; throw new Error('compatibility entry must not request data'); },
+      window: { location: { search: '?id=task%2Fexample&unexpected=discard', replace: (url: string) => { target = url; } } }
+    });
+  }
+  await settle();
   assert.equal(target, '/?id=task%2Fexample#task-detail');
+  assert.equal(requests, 0);
 });
 
 

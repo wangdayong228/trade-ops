@@ -55,3 +55,27 @@ test('deadline during shared budget wait cancels before any outbound request',as
  const pending=withCcxtReadContext({generation:1,signal:abort.signal,deadlineMonoMs:5000},()=>transport('https://synthetic.invalid/api/v2/mix/position/all-position',{method:'GET'}));
  const rejected=assert.rejects(pending,/截止/);await clock.advance(5000);await rejected;assert.equal(sends,0);
 });
+
+test('demo validation runs again after the budget wait immediately before transport', async () => {
+ const headers = new Headers({ PAPTRADING: '1' }); let sends = 0;
+ const control = new CcxtRequestControl();
+ control.acquire = async () => { headers.delete('paptrading'); return () => {}; };
+ const send = controlledCcxtFetch({ exchangeId: 'bitget', accountAlias: 'demo-bitget', owner: 'TRADING', environment: 'demo', control,
+  transport: async () => { sends++; return new Response('{}'); } });
+ await assert.rejects(send('https://synthetic.invalid/api/v2/mix/order/place-order', { method: 'POST', headers }), /paptrading/);
+ assert.equal(sends, 0);
+});
+
+test('RISK rejects a POST carried by Request before transport', async()=>{
+ let sends=0;
+ const send=controlledCcxtFetch({...identity,transport:async()=>{sends++;return new Response('{}');}});
+ await assert.rejects(send(new Request('https://synthetic.invalid/api/v2/mix/position/all-position',{method:'POST'})),/GET/);
+ assert.equal(sends,0);
+});
+
+test('RISK method validation runs again after a budget wait',async()=>{
+ let sends=0;const init:RequestInit={method:'GET'};const control=new CcxtRequestControl();
+ control.acquire=async()=>{init.method='POST';return ()=>{};};
+ const send=controlledCcxtFetch({...identity,control,transport:async()=>{sends++;return new Response('{}');}});
+ await assert.rejects(send('https://synthetic.invalid/api/v2/mix/position/all-position',init),/GET/);assert.equal(sends,0);
+});

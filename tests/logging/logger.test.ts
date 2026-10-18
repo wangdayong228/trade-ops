@@ -671,3 +671,19 @@ test('absorbs synchronous and asynchronous warning failures', async () => {
     process.removeListener('unhandledRejection', onUnhandled);
   }
 });
+
+test('production, demo and notification secrets are all removed from operational errors', () => {
+  const env: NodeJS.ProcessEnv = {};
+  for (const prefix of ['TRADING_BITGET', 'TRADING_OKX', 'TRADING_DEMO_BITGET', 'TRADING_DEMO_OKX']) {
+    for (const suffix of ['API_KEY', 'SECRET', 'PASSWORD']) env[`${prefix}_${suffix}`] = `synthetic-${prefix}-${suffix}`;
+  }
+  env.TRADING_DINGTALK_ACCESS_TOKEN = 'synthetic-notification-token';
+  env.TRADING_DINGTALK_SECRET = 'synthetic-notification-signing';
+  const secrets = configuredSecretValues(env);
+  assert.equal(secrets.length, 14);
+  const output: string[] = [];
+  createOperationalLog(createAppLogger(captureDestination(output)), () => secrets)
+    .error('synthetic-failure', new Error(secrets.join(' ')));
+  for (const secret of secrets) assert.equal(output.join('').includes(secret), false);
+  assert.match(output.join(''), /Redacted/);
+});

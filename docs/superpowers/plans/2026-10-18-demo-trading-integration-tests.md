@@ -8,7 +8,7 @@
 
 **技术栈：** Node >=20（验证使用 20.19.4）、项目 TypeScript、node:test、CCXT 固定 4.5.68、better-sqlite3、decimal.js、Fastify、Pino、原生页面；不增加 npm 依赖或官方 SDK。
 
-状态：待批准执行。用户在收到测试设计后要求“继续”，本轮落实为设计确认与实施计划编写。调查基线 `a405f1b`，仅新增/同步文档，尚未执行下面的开发任务。
+状态：用户于 2026-10-18 明确批准 Tasks 1–7 并授权独立 worktree 离线实施；不联网验收、不合并、推送或部署。计划调查基线 `a405f1b`；实施起点 `cc6b788`。
 
 依据：[测试设计](../specs/2026-10-18-demo-trading-integration-test-design.md)、[决策记录](../specs/2026-10-18-demo-trading-integration-test-design-decision-trace.md)、[代码规范](../../standards/code-rules.md)、[代理边界](../../../AGENTS.md)。本文落实设计，不改变既有对账、一次 GTC、串行循环或手续费口径。
 
@@ -43,9 +43,9 @@
 
 ## 执行准备
 
-- [ ] 在新 worktree 中核对 `git status --short`、当前 commit、`node --version`、`npm --version` 和锁定 CCXT 版本；验证命令固定使用 Node 20.19.4，不 rebuild 共享原生依赖。
-- [ ] 用显式 Node 路径运行实施前 `npm test`，保存命令、退出状态和总数；不得把历史全仓结果当作本分支基线，也不运行真实入口做 smoke。
-- [ ] 按职责顺序执行 Tasks 1–7。以下每组测试均先 `npm run build` 再运行编译产物；新增能力记录有效 RED/最终 GREEN，修改后只扩大到必要的相关回归，最终 Task 7 全仓收口。
+- [x] 在新 worktree 中核对 `git status --short`、当前 commit、`node --version`、`npm --version` 和锁定 CCXT 版本；验证命令固定使用 Node 20.19.4，不 rebuild 共享原生依赖。
+- [x] 用显式 Node 路径运行实施前 `npm test`，保存命令、退出状态和总数；不得把历史全仓结果当作本分支基线，也不运行真实入口做 smoke。
+- [x] 按职责顺序执行 Tasks 1–7。以下每组测试均先 `npm run build` 再运行编译产物；新增能力记录有效 RED/最终 GREEN，修改后只扩大到必要的相关回归，最终 Task 7 全仓收口。
 
 ## Task 1：建立环境配置与凭证隔离
 
@@ -72,17 +72,17 @@ export function resolveDemoRuntimeEnvironment(env: NodeJS.ProcessEnv): NodeJS.Pr
 | `TRADING_DEMO_BITGET_API_KEY` / `TRADING_DEMO_BITGET_SECRET` / `TRADING_DEMO_BITGET_PASSWORD` | demo 的 Bitget 专用三项；缺失时绝不回退 `TRADING_BITGET_*` |
 | `TRADING_DEMO_OKX_API_KEY` / `TRADING_DEMO_OKX_SECRET` / `TRADING_DEMO_OKX_PASSWORD` | demo 的 OKX 专用三项；缺失时绝不回退 `TRADING_OKX_*` |
 | `TRADING_DEMO_BITGET_ACCOUNT_ALIAS` / `TRADING_DEMO_OKX_ACCOUNT_ALIAS` | demo 必填、长度 1–64、仅 ASCII 字母/数字/下划线/短横线；production 沿用交易所 ID 作为本地别名 |
-| `TRADING_DATABASE_PATH` / `PORT` | demo 必填；库路径须绝对路径且不得指向默认业务库（包括可解析的路径别名），端口须与默认 3000 分离；普通入口沿用当前规则 |
+| `TRADING_DATABASE_PATH` / `PORT` | demo 必填；库路径须绝对路径、无首尾空白且不得指向默认业务库（包括可解析的路径别名），端口须与默认 3000 分离；普通入口沿用当前规则 |
 | `HOST` / `TRADING_EXCHANGES` | 沿用回环限制和当前两所集合校验 |
 | `TRADING_POSITION_RISK_ENABLED` / `TRADING_POSITION_RISK_CONFIG_PATH` | 只读风险专项沿用配置；默认关闭 |
 
 模拟入口仅复制上表允许项到新的 env 对象；不自动加载任何 dotenv 文件，不复制正式凭证、钉钉、NODE_OPTIONS、代理或其他继承项。业务代码仍从传入 env 获取值，不新增 process.env 隐式回退。账户别名是操作员声明，不是交易所账户认证证明；换成另一账户必须更换别名和新库，不能伪称系统已核实 key 属于哪个账户。
 
-- [ ] 先写测试：两套互不相同的合成凭证同时存在；demo 只取 demo；删掉 demo 一项但保留 production 值仍失败；非法环境在加载凭证前失败；空白密码只报字段状态；模拟入口缺 demo/库路径/端口或非法别名时失败。
-- [ ] 测试白名单输出没有正式凭证/钉钉字段，调用前后源 env 未修改；`configuredSecretValues` 覆盖正式、模拟和通知的全部合成秘密，错误/API/日志不会泄漏新增六项值。
-- [ ] 实施环境解析与命名空间选择；扩展现有脱敏清单，不新增凭证文件读取。已有普通入口的凭证行为继续通过。
-- [ ] 运行 `npm run build` 后执行 `node --test dist/tests/config/exchange-environment.test.js dist/tests/logging/logger.test.js dist/tests/exchanges/ccxt-gateway.test.js`；新增缺失能力先得到预期失败，最终 exit 0、fail 0。编译失败不记为行为 RED。
-- [ ] 提交 `feat(config): isolate demo exchange credentials`；审查重点为无正式回退和秘密输出。
+- [x] 先写测试：两套互不相同的合成凭证同时存在；demo 只取 demo；删掉 demo 一项但保留 production 值仍失败；非法环境在加载凭证前失败；空白密码只报字段状态；模拟入口缺 demo/库路径/端口或非法别名时失败。
+- [x] 测试白名单输出没有正式凭证/钉钉字段，调用前后源 env 未修改；`configuredSecretValues` 覆盖正式、模拟和通知的全部合成秘密，错误/API/日志不会泄漏新增六项值。
+- [x] 实施环境解析与命名空间选择；扩展现有脱敏清单，不新增凭证文件读取。已有普通入口的凭证行为继续通过。
+- [x] 运行 `npm run build` 后执行 `node --test dist/tests/config/exchange-environment.test.js dist/tests/logging/logger.test.js dist/tests/exchanges/ccxt-gateway.test.js`；新增缺失能力先得到预期失败，最终 exit 0、fail 0。编译失败不记为行为 RED。
+- [x] 提交 `feat(config): isolate demo exchange credentials`；审查重点为无正式回退和秘密输出。
 
 ## Task 2：增加数据库恢复前的环境绑定门禁
 
@@ -102,11 +102,11 @@ export function bindFreshDemoDatabase(db: Database.Database, identity: RuntimeId
 
 规则：demo 仅接受完全空白的新库或匹配的 demo 绑定库；非空但无绑定的库一律拒绝，不从“没有订单”猜测它安全。production 可继续使用原无绑定库；只要存在 demo 绑定即拒绝。损坏、未知版本、账户别名不符及读取失败均拒绝，不自动修复或重新绑定。初次绑定事务失败即停止启动；留下无绑定非空库时保留诊断，不自动认领，操作员另建空测试库并保留故障文件。
 
-- [ ] 用临时库覆盖新库、匹配重启、两种环境互换、单个别名改变、非空无绑定旧库、同名异常对象、绑定缺/多行、版本/字段异常及 SQLite 读写失败。
-- [ ] 用合成旧 v6 库验证：demo 拒绝前业务行/版本/订单事件不变；production 原迁移与业务校验仍成立。新 demo 库初始化后可通过原仓储全部 schema 校验。
-- [ ] 实施检查与初次绑定事务；失败包含环境/非秘密别名的期望和实际、具体存储原因，不用通用“启动失败”覆盖它。
-- [ ] `npm run build`；`node --test dist/tests/storage/sqlite-runtime-binding.test.js dist/tests/storage/position-risk-main-integration.test.js`，预期 exit 0、fail 0。
-- [ ] 提交 `feat(storage): bind demo databases to runtime identity`；审查环境拒绝发生在恢复/交易所访问之前。
+- [x] 用临时库覆盖新库、匹配重启、两种环境互换、单个别名改变、非空无绑定旧库、同名异常对象、绑定缺/多行、版本/字段异常及 SQLite 读写失败。
+- [x] 用合成旧 v6 库验证：demo 拒绝前业务行/版本/订单事件不变；production 原迁移与业务校验仍成立。新 demo 库初始化后可通过原仓储全部 schema 校验。
+- [x] 实施检查与初次绑定事务；失败包含环境/非秘密别名的期望和实际、具体存储原因，不用通用“启动失败”覆盖它。
+- [x] `npm run build`；`node --test dist/tests/storage/sqlite-runtime-binding.test.js dist/tests/storage/position-risk-main-integration.test.js`，预期 exit 0、fail 0。
+- [x] 提交 `feat(storage): bind demo databases to runtime identity`；审查环境拒绝发生在恢复/交易所访问之前。
 
 ## Task 3：统一 CCXT 模拟语义与最终请求检查
 
@@ -126,11 +126,11 @@ export function assertCcxtRequestEnvironment(
 
 `controlledCcxtFetch` 的 options 新增可选 `environment: ExchangeEnvironment`，缺失保持 production；在发送 transport 前执行环境检查，保留原预算、超时、取消与 RISK 仅 GET 合同。交易和风险 factory 都传 `RuntimeIdentity` 对应环境/别名，不再各自推断。
 
-- [ ] 拦截真实 CCXT `fetchImplementation`，合成 key/原始响应验证：在首次请求前调用模拟设置；最终私有下单/查单/账户/持仓请求具有 OKX `x-simulated-trading=1` 或 Bitget `PAPTRADING=1`（大小写不敏感）；生产构造不带模拟头。
-- [ ] 在最终 transport 前故意移除/篡改模拟头，断言失败且底层 transport 次数为 0。根据本版本 CCXT 和现有 profile 建立精确的公私路径清单；demo 下未知路径拒绝，公共时间/市场接口按清单允许，不把无模拟撮合的公共行情描述成模拟资金。
-- [ ] 六个风险 raw GET、交易侧按 client ID 与 exchange ID 查询未结/已结订单、两种交易角色与三种模式均经过正确设置；拒绝/超时路径仍保留具体远端证据和秘密过滤。CCXT 内部不得隐藏重发 createOrder，独立捕获最终 POST 次数。
-- [ ] 实施共享 helper 与工厂接线；`productionExchange` 改为能准确表达双环境的内部名称，已有注入 `CcxtExchangeLike` 的 fake 测试不要求伪造 SDK 模拟方法。不复制两套网关或引入官方 SDK。
-- [ ] `npm run build`；`node --test dist/tests/exchanges/ccxt-environment.test.js dist/tests/exchanges/ccxt-request-control.test.js dist/tests/exchanges/ccxt-gateway.test.js dist/tests/position-risk/ccxt-risk-source-factory.test.js`，exit 0、fail 0；提交 `feat(exchange): enforce demo semantics across ccxt clients`。
+- [x] 拦截真实 CCXT `fetchImplementation`，合成 key/原始响应验证：在首次请求前调用模拟设置；最终私有下单/查单/账户/持仓请求具有 OKX `x-simulated-trading=1` 或 Bitget `PAPTRADING=1`（大小写不敏感）；生产构造不带模拟头。
+- [x] 在最终 transport 前故意移除/篡改模拟头，断言失败且底层 transport 次数为 0。根据本版本 CCXT 和现有 profile 建立精确的公私路径清单；demo 下未知路径拒绝，公共时间/市场接口按清单允许，不把无模拟撮合的公共行情描述成模拟资金。
+- [x] 六个风险 raw GET、交易侧按 client ID 与 exchange ID 查询未结/已结订单、两种交易角色与三种模式均经过正确设置；拒绝/超时路径仍保留具体远端证据和秘密过滤。CCXT 内部不得隐藏重发 createOrder，独立捕获最终 POST 次数。
+- [x] 实施共享 helper 与工厂接线；`productionExchange` 改为能准确表达双环境的内部名称，已有注入 `CcxtExchangeLike` 的 fake 测试不要求伪造 SDK 模拟方法。不复制两套网关或引入官方 SDK。
+- [x] `npm run build`；`node --test dist/tests/exchanges/ccxt-environment.test.js dist/tests/exchanges/ccxt-request-control.test.js dist/tests/exchanges/ccxt-gateway.test.js dist/tests/position-risk/ccxt-risk-source-factory.test.js`，exit 0、fail 0；提交 `feat(exchange): enforce demo semantics across ccxt clients`。
 
 ## Task 4：接通专用入口、后台隔离和环境标识
 
@@ -154,12 +154,12 @@ interface PublicRuntimeEnvironment {
 
 无显式 env 的普通 `run` 仅供原 production 流程：若进程环境已声明 demo，在默认 dotenv 读取前拒绝；若原生产 dotenv 读取后才发现 demo，也在构造客户端前拒绝并指向专用入口，不宣称已经撤销该次文件读取。由此区分“模拟入口从不加载 dotenv”和“普通入口误配后安全阻断”，不编造普通入口的零读取证明。
 
-- [ ] 先写组合测试，捕获 factory/monitor/recovery/listen 调用计数。绑定失败时全部为 0；第二进程争库仍在 gateway 构造前失败；默认 dotenv loader 在模拟入口的调用次数为 0。新增测试仅读取测试生成的文件。
-- [ ] main 依序执行环境/路径/凭证配置校验→单进程所有权→绑定检查→仓储初始化→初次绑定→其他工厂→恢复/启动。对创建后失败执行既有清理，保留主错误及清理错误，不能用清理成功伪造启动成功。
-- [ ] demo 不构造资金费率 CCXT 来源、不启动资金费率同步、不发通知；即使调用方同时提供合成正式/钉钉字段也不能产生外发。提供诚实的 disabled lifecycle，资金费率状态支持 `DISABLED`，不产生假的“发现成功”；现有 production 默认启动保持。风险默认关闭，显式开启时仅用 Task 3 的 demo 来源。
-- [ ] 新只读路由返回上面的冻结非秘密字段；GET 对 gateway 调用/业务写入均为 0。四页用一份 JS 显示“模拟盘 / 正式盘”、别名及后台关闭提示；读取失败显示环境未知，不能默认成某一环境；只用 textContent，防止别名成为 HTML。
-- [ ] 补 `start:demo` 脚本 `node dist/src/demo-main.js`；配置模板只有说明和占位，明确 `.env.demo.example` 不会自动加载。stdout 日志加入可脱敏的环境字段，操作员将输出保存到独立验收日志目录；不新增日志服务。
-- [ ] `npm run build`；`node --test dist/tests/main.test.js dist/tests/demo-main.test.js dist/tests/http/runtime-status.test.js dist/tests/http/runtime-environment.test.js dist/tests/http/runtime-environment-ui.test.js dist/tests/http/status-ui.test.js`，exit 0、fail 0；提交 `feat(runtime): add isolated demo startup and environment display`。
+- [x] 先写组合测试，捕获 factory/monitor/recovery/listen 调用计数。绑定失败时全部为 0；第二进程争库仍在 gateway 构造前失败；默认 dotenv loader 在模拟入口的调用次数为 0。新增测试仅读取测试生成的文件。
+- [x] main 依序执行环境/路径/凭证配置校验→单进程所有权→绑定检查→仓储初始化→初次绑定→其他工厂→恢复/启动。对创建后失败执行既有清理，保留主错误及清理错误，不能用清理成功伪造启动成功。
+- [x] demo 不构造资金费率 CCXT 来源、不启动资金费率同步、不发通知；即使调用方同时提供合成正式/钉钉字段也不能产生外发。提供诚实的 disabled lifecycle，资金费率状态支持 `DISABLED`，不产生假的“发现成功”；现有 production 默认启动保持。风险默认关闭，显式开启时仅用 Task 3 的 demo 来源。
+- [x] 新只读路由返回上面的冻结非秘密字段；GET 对 gateway 调用/业务写入均为 0。四页用一份 JS 显示“模拟盘 / 正式盘”、别名及后台关闭提示；读取失败显示环境未知，不能默认成某一环境；只用 textContent，防止别名成为 HTML。
+- [x] 补 `start:demo` 脚本 `node dist/src/demo-main.js`；配置模板只有说明和占位，明确 `.env.demo.example` 不会自动加载。stdout 日志加入可脱敏的环境字段，操作员将输出保存到独立验收日志目录；不新增日志服务。
+- [x] `npm run build`；`node --test dist/tests/main.test.js dist/tests/demo-main.test.js dist/tests/http/runtime-status.test.js dist/tests/http/runtime-environment.test.js dist/tests/http/runtime-environment-ui.test.js dist/tests/http/status-ui.test.js`，exit 0、fail 0；提交 `feat(runtime): add isolated demo startup and environment display`。
 
 ## Task 5：补齐独立账本的对冲完整性组合测试
 
@@ -167,11 +167,11 @@ interface PublicRuntimeEnvironment {
 
 先在交付报告建立 O01–O15 → 文件/测试符号/关键断言索引，再决定补哪些用例。已知已有六组合、十轮、响应丢失、文件库重组、父诊断失败和精确残差测试，不复制相同覆盖。
 
-- [ ] 每个新增组合通过 `composeService` 与真实预检/确认/协调器/对账器/仓储路径产生订单；独立 fake 账本记录每次提交尝试。不得直接 UPDATE 策略状态来伪造恢复。
-- [ ] 必补并发组合：现货 1 / 合约 0.6 → 原 GTC 0.4 → GTC 累计 0.1 → 多次/并发恢复 → 同 ID 累计 0.4；以及反向残差。期望取独立常量：部分成交时累计 1 / 0.7、残差 0.3、GTC 提交次数 1、总订单 3、轮数 1；不能再提交 0.3。最终 1 / 1，完全对账后才能进入下一轮。
-- [ ] 上述期间交叉注入提交响应丢失、原单暂不可见、attach 失败、重复确认、父记录诊断失败；每一步核对本地和远端 ID 集合不增、未知时非终态、无替代 GTC。费用导致净到账差异用合成成交证据独立解释，不能改变毛成交配平规则。
-- [ ] 复核市价 open/unknown、closed 少于目标、取消带成交、GTC 撤/拒、双零/单零、缺均价、精度/最小金额的下/等/上界、数据矛盾、漂移、终态、只读请求和监控过期断言；已有用例不足才补。发现实现违反已批准不变量时，先记录失败路径和 RED 再作限定修复，不降低断言。
-- [ ] `npm run build`；`node --test dist/tests/acceptance/hedge-integrity.test.js dist/tests/acceptance/hedge-loop.test.js dist/tests/acceptance/hedge-opening.test.js dist/tests/acceptance/quote-budget.test.js dist/tests/strategy/hedge-coordinator.test.js dist/tests/strategy/hedge-reconciliation.test.js dist/tests/strategy/order-monitor.test.js`，exit 0、fail 0；提交 `test(hedge): prove one residual order across recovery paths`。
+- [x] 每个新增组合通过 `composeService` 与真实预检/确认/协调器/对账器/仓储路径产生订单；独立 fake 账本记录每次提交尝试。不得直接 UPDATE 策略状态来伪造恢复。
+- [x] 必补并发组合：现货 1 / 合约 0.6 → 原 GTC 0.4 → GTC 累计 0.1 → 多次/并发恢复 → 同 ID 累计 0.4；以及反向残差。期望取独立常量：部分成交时累计 1 / 0.7、残差 0.3、GTC 提交次数 1、总订单 3、轮数 1；不能再提交 0.3。最终 1 / 1，完全对账后才能进入下一轮。
+- [x] 上述期间交叉注入提交响应丢失、原单暂不可见、attach 失败、重复确认、父记录诊断失败；每一步核对本地和远端 ID 集合不增、未知时非终态、无替代 GTC。费用导致净到账差异用合成成交证据独立解释，不能改变毛成交配平规则。
+- [x] 复核市价 open/unknown、closed 少于目标、取消带成交、GTC 撤/拒、双零/单零、缺均价、精度/最小金额的下/等/上界、数据矛盾、漂移、终态、只读请求和监控过期断言；已有用例不足才补。发现实现违反已批准不变量时，先记录失败路径和 RED 再作限定修复，不降低断言。
+- [x] `npm run build`；`node --test dist/tests/acceptance/hedge-integrity.test.js dist/tests/acceptance/hedge-loop.test.js dist/tests/acceptance/hedge-opening.test.js dist/tests/acceptance/quote-budget.test.js dist/tests/strategy/hedge-coordinator.test.js dist/tests/strategy/hedge-reconciliation.test.js dist/tests/strategy/order-monitor.test.js`，exit 0、fail 0；提交 `test(hedge): prove one residual order across recovery paths`。
 
 ## Task 6：增加真实进程退出的五个恢复检查点
 
@@ -195,23 +195,23 @@ export function openDurableFakeOrderLedger(path: string): DurableFakeOrderLedger
 
 接口类型取现有 domain 定义。实现使用真实持久记录、独立 ID 和成交常量；`updateSnapshot` 仅推进 fake 远端成交，不改本地业务状态。遇到重复 create 必须记录第二次尝试并令测试失败，不能用账本去重把 bug 隐藏。子进程 IPC 只传合成数据、原任务 ID 和检查点，不传环境变量全集。
 
-- [ ] 先实现测试专用账本与 IPC fixture，并测试“重复提交次数可见、账本重开内容保留”。子进程以 `process.execPath` 启动编译后的 support 文件，使用固定合成 env，不 spread 父 process.env；初始化阶段把任何未注入的 fetch 设为立即失败。
-- [ ] 使用真实公开方法驱动预检与确认，通过 fake 请求屏障或测试专用方法包装固定五个点：授权已保存但未计划、计划已保存、远端受理但未 attach、GTC 部分成交、子 HEDGED 但父未推进。不得在生产代码新增 crash 参数，也不得用随机 sleep 判定已到检查点。
-- [ ] 父进程取得检查点/账本持久提交证据后发 SIGKILL，等待子进程确实退出，再用原业务库重开。检查点等待和退出都有短超时及失败清理；超时是失败，不能 skip 或当作已覆盖。
-- [ ] 分点断言：无计划可正常计划一次；已有计划只查原 ID（未真正发出的计划可能保持未知，不自动重发）；远端受理只查回；部分 GTC 仍等原单；已可靠 HEDGED 的子任务只允许追加唯一下一轮。每点核对提交尝试次数、所有原 ID、累计量及前后轮顺序。
-- [ ] 进程退出案例至少覆盖并发市价原单、GTC 及父子推进；Task 5 覆盖三模式和双角色的完整组合。不把五个检查点乘成无必要的全部笛卡尔积，不声称验证了硬件断电。
-- [ ] `npm run build`；`node --test dist/tests/acceptance/hedge-crash-recovery.test.js`，要求所有检查点实际触发且 exit 0、fail 0、skip 0；提交 `test(recovery): verify durable hedge state after process kill`。
+- [x] 先实现测试专用账本与 IPC fixture，并测试“重复提交次数可见、账本重开内容保留”。子进程以 `process.execPath` 启动编译后的 support 文件，使用固定合成 env，不 spread 父 process.env；初始化阶段把任何未注入的 fetch 设为立即失败。
+- [x] 使用真实公开方法驱动预检与确认，通过 fake 请求屏障或测试专用方法包装固定五个点：授权已保存但未计划、计划已保存、远端受理但未 attach、GTC 部分成交、子 HEDGED 但父未推进。不得在生产代码新增 crash 参数，也不得用随机 sleep 判定已到检查点。
+- [x] 父进程取得检查点/账本持久提交证据后发 SIGKILL，等待子进程确实退出，再用原业务库重开。检查点等待和退出都有短超时及失败清理；超时是失败，不能 skip 或当作已覆盖。
+- [x] 分点断言：无计划可正常计划一次；已有计划只查原 ID（未真正发出的计划可能保持未知，不自动重发）；远端受理只查回；部分 GTC 仍等原单；已可靠 HEDGED 的子任务只允许追加唯一下一轮。每点核对提交尝试次数、所有原 ID、累计量及前后轮顺序。
+- [x] 进程退出案例至少覆盖并发市价原单、GTC 及父子推进；Task 5 覆盖三模式和双角色的完整组合。不把五个检查点乘成无必要的全部笛卡尔积，不声称验证了硬件断电。
+- [x] `npm run build`；`node --test dist/tests/acceptance/hedge-crash-recovery.test.js`，要求所有检查点实际触发且 exit 0、fail 0、skip 0；提交 `test(recovery): verify durable hedge state after process kill`。
 
 ## Task 7：交付离线证据与操作员验收手册
 
 **文件：** 新手册与离线报告；同步 `README.md`、`docs/usage/operator-guide.md` 的模拟入口/验证边界链接。依赖：Tasks 1–6。
 
-- [ ] 手册写明配置准备、专用 Demo key 由操作员保管、隔离库/端口/日志、双所能力逐项门禁、实际可用启动命令和环境显示；不要求上传 key，不复制真实配置。正式盘和模拟盘可能共域名，环境标签本身不是完整隔离证据。
-- [ ] 按设计 D01–D06 制作逐例表：六种单次组合、自然等待观察、至少一次活跃单次恢复、六组 2–3 轮和一组十轮、收尾。所有联网结果初始 NOT_RUN；风险/外部通知另给范围结论，不发送真实群消息。
-- [ ] 提供独立核账模板：应用完整对账、本地提交事实、两所 UI 成交三方比较；S、C、S-C、contractSize、费用/净变化、原 ID、UTC 时间、版本、结果和残差处置。GTC 不成交不是完成；人工补仓不能计为系统自动成功。
-- [ ] 写出故障收尾步骤：停止新增授权不等于循环停止；确认旧进程退出仍不代表远端撤单。沿原 ID 查清、人工处置后重核成交，不删库/改终态/新建循环绕过未知；恢复原持久授权前先审查。
-- [ ] 执行最终 `npm test`，日志保存到独立临时路径；记录完整命令、Node/CCXT 版本、commit、exit 0、tests/pass/fail/skip 与关键输出。检查 O01–O15 索引全部有证据，已覆盖案例注明复用出处；缺口如实 BLOCKED/NOT_RUN。
-- [ ] 最终代码审查使用全局规则要求的 `affected-path-review`，完成验证与一致性检查，再核对全部 checkbox；只按实际证据勾选。按技能核对本地分支范围后提交 `docs(testing): deliver offline evidence and demo acceptance guide`；不执行联网 D 系列，不声称通过模拟盘。
+- [x] 手册写明配置准备、专用 Demo key 由操作员保管、隔离库/端口/日志、双所能力逐项门禁、实际可用启动命令和环境显示；不要求上传 key，不复制真实配置。正式盘和模拟盘可能共域名，环境标签本身不是完整隔离证据。
+- [x] 按设计 D01–D06 制作逐例表：六种单次组合、自然等待观察、至少一次活跃单次恢复、六组 2–3 轮和一组十轮、收尾。所有联网结果初始 NOT_RUN；风险/外部通知另给范围结论，不发送真实群消息。
+- [x] 提供独立核账模板：应用完整对账、本地提交事实、两所 UI 成交三方比较；S、C、S-C、contractSize、费用/净变化、原 ID、UTC 时间、版本、结果和残差处置。GTC 不成交不是完成；人工补仓不能计为系统自动成功。
+- [x] 写出故障收尾步骤：停止新增授权不等于循环停止；确认旧进程退出仍不代表远端撤单。沿原 ID 查清、人工处置后重核成交，不删库/改终态/新建循环绕过未知；恢复原持久授权前先审查。
+- [x] 执行最终 `npm test`，日志保存到独立临时路径；记录完整命令、Node/CCXT 版本、commit、exit 0、tests/pass/fail/skip 与关键输出。检查 O01–O15 索引全部有证据，已覆盖案例注明复用出处；缺口如实 BLOCKED/NOT_RUN。
+- [x] 最终代码审查使用全局规则要求的 `affected-path-review`，完成验证与一致性检查，再核对全部 checkbox；只按实际证据勾选。按技能核对本地分支范围后提交 `docs(testing): deliver offline evidence and demo acceptance guide`；不执行联网 D 系列，不声称通过模拟盘。
 
 ## 覆盖索引与执行完成条件
 
@@ -227,4 +227,4 @@ export function openDurableFakeOrderLedger(path: string): DurableFakeOrderLedger
 
 开发完成只表示 Tasks 1–7 的代码、离线证据和操作说明已交付，且最终全仓通过；完整模拟盘通过仍须操作员取得设计第 9 节规定的全部必需 D 系列证据。未支持的现货/查单接口不能用正式盘替代。
 
-计划编写到此结束。执行前确认本计划；执行时默认主代理在独立 worktree 顺序推进，遇到不变量违例先用证据定位，不自动扩张功能范围或调整用户已确认的行为。
+本次离线执行已完成，41 项 checkbox 均已核对证据。代码、审查与验证结果见[离线报告](../reports/2026-10-18-demo-trading-offline-verification.md)，联网步骤交接见[操作手册](../../usage/demo-integration-test-guide.md)。保留本地分支与 worktree，不合并、推送或部署。

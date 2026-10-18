@@ -99,3 +99,6 @@ footer { margin-top: 24px; color: var(--muted); font-size: 11px; }
   .form-grid, .metrics, .orders { grid-template-columns: 1fr; }
 }
 @media (prefers-reduced-motion:reduce) { *, *::before, *::after { scroll-behavior: auto !important; } }
+
+.runtime-environment { padding: 0.8rem 1rem; margin: 0; background: #fff2cd; color: #493600; border-bottom: 2px solid #a87500; overflow-wrap: anywhere; }
+.runtime-environment[data-environment="demo"] { background: #dcf5eb; color: #124e3b; border-color: #26795f; }

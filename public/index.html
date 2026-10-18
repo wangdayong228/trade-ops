@@ -1,7 +1,8 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>对冲工作台 · Trade Ops</title><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/hedges.css"></head><body>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>对冲工作台 · Trade Ops</title><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/hedges.css"><script src="/runtime-environment.js" defer></script></head><body>
 <a class="skip" href="#main">跳到主内容</a><div class="shell"><aside class="sidebar"><a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>Trade Ops</a><p class="workspace-name">交易操作工作区</p><nav class="main-nav" aria-label="主导航"><a href="/" aria-current="page">对冲工作台</a><a href="/position-risk.html">持仓风险</a><a href="/status.html">运行状态</a></nav><div class="sidebar-bottom">开仓与监控，在同一处。<br>预检、确认、执行、完整对账。</div></aside>
 <main id="main" class="hedge-page" tabindex="-1">
+<p id="runtime-environment" class="runtime-environment" role="status">环境未知：正在读取环境信息</p>
 <header class="page-heading"><div><h1>对冲工作台</h1><p class="lead">从开仓到完整对账，持续跟踪每一条腿。</p></div><div class="header-actions"><button id="hedge-refresh" type="button">刷新监控</button><button id="new-hedge" class="primary" type="button" aria-expanded="false" aria-controls="composer">＋ 新建对冲</button></div></header>
 <div class="snapshot-row"><p id="hedge-age" role="status">正在获取监控数据…</p><p id="hedge-message" role="alert"></p></div>
 <div id="hedge-content" data-stale="true">

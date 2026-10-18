@@ -1,4 +1,5 @@
 import { createTradeOpsError } from '../errors/trade-ops-error.js';
+import { readExchangeEnvironment } from './exchange-environment.js';
 
 export interface ExchangeCredentials {
   apiKey: string;
@@ -37,7 +38,8 @@ export function loadExchangeCredentials(
   exchangeId: string,
   env: NodeJS.ProcessEnv = process.env
 ): ExchangeCredentials {
-  const prefix = `TRADING_${exchangeId.replaceAll('-', '_').toUpperCase()}`;
+  const environment = readExchangeEnvironment(env);
+  const prefix = `TRADING_${environment === 'demo' ? 'DEMO_' : ''}${exchangeId.replaceAll('-', '_').toUpperCase()}`;
   const apiKeyField = `${prefix}_API_KEY`;
   const secretField = `${prefix}_SECRET`;
   const passwordField = `${prefix}_PASSWORD`;
