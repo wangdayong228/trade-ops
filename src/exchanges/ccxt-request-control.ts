@@ -1,3 +1,5 @@
+import { assertCcxtRequestEnvironment } from './ccxt-environment.js';
+import type { ExchangeEnvironment } from '../config/exchange-environment.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { ReadContext } from '../position-risk/risk-observation.js';
 export interface RiskClock {wallMs():number;monoMs():number;sleep(ms:number,signal:AbortSignal):Promise<void>}
@@ -75,7 +77,7 @@ function accountKey(identity:RequestIdentity):string{return JSON.stringify([iden
 function budgetKey(identity:RequestIdentity):string{return JSON.stringify([identity.exchangeId,isPublic(identity)?'PUBLIC_IP':identity.accountAlias,identity.endpoint]);}
 function budgetRule(identity:RequestIdentity):{limit:number;windowMs:number}|null{return isPublic(identity)?{limit:1,windowMs:1000}:CCXT_SHARED_BUDGETS[`${identity.exchangeId}:${identity.endpoint}`]??null;}
 export const sharedCcxtRequestControl=new CcxtRequestControl();
-export function controlledCcxtFetch(options:{exchangeId:'bitget'|'okx';accountAlias:string|null;owner:RequestIdentity['owner'];transport?:typeof fetch;control?:CcxtRequestControl;clock?:RiskClock}):typeof fetch {
+export function controlledCcxtFetch(options:{environment?:ExchangeEnvironment;exchangeId:'bitget'|'okx';accountAlias:string|null;owner:RequestIdentity['owner'];transport?:typeof fetch;control?:CcxtRequestControl;clock?:RiskClock}):typeof fetch {
  const transport=options.transport??fetch,control=options.control??sharedCcxtRequestControl,clock=options.clock??SYSTEM_RISK_CLOCK;
  return async(input,init)=>{
   const context=readContext.getStore(),deadline=context?.deadlineMonoMs;
@@ -84,12 +86,13 @@ export function controlledCcxtFetch(options:{exchangeId:'bitget'|'okx';accountAl
   for(const signal of signals){if(signal.aborted)abort();else signal.addEventListener('abort',abort,{once:true});}
   const timerStop=new AbortController();
   const timer=deadline===undefined?null:clock.sleep(Math.max(0,deadline-clock.monoMs()),timerStop.signal).then(()=>{controller.abort(new Error(`CCXT 请求整体截止失败：deadline=${deadline}ms，当前单调时间 ${clock.monoMs()}ms`));},()=>{});
-  const identity:RequestIdentity={exchangeId:options.exchangeId,accountAlias:options.accountAlias,owner:options.owner,endpoint:new URL(String(input)).pathname};
+  const identity:RequestIdentity={exchangeId:options.exchangeId,accountAlias:options.accountAlias,owner:options.owner,endpoint:new URL(input instanceof Request ? input.url : String(input)).pathname};
   let release:(()=>void)|undefined;
   const check=()=>{if(deadline!==undefined&&clock.monoMs()>=deadline)controller.abort(new Error(`CCXT 请求整体截止已到达：${identity.endpoint}`));controller.signal.throwIfAborted();};
   try{
-   check();if(options.owner==='RISK'&&(init?.method??'GET')!=='GET')throw new Error(`风险请求 method 检查失败：期望 GET，实际 ${init?.method}`);
+   check();assertCcxtRequestEnvironment(options.exchangeId,options.environment??'production',input,init);if(options.owner==='RISK'&&(init?.method??'GET')!=='GET')throw new Error(`风险请求 method 检查失败：期望 GET，实际 ${init?.method}`);
    release=await control.acquire(identity,controller.signal);check();
+   assertCcxtRequestEnvironment(options.exchangeId,options.environment??'production',input,init);
    const response=await transport(input,{...init,redirect:'error',signal:controller.signal});
    if(response.status===429)control.rateLimited(identity,response.headers.get('retry-after'));
    const body=await response.text();check();

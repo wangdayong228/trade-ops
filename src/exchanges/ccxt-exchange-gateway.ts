@@ -1,3 +1,5 @@
+import { readRuntimeIdentity } from '../config/exchange-environment.js';
+import { configureCcxtEnvironment } from './ccxt-environment.js';
 import { controlledCcxtFetch } from './ccxt-request-control.js';
 import { diagnosticValue } from '../errors/error-evidence.js';
 import { isProxy } from 'node:util/types';
@@ -213,19 +215,22 @@ function profileFor(exchangeId: SupportedExchangeId): ExchangeProfile {
     : new OkxProfile();
 }
 
-function productionExchange(
+function configuredExchange(
   exchangeId: SupportedExchangeId,
   env: NodeJS.ProcessEnv
 ): CcxtExchangeLike {
+  const identity = readRuntimeIdentity(env);
   const credentials = loadExchangeCredentials(exchangeId, env);
   const options = {
     ...credentials,
-    fetchImplementation: controlledCcxtFetch({exchangeId,accountAlias:exchangeId,owner:'TRADING'}),
-    enableRateLimit: true
+    fetchImplementation: controlledCcxtFetch({exchangeId,accountAlias:identity.accountAliases[exchangeId],environment:identity.environment,owner:'TRADING'}),
+    enableRateLimit: true,
+    options: { maxRetriesOnFailure: 0 }
   };
   const exchange = exchangeId === 'bitget'
     ? new bitget(options)
     : new okx(options);
+  configureCcxtEnvironment(exchange, identity.environment);
   return exchange as unknown as CcxtExchangeLike;
 }
 
@@ -806,7 +811,7 @@ export class CcxtExchangeGateway implements ExchangeGateway {
   ) {
     this.exchangeId = supportedExchangeId(exchangeId);
     this.exchange = exchange
-      ?? productionExchange(this.exchangeId, env);
+      ?? configuredExchange(this.exchangeId, env);
     if (this.exchange.id !== this.exchangeId) {
       throw new Error(
         `CCXT adapter identity mismatch: expected ${this.exchangeId}`

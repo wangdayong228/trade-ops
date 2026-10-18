@@ -126,11 +126,11 @@ export function assertCcxtRequestEnvironment(
 
 `controlledCcxtFetch` 的 options 新增可选 `environment: ExchangeEnvironment`，缺失保持 production；在发送 transport 前执行环境检查，保留原预算、超时、取消与 RISK 仅 GET 合同。交易和风险 factory 都传 `RuntimeIdentity` 对应环境/别名，不再各自推断。
 
-- [ ] 拦截真实 CCXT `fetchImplementation`，合成 key/原始响应验证：在首次请求前调用模拟设置；最终私有下单/查单/账户/持仓请求具有 OKX `x-simulated-trading=1` 或 Bitget `PAPTRADING=1`（大小写不敏感）；生产构造不带模拟头。
-- [ ] 在最终 transport 前故意移除/篡改模拟头，断言失败且底层 transport 次数为 0。根据本版本 CCXT 和现有 profile 建立精确的公私路径清单；demo 下未知路径拒绝，公共时间/市场接口按清单允许，不把无模拟撮合的公共行情描述成模拟资金。
-- [ ] 六个风险 raw GET、交易侧按 client ID 与 exchange ID 查询未结/已结订单、两种交易角色与三种模式均经过正确设置；拒绝/超时路径仍保留具体远端证据和秘密过滤。CCXT 内部不得隐藏重发 createOrder，独立捕获最终 POST 次数。
-- [ ] 实施共享 helper 与工厂接线；`productionExchange` 改为能准确表达双环境的内部名称，已有注入 `CcxtExchangeLike` 的 fake 测试不要求伪造 SDK 模拟方法。不复制两套网关或引入官方 SDK。
-- [ ] `npm run build`；`node --test dist/tests/exchanges/ccxt-environment.test.js dist/tests/exchanges/ccxt-request-control.test.js dist/tests/exchanges/ccxt-gateway.test.js dist/tests/position-risk/ccxt-risk-source-factory.test.js`，exit 0、fail 0；提交 `feat(exchange): enforce demo semantics across ccxt clients`。
+- [x] 拦截真实 CCXT `fetchImplementation`，合成 key/原始响应验证：在首次请求前调用模拟设置；最终私有下单/查单/账户/持仓请求具有 OKX `x-simulated-trading=1` 或 Bitget `PAPTRADING=1`（大小写不敏感）；生产构造不带模拟头。
+- [x] 在最终 transport 前故意移除/篡改模拟头，断言失败且底层 transport 次数为 0。根据本版本 CCXT 和现有 profile 建立精确的公私路径清单；demo 下未知路径拒绝，公共时间/市场接口按清单允许，不把无模拟撮合的公共行情描述成模拟资金。
+- [x] 六个风险 raw GET、交易侧按 client ID 与 exchange ID 查询未结/已结订单、两种交易角色与三种模式均经过正确设置；拒绝/超时路径仍保留具体远端证据和秘密过滤。CCXT 内部不得隐藏重发 createOrder，独立捕获最终 POST 次数。
+- [x] 实施共享 helper 与工厂接线；`productionExchange` 改为能准确表达双环境的内部名称，已有注入 `CcxtExchangeLike` 的 fake 测试不要求伪造 SDK 模拟方法。不复制两套网关或引入官方 SDK。
+- [x] `npm run build`；`node --test dist/tests/exchanges/ccxt-environment.test.js dist/tests/exchanges/ccxt-request-control.test.js dist/tests/exchanges/ccxt-gateway.test.js dist/tests/position-risk/ccxt-risk-source-factory.test.js`，exit 0、fail 0；提交 `feat(exchange): enforce demo semantics across ccxt clients`。
 
 ## Task 4：接通专用入口、后台隔离和环境标识
 
