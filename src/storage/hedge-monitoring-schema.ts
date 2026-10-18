@@ -65,28 +65,28 @@ function assertObjects(database:Database.Database,objects:readonly {name:string;
     const row=rows.find(r=>r.name===expected.name);
     if(!row||canonical(row.sql)!==canonical(expected.sql))throw new Error(`monitoring schema ${expected.name}: expected locked definition; actual ${row?'definition mismatch':'missing'}`);
   }
-  for(const row of rows)if((tables.has(row.tbl_name)||row.name.startsWith('hedge_')||row.name.startsWith('position_risk_'))&&!objects.some(o=>o.name===row.name))throw new Error(`monitoring schema object: expected known object; actual ${row.name} on ${row.tbl_name}`);
+  for(const row of rows)if((tables.has(row.tbl_name)||row.name.startsWith('hedge_')||row.name.startsWith('position_risk_'))&&!objects.some(o=>o.name===row.name)&&!['hedge_loops','hedge_loop_batches','hedge_loops_running_idx'].includes(row.name))throw new Error(`monitoring schema object: expected known object; actual ${row.name} on ${row.tbl_name}`);
   const temp=database.prepare('SELECT name,tbl_name FROM sqlite_temp_schema').all() as Array<{name:string;tbl_name:string}>;
   for(const row of temp)if(tables.has(row.tbl_name))throw new Error(`monitoring temporary object: expected absent; actual ${row.name}`);
 }
 export function assertMonitoringSchema(database:Database.Database):void {assertObjects(database,MONITORING_SCHEMA_OBJECTS);}
 export function assertV4MonitoringSchema(database:Database.Database):void {assertObjects(database,V4_MONITORING_SCHEMA_OBJECTS);}
-function saveVersion(database:Database.Database):void {
+function saveVersion(database:Database.Database,version:4|5|6):void {
   database.exec(`DROP TABLE strategy_schema_metadata;
-    CREATE TABLE strategy_schema_metadata (singleton INTEGER PRIMARY KEY CHECK(singleton=1), version INTEGER NOT NULL CHECK(version=5));
-    INSERT INTO strategy_schema_metadata VALUES(1,5);`);
+    CREATE TABLE strategy_schema_metadata (singleton INTEGER PRIMARY KEY CHECK(singleton=1), version INTEGER NOT NULL CHECK(version=${version}));
+    INSERT INTO strategy_schema_metadata VALUES(1,${version});`);
 }
-export function migrateMonitoringSchema(database:Database.Database):void {
+export function migrateMonitoringSchema(database:Database.Database,version:4|6=4):void {
   database.transaction(()=>{
-    for(const object of MONITORING_SCHEMA_OBJECTS)database.exec(object.sql);
-    saveVersion(database);
+    for(const object of version===4?V4_MONITORING_SCHEMA_OBJECTS:MONITORING_SCHEMA_OBJECTS)database.exec(object.sql);
+    saveVersion(database,version);
     const historical=database.prepare("SELECT id,updated_at FROM strategies WHERE state IN ('HEDGED','FAILED','HEDGE_INCOMPLETE')").all() as Array<{id:string;updated_at:string}>;
     for(const task of historical){
       const observedAt=new Date().toISOString();
       database.prepare('INSERT INTO hedge_monitoring_snapshots VALUES(?,?,?)').run(task.id,observedAt,JSON.stringify({strategyId:task.id,observedAt,report:null,lastCompleteCheckAt:null,
         lastProgressAt:task.updated_at,progressRevision:'',blockedSince:null,waitingSince:null,coverage:'PRE_MONITORING',actions:[],guard:null}));
     }
-    assertMonitoringSchema(database);
+    if(version===4)assertV4MonitoringSchema(database);else assertMonitoringSchema(database);
   })();
 }
 export function upgradeV4MonitoringSchema(database:Database.Database):void {
@@ -96,7 +96,7 @@ export function upgradeV4MonitoringSchema(database:Database.Database):void {
       ALTER TABLE hedge_monitoring_events ADD COLUMN ${sourceColumn};
       ALTER TABLE hedge_monitoring_events ADD COLUMN alert_id TEXT;`);
     for(const object of additions)database.exec(object.sql);
-    saveVersion(database);
+    saveVersion(database,6);
     assertMonitoringSchema(database);
   })();
 }

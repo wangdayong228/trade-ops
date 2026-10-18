@@ -29,6 +29,7 @@ export interface ReconciliationReport {
   checks: ReconciliationCheck[];
   result: ReconciliationResult;
   complete: boolean;
+  quantitiesVerified?: boolean;
   quantities: QuantityView;
 }
 
@@ -46,9 +47,20 @@ export type HedgeObservation = {
   strategyId: string | null;
   occurredAt: string;
 } & (
-  | { kind: 'action_started'; actionId: string; role: OrderRole | null; step: string }
-  | { kind: 'action_finished'; actionId: string; role: OrderRole | null; step: string;
-      outcome: 'SUCCEEDED' | 'FAILED' | 'WAITING'; evidence?: unknown }
+  | {
+      kind: 'action_started';
+      actionId: string;
+      role: OrderRole | null;
+      step: string;
+    }
+  | {
+      kind: 'action_finished';
+      actionId: string;
+      role: OrderRole | null;
+      step: string;
+      outcome: 'SUCCEEDED' | 'FAILED' | 'WAITING';
+      evidence?: unknown;
+    }
   | { kind: 'reconciliation'; report: ReconciliationReport }
   | { kind: 'monitor_cycle'; phase: 'started' | 'finished' }
   | { kind: 'gap'; evidence: unknown }
@@ -70,6 +82,10 @@ export interface MonitoringSnapshot {
   coverage: 'CURRENT' | 'GAP' | 'PRE_MONITORING';
   actions: CurrentAction[];
   guard: { step: string; evidence: unknown; since: string } | null;
+  reachedSteps?: string[];
+  submissions?: CurrentAction[];
+  checkedRoles?: OrderRole[];
+  failedRoles?: OrderRole[];
 }
 
 export interface MonitoringEvent {
@@ -97,19 +113,24 @@ export interface HedgeAlert {
   revision: number;
   evidence: unknown;
   lastDeliveredAt: string | null;
+  previousAlertId?: string | null;
 }
 
-export interface FrozenNotificationPayload { title: string; text: string; atAll: boolean }
+export interface FrozenNotificationPayload {
+  title: string;
+  text: string;
+  atAll: boolean;
+}
 export type DingtalkAttemptResult = {
   kind: 'ACCEPTED' | 'REJECTED' | 'UNKNOWN' | 'BLOCKED';
   evidence: unknown;
   scope?: 'CHANNEL' | 'ITEM';
   certainty?: 'NOT_SENT' | 'REJECTED' | 'UNKNOWN';
   cooldownMs?: number;
+  /** Opaque one-way configuration equality tag; never contains the recipient or signing key. */
   repairTag?: string;
 };
 export interface OutboxNotification {
-  monitoringTrusted?: boolean;
   coveredThroughEventId?: number;
   id: string;
   alertId: string;
@@ -130,6 +151,7 @@ export interface OutboxNotification {
   completedAt: string | null;
   cooldownUntil: string | null;
   diagnostic: DingtalkAttemptResult | null;
+  monitoringTrusted?: boolean;
 }
 export interface MonitoringWrite {
   snapshot?: MonitoringSnapshot;

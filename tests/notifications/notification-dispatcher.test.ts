@@ -1,112 +1,552 @@
-import { NotificationDispatcher } from '../../src/notifications/notification-dispatcher.js';
-import { retryDelayMs } from '../../src/notifications/notification-policy.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { notificationFixture } from '../support/notification-fixture.js';
-test('C preserves all agreed delays, jitter bounds and continues beyond 24 hours',async t=>{
- assert.deepEqual([1,2,3,4,5,6,7,8].map(n=>retryDelayMs(n,()=>0)),[10000,30000,60000,120000,300000,900000,1800000,1800000]);
- assert.equal(retryDelayMs(1,()=>1),12000);assert.equal(retryDelayMs(1000,()=>0),1800000);
- const f=notificationFixture();t.after(f.close);const d=new NotificationDispatcher({...f.options,sender:{send:async()=>({kind:'UNKNOWN',evidence:'synthetic lost response'})}});
- for(let i=0;i<60;i++){await d.runOnce();f.advance(1800000);}
- assert.equal(f.repo.shared.notifications()[0]?.attemptCount,60);assert.equal(f.repo.shared.notifications()[0]?.status,'UNKNOWN');
+import { retryDelayMs } from '../../src/notifications/notification-policy.js';
+import { NotificationDispatcher } from '../../src/notifications/notification-dispatcher.js';
+import { monitoringFixture } from '../support/hedge-monitoring-fixture.js';
+import type { DingtalkAttemptResult } from '../../src/monitoring/hedge-monitoring-types.js';
+import { newNotification } from '../../src/monitoring/hedge-monitoring.js';
+async function queued() {
+  const f = monitoringFixture();
+  f.planConcurrentOrders();
+  f.failLookup('SPOT_MARKET');
+  await f.reconciliation.run(f.strategyId);
+  f.advance(30000);
+  f.monitoring.scanOnce();
+  return f;
+}
+test('C has no attempt cutoff and jitter cannot shorten the agreed delay', () => {
+  const expected = [
+    10000, 30000, 60000, 120000, 300000, 900000, 1800000, 1800000
+  ];
+  assert.deepEqual(
+    expected.map((_, i) => retryDelayMs(i + 1, () => 0)),
+    expected
+  );
+  assert.equal(
+    retryDelayMs(1000, () => 0),
+    1800000
+  );
+  assert.equal(
+    retryDelayMs(1, () => 1),
+    12000
+  );
 });
-test('known acceptance whose result cannot be saved only retries persistence',async t=>{
- const f=notificationFixture();t.after(f.close);let calls=0;
- const d=new NotificationDispatcher({...f.options,sender:{send:async()=>{calls++;f.db.exec("CREATE TEMP TRIGGER fail_result BEFORE UPDATE ON hedge_notification_outbox BEGIN SELECT RAISE(ABORT,'synthetic disk full'); END");return {kind:'ACCEPTED',evidence:'synthetic known success'};}}});
- await d.runOnce();assert.equal(calls,1);assert.equal(f.repo.shared.notifications()[0]?.status,'SENDING');f.advance(86400000);await d.runOnce();assert.equal(calls,1);
- f.db.exec('DROP TRIGGER fail_result');await d.runOnce();assert.equal(calls,1);assert.equal(f.repo.shared.notifications()[0]?.status,'DELIVERED');
+test('notification summaries select business fields, escape Markdown, and preserve the failure point without copying raw evidence', async (t) => {
+  const f = await queued();
+  t.after(f.close);
+  const alert = f.store.alerts()[0]!;
+  const item = newNotification(
+    {
+      ...alert,
+      evidence: {
+        failure: {
+          check: 'order[identity]',
+          expected: 'original-order',
+          actual: 'different-order',
+          evidence: { raw: 'RAW_EVIDENCE_MUST_STAY_ON_PAGE' }
+        },
+        context: {
+          symbol: '[fake](https://invalid.example) <script>',
+          state: 'EXECUTING',
+          step: 'VERIFYING_ORDER',
+          spotExchangeId: 'okx',
+          contractExchangeId: 'bitget',
+          quantities: {
+            spotBase: '1',
+            contractBase: '0.7',
+            residualBase: '0.3'
+          }
+        }
+      }
+    },
+    'FIRST',
+    f.clock(),
+    []
+  );
+  assert.doesNotMatch(
+    item.frozenPayload.text,
+    /RAW_EVIDENCE_MUST_STAY_ON_PAGE|https:\/\/|<script>/
+  );
+  assert.match(item.frozenPayload.text, /order\\\[identity\\\]/);
+  assert.match(item.frozenPayload.text, /original-order/);
+  assert.match(item.frozenPayload.text, /different-order/);
+  assert.match(item.frozenPayload.text, /现货.*1.*合约.*0\.7.*残差.*0\.3/);
+  assert.match(item.frozenPayload.title, /首次/);
+  const recovered = newNotification(
+    {
+      ...alert,
+      active: false,
+      recoveredAt: f.clock(),
+      evidence: {
+        previousFailure: {
+          failure: { check: 'orderIdentity', actual: 'mismatched client ID' }
+        },
+        recoveredBy: 'synthetic-recovery-report',
+        context: {
+          state: 'HEDGED',
+          quantities: { spotBase: '1', contractBase: '1', residualBase: '0' }
+        }
+      }
+    },
+    'RECOVERY',
+    f.clock(),
+    [],
+    true
+  );
+  assert.match(recovered.frozenPayload.text, /此前异常，现已恢复/);
+  assert.match(recovered.frozenPayload.text, /mismatched client ID/);
+  assert.match(recovered.frozenPayload.text, /synthetic-recovery-report/);
+  assert.equal(recovered.frozenPayload.atAll, false);
+  const long = newNotification(
+    {
+      ...alert,
+      evidence: { failure: { check: 'orderIdentity', actual: 'x'.repeat(500) } }
+    },
+    'FIRST',
+    f.clock(),
+    []
+  );
+  assert.match(long.frozenPayload.text, /字段过长（500 字符）.*任务 ID/);
+  assert.doesNotMatch(long.frozenPayload.text, /x{160}/);
 });
-test('claim acknowledgment lost after real commit invokes zero sender calls and preserves the attempt',async t=>{
- const f=notificationFixture();t.after(f.close);const original=f.repo.shared.claimDue.bind(f.repo.shared);let first=true;
- f.repo.shared.claimDue=(...args)=>{const claimed=original(...args);if(first&&claimed){first=false;throw new Error('synthetic lost commit acknowledgment');}return claimed;};
- const d=new NotificationDispatcher(f.options);await d.runOnce();assert.equal(f.sender.calls.length,0);assert.equal(f.repo.shared.notifications()[0]?.status,'SENDING');
- await d.runOnce();f.advance(10000);await d.runOnce();assert.equal(f.sender.calls.length,1);
+test('unknown delivery persists an attempt and retries on the original chain without any trading calls', async (t) => {
+  const f = await queued();
+  t.after(f.close);
+  let calls = 0;
+  const d = new NotificationDispatcher({
+    store: f.store,
+    nowMs: () => Date.parse(f.clock()),
+    random: () => 0,
+    sender: {
+      send: async () => {
+        calls++;
+        throw new Error('synthetic response lost after remote acceptance');
+      }
+    }
+  });
+  const before =
+    f.spot.createdRequests.length + f.contract.createdRequests.length;
+  await d.runOnce();
+  assert.equal(calls, 1);
+  assert.equal(f.store.notifications()[0]?.status, 'UNKNOWN');
+  f.advance(9999);
+  await d.runOnce();
+  assert.equal(calls, 1);
+  f.advance(1);
+  await d.runOnce();
+  assert.equal(calls, 2);
+  assert.equal(f.store.notifications()[0]?.failureCount, 2);
+  assert.equal(
+    f.spot.createdRequests.length + f.contract.createdRequests.length,
+    before
+  );
 });
-test('single sender observes 6.1s spacing, global cooldown and restart delay',async t=>{
- const f=notificationFixture();t.after(f.close);f.sender.results.push({kind:'REJECTED',evidence:'synthetic 429',cooldownMs:900000});
- const d=new NotificationDispatcher(f.options);await d.runOnce();f.advance(600000);await d.runOnce();assert.equal(f.sender.calls.length,1);
- const restarted=new NotificationDispatcher(f.options);f.advance(299999);await restarted.runOnce();assert.equal(f.sender.calls.length,1);f.advance(1);await restarted.runOnce();assert.equal(f.sender.calls.length,2);
- f.observe('1.1');f.advance(6099);await restarted.runOnce();assert.equal(f.sender.calls.length,2);f.advance(1);await restarted.runOnce();assert.equal(f.sender.calls.length,3);
+test('intent persistence failure guarantees zero sender calls', async (t) => {
+  const f = await queued();
+  t.after(f.close);
+  let calls = 0;
+  f.database.exec(
+    "CREATE TEMP TRIGGER fail_claim BEFORE UPDATE ON hedge_notification_outbox BEGIN SELECT RAISE(ABORT,'synthetic claim disk failure'); END;"
+  );
+  const d = new NotificationDispatcher({
+    store: f.store,
+    nowMs: () => Date.parse(f.clock()),
+    sender: {
+      send: async () => {
+        calls++;
+        return { kind: 'ACCEPTED', evidence: 'fake' };
+      }
+    }
+  });
+  await d.runOnce();
+  assert.equal(calls, 0);
+  assert.equal(f.store.notifications()[0]?.status, 'PENDING');
 });
-test('10:00 first, 10:05 upgrade, 10:10 recovery yields only current recovery summary at 14:00',async t=>{
- const f=notificationFixture();t.after(f.close);f.sender.results.push({kind:'UNKNOWN',evidence:'synthetic response lost'});const d=new NotificationDispatcher({...f.options,atAllOnCritical:true});
- await d.runOnce();const original=f.repo.shared.notifications()[0]!,frozen=JSON.stringify(original.frozenPayload);
- f.advance(300000);f.observe('1.1');f.advance(300000);f.observe('1.8');f.observe('1.8');f.advance(13800000);await d.runOnce();
- assert.equal(f.sender.calls.length,2);assert.match(f.sender.calls[1]!.text,/此前异常，现已恢复/);assert.match(f.sender.calls[1]!.text,/此前通知可能已收到/);assert.equal(f.sender.calls[1]!.atAll,false);
- const history=f.repo.shared.notifications(),old=history.find(n=>n.id===original.id)!;assert.equal(old.status,'UNKNOWN');assert.equal(JSON.stringify(old.frozenPayload),frozen);
- const summary=history.find(n=>n.kind==='SUMMARY')!;assert.equal(summary.failureCount,1);assert.equal(summary.retryChainId,original.retryChainId);assert.equal(summary.firstPendingAt,original.firstPendingAt);assert.equal(summary.status,'DELIVERED');
+test('known acceptance with result save failure only retries saving, never the message', async (t) => {
+  const f = await queued();
+  t.after(f.close);
+  let calls = 0;
+  const d = new NotificationDispatcher({
+    store: f.store,
+    nowMs: () => Date.parse(f.clock()),
+    sender: {
+      send: async () => {
+        calls++;
+        f.database.exec(
+          "CREATE TEMP TRIGGER fail_result BEFORE UPDATE ON hedge_notification_outbox BEGIN SELECT RAISE(ABORT,'synthetic result disk failure'); END;"
+        );
+        return { kind: 'ACCEPTED', evidence: 'synthetic accepted' };
+      }
+    }
+  });
+  await d.runOnce();
+  assert.equal(calls, 1);
+  assert.equal(f.store.notifications()[0]?.status, 'SENDING');
+  f.advance(86400000);
+  await d.runOnce();
+  assert.equal(calls, 1);
+  f.database.exec('DROP TRIGGER fail_result');
+  await d.runOnce();
+  assert.equal(calls, 1);
+  assert.equal(f.store.notifications()[0]?.status, 'DELIVERED');
 });
-test('summary creation and new revisions never bypass the original backoff',async t=>{
- const f=notificationFixture();t.after(f.close);f.sender.results.push({kind:'UNKNOWN',evidence:'synthetic'});const d=new NotificationDispatcher(f.options);await d.runOnce();
- f.advance(6100);f.observe('1.1');await d.runOnce();assert.equal(f.sender.calls.length,1);assert.equal(f.repo.shared.notifications().some(n=>n.kind==='SUMMARY'),false,'not due: do not accumulate summaries');
- f.advance(3899);await d.runOnce();assert.equal(f.sender.calls.length,1);f.advance(1);await d.runOnce();assert.equal(f.sender.calls.length,2);
+test('single dispatcher cannot overlap sends and stop waits for the in-flight result', async (t) => {
+  const f = await queued();
+  t.after(f.close);
+  let calls = 0,
+    release!: (r: DingtalkAttemptResult) => void;
+  const gate = new Promise<DingtalkAttemptResult>((r) => {
+    release = r;
+  });
+  const d = new NotificationDispatcher({
+    store: f.store,
+    nowMs: () => Date.parse(f.clock()),
+    sender: {
+      send: async () => {
+        calls++;
+        return gate;
+      }
+    }
+  });
+  const run = d.runOnce();
+  await new Promise((r) => setImmediate(r));
+  await d.runOnce();
+  assert.equal(calls, 1);
+  let stopped = false;
+  const stopping = d.stop().then(() => {
+    stopped = true;
+  });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(stopped, false);
+  release({ kind: 'ACCEPTED', evidence: 'fake' });
+  await run;
+  await stopping;
+  assert.equal(stopped, true);
 });
-test('a logical timeout cannot release a real request slot, and late acceptance belongs to its original attempt',async t=>{
- const f=notificationFixture();t.after(f.close);let release!:()=>void;const gate=new Promise<void>(r=>{release=r});let calls=0;
- const sender={send:async()=>{calls++;return {kind:'UNKNOWN' as const,evidence:'synthetic logical timeout'};},waitForIdle:async()=>{await gate;return {kind:'ACCEPTED' as const,evidence:'synthetic late acceptance'};}};
- const d=new NotificationDispatcher({...f.options,sender});const first=d.runOnce();await new Promise(r=>setImmediate(r));f.advance(30000);await d.runOnce();
- let stopped=false;const stop=d.stop().then(()=>{stopped=true;});await new Promise(r=>setImmediate(r));
- try{assert.equal(calls,1);assert.equal(stopped,false);}finally{release();await Promise.all([first,stop]);}
- assert.equal(f.repo.shared.notifications()[0]?.status,'DELIVERED');
+test('global cooldown applies to other alerts and restart retains a 60s conservative delay', async (t) => {
+  const f = await queued();
+  t.after(f.close);
+  let calls = 0;
+  const options = {
+    store: f.store,
+    nowMs: () => Date.parse(f.clock()),
+    random: () => 0,
+    sender: {
+      send: async () => {
+        calls++;
+        return {
+          kind: 'REJECTED' as const,
+          evidence: 'fake 429',
+          cooldownMs: 900000
+        };
+      }
+    }
+  };
+  const d = new NotificationDispatcher(options);
+  await d.runOnce();
+  assert.equal(calls, 1);
+  f.advance(600000);
+  await d.runOnce();
+  assert.equal(calls, 1);
+  const restarted = new NotificationDispatcher(options);
+  f.advance(299999);
+  await restarted.runOnce();
+  assert.equal(calls, 1);
+  f.advance(1);
+  await restarted.runOnce();
+  assert.equal(calls, 2);
 });
-test('channel configuration failure waits for a changed signing configuration before resuming original chain',async t=>{
- const f=notificationFixture();t.after(f.close);f.sender.results.push({kind:'BLOCKED',scope:'CHANNEL',evidence:'synthetic auth rejected',repairTag:'config-a'});
- const d=new NotificationDispatcher({...f.options,configurationTag:'config-a'});await d.runOnce();f.advance(86400000);await d.runOnce();assert.equal(f.sender.calls.length,1);
- const repaired=new NotificationDispatcher({...f.options,configurationTag:'config-b'});f.advance(60000);await repaired.runOnce();assert.equal(f.sender.calls.length,2);
- assert.equal(f.repo.shared.notifications()[0]?.status,'BLOCKED');assert.ok(f.repo.shared.notifications()[0]?.supersededBy);
+
+test('unknown first alert plus reliable recovery sends a new current summary without resetting C', async (t) => {
+  const f = await queued();
+  t.after(f.close);
+  const bodies: string[] = [];
+  const d = new NotificationDispatcher({
+    store: f.store,
+    nowMs: () => Date.parse(f.clock()),
+    random: () => 0,
+    atAllOnCritical: true,
+    sender: {
+      send: async (p) => {
+        bodies.push(p.text);
+        return bodies.length === 1
+          ? { kind: 'UNKNOWN', evidence: 'synthetic lost response' }
+          : { kind: 'ACCEPTED', evidence: 'synthetic received' };
+      }
+    }
+  });
+  await d.runOnce();
+  const original = f.store.notifications()[0]!;
+  const originalBody = original.frozenPayload.text;
+  f.advance(5000);
+  f.restoreLookups();
+  await f.reconciliation.run(f.strategyId);
+  f.monitoring.scanOnce();
+  await d.runOnce();
+  assert.equal(bodies.length, 1);
+  f.advance(5000);
+  await d.runOnce();
+  assert.equal(bodies.length, 2);
+  assert.match(bodies[1]!, /此前异常，现已恢复/);
+  assert.match(bodies[1]!, /此前通知可能已收到/);
+  const history = f.store.notifications();
+  assert.equal(history.find((n) => n.id === original.id)?.status, 'UNKNOWN');
+  assert.equal(
+    history.find((n) => n.id === original.id)?.frozenPayload.text,
+    originalBody
+  );
+  const summary = history.find((n) => n.kind === 'SUMMARY')!;
+  assert.equal(summary.failureCount, 1);
+  assert.equal(summary.firstPendingAt, original.firstPendingAt);
+  assert.equal(summary.status, 'DELIVERED');
+  assert.equal(summary.frozenPayload.atAll, false);
+  assert.ok(summary.covers.includes(original.id));
 });
-test('wall-clock rollback stops dispatch while preserving pending records',async t=>{
- const f=notificationFixture();t.after(f.close);const d=new NotificationDispatcher(f.options);f.rollback();await d.runOnce();assert.equal(f.sender.calls.length,0);assert.equal(d.health().status,'BLOCKED');
+
+test('a permanent item failure waits for changed facts and never blindly retries', async (t) => {
+  const f = await queued();
+  t.after(f.close);
+  let calls = 0;
+  const d = new NotificationDispatcher({
+    store: f.store,
+    nowMs: () => Date.parse(f.clock()),
+    sender: {
+      send: async () => {
+        calls++;
+        return {
+          kind: 'BLOCKED',
+          scope: 'ITEM',
+          evidence: 'synthetic illegal message'
+        };
+      }
+    }
+  });
+  await d.runOnce();
+  f.advance(86400000);
+  await d.runOnce();
+  assert.equal(calls, 1);
+  assert.equal(f.store.notifications()[0]?.status, 'BLOCKED');
 });
-test('risk reminders wait thirty minutes after acceptance, require fresh evidence and never create a second unresolved chain',async t=>{
- const f=notificationFixture();t.after(f.close);const d=new NotificationDispatcher(f.options);await d.runOnce();
- f.advance(1799999);f.observe('1.4');await d.runOnce();assert.equal(f.sender.calls.length,1);
- f.advance(1);await d.runOnce();assert.equal(f.sender.calls.length,2);assert.equal(f.repo.shared.notifications().at(-1)?.kind,'REMINDER');
- f.advance(1800000);await d.runOnce();assert.equal(f.sender.calls.length,2,'old risk evidence cannot create a reminder');
- f.observe('1.4');f.sender.results.push({kind:'UNKNOWN',evidence:'synthetic lost reminder'});await d.runOnce();
- f.advance(1800000);f.observe('1.4');await d.runOnce();assert.equal(f.repo.shared.notifications().filter(n=>n.kind==='REMINDER').length,2);
+test('intent commit acknowledgment lost after commit still makes zero calls and can recover on a later tick', async (t) => {
+  const f = await queued();
+  t.after(f.close);
+  let calls = 0;
+  const original = f.store.claimDue.bind(f.store);
+  let first = true;
+  f.store.claimDue = (...args) => {
+    const claimed = original(...args);
+    if (first && claimed) {
+      first = false;
+      throw new Error('synthetic commit acknowledgement lost');
+    }
+    return claimed;
+  };
+  const d = new NotificationDispatcher({
+    store: f.store,
+    nowMs: () => Date.parse(f.clock()),
+    random: () => 0,
+    sender: {
+      send: async () => {
+        calls++;
+        return { kind: 'ACCEPTED', evidence: 'fake' };
+      }
+    }
+  });
+  await d.runOnce();
+  assert.equal(calls, 0);
+  assert.equal(f.store.notifications()[0]?.status, 'SENDING');
+  f.advance(10000);
+  await d.runOnce();
+  f.advance(30000);
+  await d.runOnce();
+  assert.equal(
+    calls,
+    1,
+    'same process knows its failed claim did not invoke the sender'
+  );
 });
-test('NOT_CONFIGURED performs no send and ITEM blocking does not delay another alert',async t=>{
- const f=notificationFixture();t.after(f.close);await new NotificationDispatcher({...f.options,configured:'NOT_CONFIGURED'}).runOnce();assert.equal(f.sender.calls.length,0);
- f.sender.results.push({kind:'BLOCKED',scope:'ITEM',evidence:'synthetic invalid message'});const d=new NotificationDispatcher(f.options);await d.runOnce();
- f.advance(86400000);await d.runOnce();assert.equal(f.sender.calls.length,1);
- f.observe('1.8');f.observe('1.8');f.observe('1.4');f.advance(6100);await d.runOnce();assert.equal(f.sender.calls.length,2);
+
+test('channel rejection remains blocked for unchanged configuration and resumes through a new summary after repair', async (t) => {
+  const f = await queued();
+  t.after(f.close);
+  let calls = 0;
+  const options = {
+    store: f.store,
+    nowMs: () => Date.parse(f.clock()),
+    random: () => 0,
+    configurationTag: 'synthetic-config-a',
+    sender: {
+      send: async () => {
+        calls++;
+        return {
+          kind: 'BLOCKED' as const,
+          scope: 'CHANNEL' as const,
+          evidence: 'synthetic rejected signing configuration',
+          repairTag: 'synthetic-config-a'
+        };
+      }
+    }
+  };
+  await new NotificationDispatcher(options).runOnce();
+  const original = f.store.notifications()[0]!;
+  f.advance(86400000);
+  await new NotificationDispatcher(options).runOnce();
+  assert.equal(calls, 1);
+  const repaired = new NotificationDispatcher({
+    ...options,
+    configurationTag: 'synthetic-config-b',
+    sender: {
+      send: async () => {
+        calls++;
+        return { kind: 'ACCEPTED', evidence: 'fake accepted' };
+      }
+    }
+  });
+  f.advance(60000);
+  await repaired.runOnce();
+  assert.equal(calls, 2);
+  assert.equal(f.store.notification(original.id)?.status, 'BLOCKED');
+  assert.ok(f.store.notification(original.id)?.supersededBy);
+  assert.equal(
+    f.store.notifications().find((n) => n.kind === 'SUMMARY')?.status,
+    'DELIVERED'
+  );
 });
-test('nonfinite or regressing monotonic clocks fail closed before claiming',async t=>{
- const f=notificationFixture();t.after(f.close);let mono=10;const d=new NotificationDispatcher({...f.options,monotonicMs:()=>mono});await d.runOnce();f.advance(6100);f.observe('1.1');mono=9;await d.runOnce();assert.equal(f.sender.calls.length,1);assert.equal(d.health().status,'BLOCKED');
- mono=NaN;await d.runOnce();assert.equal(f.sender.calls.length,1);
+test('summary uses last-known wording when monitoring cannot verify current risk', async (t) => {
+  const f = await queued();
+  t.after(f.close);
+  const bodies: string[] = [];
+  const d = new NotificationDispatcher({
+    store: f.store,
+    nowMs: () => Date.parse(f.clock()),
+    random: () => 0,
+    currentMonitoringTrusted: () => false,
+    sender: {
+      send: async (p) => {
+        bodies.push(p.text);
+        return { kind: 'ACCEPTED', evidence: 'fake' };
+      }
+    }
+  });
+  await d.runOnce();
+  assert.equal(bodies.length, 1);
+  assert.match(bodies[0]!, /最后已知.*当前无法核实/);
 });
-test('outbox index corruption and terminal rewrites are rejected with evidence',async t=>{
- const f=notificationFixture();t.after(f.close);const d=new NotificationDispatcher(f.options);await d.runOnce();const delivered=f.repo.shared.notifications()[0]!;
- assert.throws(()=>f.repo.shared.saveNotification({...delivered,status:'PENDING'}),/DELIVERED/);
- f.db.prepare("UPDATE hedge_notification_outbox SET status='PENDING' WHERE id=?").run(delivered.id);
- assert.throws(()=>f.repo.shared.notification(delivered.id),/status.*PENDING.*DELIVERED/);
+test('unknown attempts continue beyond 24 hours without resetting the original retry chain', async (t) => {
+  const f = await queued();
+  t.after(f.close);
+  let calls = 0;
+  const d = new NotificationDispatcher({
+    store: f.store,
+    nowMs: () => Date.parse(f.clock()),
+    random: () => 0,
+    sender: {
+      send: async () => {
+        calls++;
+        return { kind: 'UNKNOWN', evidence: 'synthetic no response' };
+      }
+    }
+  });
+  const original = f.store.notifications()[0]!;
+  for (let i = 0; i < 55; i++) {
+    await d.runOnce();
+    f.advance(1800000);
+  }
+  const current = f.store.notification(original.id)!;
+  assert.equal(calls, 55);
+  assert.equal(current.failureCount, 55);
+  assert.equal(current.retryChainId, original.retryChainId);
+  assert.equal(current.firstPendingAt, original.firstPendingAt);
 });
-test('mismatched attempt preserves conflict evidence and fails closed',async t=>{
- const f=notificationFixture();t.after(f.close);const item=f.repo.shared.claimDue(new Date(f.now()).toISOString())!;
- assert.throws(()=>f.repo.shared.recordAttemptResult(item.id,'wrong-attempt',{kind:'ACCEPTED',evidence:'synthetic wrong identity'},new Date(f.now()).toISOString(),()=>0),/attempt.*wrong-attempt/);
- assert.equal(f.repo.shared.notification(item.id)?.status,'SENDING');assert.match(JSON.stringify(f.db.prepare("SELECT evidence_json FROM hedge_monitoring_events WHERE kind='notification_result'").all()),/wrong-attempt/);
+test('changed facts cannot supersede SENDING and become a summary only after the attempt result is saved', async (t) => {
+  const f = await queued();
+  t.after(f.close);
+  let release!: (r: DingtalkAttemptResult) => void;
+  let calls = 0;
+  const d = new NotificationDispatcher({
+    store: f.store,
+    nowMs: () => Date.parse(f.clock()),
+    random: () => 0,
+    sender: {
+      send: async () => {
+        calls++;
+        return calls === 1
+          ? new Promise((r) => {
+              release = r;
+            })
+          : { kind: 'ACCEPTED', evidence: 'fake' };
+      }
+    }
+  });
+  const run = d.runOnce();
+  await new Promise((r) => setImmediate(r));
+  const original = f.store.notifications()[0]!;
+  f.restoreLookups();
+  await f.reconciliation.run(f.strategyId);
+  f.store.coalesce(original.alertId);
+  await d.runOnce();
+  assert.equal(calls, 1);
+  assert.equal(f.store.notification(original.id)?.supersededBy, null);
+  release({ kind: 'UNKNOWN', evidence: 'fake lost response' });
+  await run;
+  f.advance(10000);
+  await d.runOnce();
+  assert.equal(calls, 2);
+  assert.equal(f.store.notification(original.id)?.status, 'UNKNOWN');
+  assert.ok(f.store.notification(original.id)?.supersededBy);
 });
-test('critical first messages honor atAll while recurrence links a new instance and rule changes are explicit',async t=>{
- const f=notificationFixture(true);t.after(f.close);f.observe('1.1');const upgrade=f.repo.shared.notifications().find(n=>n.kind==='UPGRADE')!;assert.equal(upgrade.frozenPayload.atAll,true);
+test('startup recovers a committed intent without a retained result as UNKNOWN and duplicate completion is idempotent', async (t) => {
+  const f = await queued();
+  t.after(f.close);
+  const original = f.store.claimDue(f.clock())!;
+  f.store.recoverSending(f.clock(), () => 0);
+  const recovered = f.store.notification(original.id)!;
+  assert.equal(recovered.status, 'UNKNOWN');
+  assert.equal(recovered.attemptId, original.attemptId);
+  assert.equal(recovered.failureCount, 1);
+  f.store.recordAttemptResult(
+    original.id,
+    original.attemptId!,
+    recovered.diagnostic!,
+    recovered.completedAt!,
+    () => 0
+  );
+  assert.equal(f.store.notification(original.id)?.failureCount, 1);
+  assert.throws(()=>f.store.recordAttemptResult(
+    original.id,
+    'unrelated-attempt',
+    { kind: 'ACCEPTED', evidence: 'late wrong identity' },
+    f.clock(),
+    () => 0
+  ),/attempt identity failed/);
+  assert.equal(f.store.notification(original.id)?.status, 'UNKNOWN');
 });
-test('recurrence links a distinct prior instance',async t=>{
- const f=notificationFixture();t.after(f.close);
- f.observe('1.8');f.observe('1.8');const old=f.repo.readAlerts({limit:50}).items.find(a=>!a.active)!;f.observe('1.4');const current=f.repo.readAlerts({limit:50}).items.find(a=>a.active)!;
- assert.notEqual(current.id,old.id);assert.equal(current.evidence.previousInstanceId,old.id);
- });
-test('rule changes are explicit in recovery messages',async t=>{
- const f=notificationFixture();t.after(f.close);const changed={...f.repo.policy,version:'synthetic-policy-v2'};f.observe('1.8',changed);f.observe('1.8',changed);
- const recovery=f.repo.shared.notifications().filter(n=>n.kind==='RECOVERY').at(-1)!;assert.match(recovery.frozenPayload.text,/规则已变更/);assert.equal(recovery.frozenPayload.atAll,false);
-});
-test('channel health reports cooldown immediately and storage faults until persistence recovers',async t=>{
- const f=notificationFixture();t.after(f.close);const states:unknown[]=[];f.sender.results.push({kind:'REJECTED',cooldownMs:600000,evidence:'synthetic rate limit'});
- const options=Object.assign(f.options,{onHealthChange:(state:unknown)=>states.push(state)});const d=new NotificationDispatcher(options);await d.runOnce();assert.equal(d.health().status,'COOLDOWN');assert.ok(states.length);
- const broken=notificationFixture();t.after(broken.close);broken.db.exec("CREATE TEMP TRIGGER fail_claim BEFORE UPDATE ON hedge_notification_outbox BEGIN SELECT RAISE(ABORT,'synthetic unavailable storage'); END");const b=new NotificationDispatcher(broken.options);await b.runOnce();assert.equal(b.health().status,'STORAGE_UNAVAILABLE');assert.equal(broken.sender.calls.length,0);
- broken.db.exec('DROP TRIGGER fail_claim');await b.runOnce();await b.runOnce();assert.equal(b.health().status,'READY');
-});
-test('HEDGE and POSITION_RISK share the same sender and request spacing',async t=>{
- const f=notificationFixture();t.after(f.close);const {newNotification}=await import('../../src/monitoring/hedge-monitoring.js');const now=new Date(f.now()).toISOString();
- const alert={sourceKind:'HEDGE' as const,id:'synthetic-hedge-alert',strategyId:null,key:'synthetic-hedge-key',ruleCode:'CHECK_STALE',severity:'WARNING' as const,highestSeverity:'WARNING' as const,active:true,firstSeenAt:now,updatedAt:now,recoveredAt:null,revision:1,evidence:{reason:'synthetic stale check'},lastDeliveredAt:null};
- f.repo.shared.commitObservation({alerts:[alert],notifications:[newNotification(alert,'FIRST',now,[])]});const d=new NotificationDispatcher(f.options);await d.runOnce();await d.runOnce();assert.equal(f.sender.calls.length,1);f.advance(6100);await d.runOnce();assert.equal(f.sender.calls.length,2);assert.ok(f.sender.calls.some(p=>p.title.includes('持仓风险')));assert.ok(f.sender.calls.some(p=>p.title.includes('对冲报警')));
+test('critical activity mentions everyone only when configured, including reminders and summaries; recovery never mentions everyone', async (t) => {
+  const f = await queued();
+  t.after(f.close);
+  const alert = {
+    ...f.store.alerts()[0]!,
+    severity: 'CRITICAL' as const,
+    highestSeverity: 'CRITICAL' as const
+  };
+  for (const kind of ['FIRST', 'UPGRADE', 'REMINDER', 'SUMMARY'] as const) {
+    assert.equal(
+      newNotification(alert, kind, f.clock(), [], true).frozenPayload.atAll,
+      true
+    );
+    assert.equal(
+      newNotification(alert, kind, f.clock(), [], false).frozenPayload.atAll,
+      false
+    );
+  }
+  assert.equal(
+    newNotification(
+      { ...alert, active: false },
+      'RECOVERY',
+      f.clock(),
+      [],
+      true
+    ).frozenPayload.atAll,
+    false
+  );
 });

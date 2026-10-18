@@ -1,3 +1,4 @@
+import { SQLITE_HEDGE_LOOP_SCHEMA } from '../../src/storage/hedge-loop-schema.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import Database from 'better-sqlite3';
@@ -65,12 +66,12 @@ test('indexed and JSON alert identities cannot silently diverge',t=>{
 });
 test('known v4 monitoring schema upgrades once without changing existing facts or business rows',()=>{
  const db=new Database(':memory:');try{
-  db.exec(SQLITE_STRATEGY_SCHEMA);for(const object of V4_MONITORING_SCHEMA_OBJECTS)db.exec(object.sql);
+  db.exec(SQLITE_STRATEGY_SCHEMA.replace(SQLITE_HEDGE_LOOP_SCHEMA,''));for(const object of V4_MONITORING_SCHEMA_OBJECTS)db.exec(object.sql);
   db.exec('DROP TABLE strategy_schema_metadata; CREATE TABLE strategy_schema_metadata (singleton INTEGER PRIMARY KEY CHECK(singleton=1), version INTEGER NOT NULL CHECK(version=4)); INSERT INTO strategy_schema_metadata VALUES(1,4);');
   db.prepare('INSERT INTO hedge_monitoring_events(strategy_id,occurred_at,kind,evidence_json) VALUES(NULL,?,?,?)').run('2026-10-17T00:00:00.000Z','gap','{"check":"synthetic v4 fact"}');
   const before=db.prepare('SELECT id,occurred_at,kind,evidence_json FROM hedge_monitoring_events').all();
   new SqliteStrategyRepository(db);new SqliteStrategyRepository(db);
-  assert.equal((db.prepare('SELECT version FROM strategy_schema_metadata').get()as{version:number}).version,5);
+  assert.equal((db.prepare('SELECT version FROM strategy_schema_metadata').get()as{version:number}).version,6);
   assert.deepEqual(db.prepare('SELECT id,occurred_at,kind,evidence_json FROM hedge_monitoring_events').all(),before);
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
  }finally{db.close();}

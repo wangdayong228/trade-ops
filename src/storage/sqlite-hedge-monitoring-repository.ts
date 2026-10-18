@@ -28,8 +28,11 @@ export class SqliteHedgeMonitoringRepository {
   }
 
   snapshot(strategyId: string): MonitoringSnapshot | null {
-    const row=this.database.prepare('SELECT data_json FROM hedge_monitoring_snapshots WHERE strategy_id=?').get(strategyId) as {data_json:unknown}|undefined;
-    return row ? validateMonitoringSnapshot(parseMonitoringJson(row.data_json,`monitoring snapshot ${strategyId}`),strategyId) : null;
+    const row=this.database.prepare('SELECT * FROM hedge_monitoring_snapshots WHERE strategy_id=?').get(strategyId) as {strategy_id:string;observed_at:string;data_json:unknown}|undefined;
+    if(!row)return null;
+    const value=validateMonitoringSnapshot(parseMonitoringJson(row.data_json,`monitoring snapshot ${strategyId}`),strategyId);
+    if(row.observed_at!==value.observedAt)throw new Error(`monitoring snapshot ${strategyId}.observedAt: expected indexed timestamp ${row.observed_at}; actual JSON ${value.observedAt}`);
+    return value;
   }
 
   appendEvent(event: Omit<MonitoringEvent,'id'>): void {
@@ -80,6 +83,37 @@ export class SqliteHedgeMonitoringRepository {
     return row?parseNotificationRow(row):null;
   }
 
+  currentNotifications(): OutboxNotification[] {
+    return (
+      this.database
+        .prepare(
+          "SELECT * FROM hedge_notification_outbox WHERE superseded_by IS NULL AND status<>'DELIVERED' ORDER BY rowid"
+        )
+        .all() as Array<Record<string, unknown>>
+    ).map((row) => parseNotificationRow(row as unknown as NotificationRow));
+  }
+
+  recentNotifications(strategyId: string, limit = 50): OutboxNotification[] {
+    return (
+      this.database
+        .prepare(
+          `SELECT n.* FROM hedge_notification_outbox n JOIN hedge_alerts a ON a.id=n.alert_id
+      WHERE a.strategy_id=? ORDER BY n.rowid DESC LIMIT ?`
+        )
+        .all(strategyId, limit) as Array<Record<string, unknown>>
+    )
+      .reverse()
+      .map((row) => parseNotificationRow(row as unknown as NotificationRow));
+  }
+
+  notificationStats() {
+    const state=this.notificationState();
+    const iso=(value:number|null)=>value===null?null:new Date(value).toISOString();
+    return {historicalUnknown:state.historicalUnknownCount,summaries:state.summaryCount,
+      lastDeliveredAt:iso(state.lastAcceptedAtMs),lastStart:iso(state.lastStartMs),
+      cooldownUntil:iso(state.cooldownUntilMs),lastFailure:state.lastFailure};
+  }
+
   notificationState(): NotificationState {
     const invalid=this.database.prepare(`SELECT id FROM hedge_notification_outbox WHERE
       id IS NOT json_extract(data_json,'$.id') OR alert_id IS NOT json_extract(data_json,'$.alertId') OR
@@ -93,14 +127,16 @@ export class SqliteHedgeMonitoringRepository {
       coalesce(sum(superseded_by IS NULL AND status IN ('PENDING','SENDING')),0) pendingCount,
       coalesce(sum(superseded_by IS NULL AND status='UNKNOWN'),0) retryUnknownCount,
       coalesce(sum(superseded_by IS NOT NULL AND status='UNKNOWN'),0) historicalUnknownCount,
+      coalesce(sum(json_extract(data_json,'$.kind')='SUMMARY'),0) summaryCount,
       max(CASE WHEN status='DELIVERED' THEN json_extract(data_json,'$.completedAt') END) lastAccepted,
       min(CASE WHEN superseded_by IS NULL AND status!='DELIVERED' THEN json_extract(data_json,'$.firstPendingAt') END) oldestPending,
       min(CASE WHEN superseded_by IS NULL AND status!='DELIVERED' THEN next_attempt_at END) nextAttempt,
       max(json_extract(data_json,'$.lastAttemptAt')) lastStart,
       max(json_extract(data_json,'$.cooldownUntil')) cooldown
-      FROM hedge_notification_outbox`).get() as {total:number;pendingCount:number;retryUnknownCount:number;historicalUnknownCount:number;lastAccepted:string|null;oldestPending:string|null;nextAttempt:string|null;lastStart:string|null;cooldown:string|null};
-    const time=(value:string|null):number|null=>{if(value===null)return null;const ms=Date.parse(value);if(!Number.isFinite(ms))throw new Error(`notification timestamp aggregation: expected UTC timestamp; actual ${value}`);return ms;};
-    return {hasHistory:row.total>0,pendingCount:row.pendingCount,retryUnknownCount:row.retryUnknownCount,historicalUnknownCount:row.historicalUnknownCount,
+      FROM hedge_notification_outbox`).get() as {total:number;pendingCount:number;retryUnknownCount:number;historicalUnknownCount:number;summaryCount:number;lastAccepted:string|null;oldestPending:string|null;nextAttempt:string|null;lastStart:string|null;cooldown:string|null};
+    const time=(value:string|null):number|null=>{if(value===null)return null;const ms=Date.parse(value);if(!Number.isFinite(ms)||new Date(ms).toISOString()!==value)throw new Error(`notification timestamp aggregation: expected UTC timestamp; actual ${value}`);return ms;};
+    const lastFailure=this.database.prepare("SELECT id FROM hedge_notification_outbox WHERE json_extract(data_json,'$.diagnostic.kind') IS NOT NULL AND json_extract(data_json,'$.diagnostic.kind')<>'ACCEPTED' ORDER BY rowid DESC LIMIT 1").get() as {id:string}|undefined;
+    return {summaryCount:row.summaryCount,lastFailure:lastFailure?this.notification(lastFailure.id)!.diagnostic:null,hasHistory:row.total>0,pendingCount:row.pendingCount,retryUnknownCount:row.retryUnknownCount,historicalUnknownCount:row.historicalUnknownCount,
       lastAcceptedAtMs:time(row.lastAccepted),oldestPendingAtMs:time(row.oldestPending),nextAttemptAtMs:time(row.nextAttempt),lastStartMs:time(row.lastStart),cooldownUntilMs:time(row.cooldown)};
   }
 
@@ -189,7 +225,10 @@ export class SqliteHedgeMonitoringRepository {
       summary.covers=[...new Set(queued.flatMap(n=>[n.id,...n.covers]))];
       summary.frozenPayload.atAll=atAllOnCritical&&monitoringTrusted&&alert.active&&alert.severity==='CRITICAL';
       summary.monitoringTrusted=monitoringTrusted;
-      if(!monitoringTrusted)summary.frozenPayload.text=`最后已知风险，当前无法核实。以下为最后记录的事实，不能据此推断当前已恢复。\n${summary.frozenPayload.text}`;
+      if(!monitoringTrusted){
+        summary.frozenPayload.title=`Trade Ops ${alert.sourceKind==='POSITION_RISK'?'持仓风险':'对冲报警'}｜最后已知，当前无法核实｜${alert.ruleCode}`;
+        summary.frozenPayload.text=`最后已知风险，当前无法核实。以下为最后记录的事实，不能据此推断当前已恢复。\n${summary.frozenPayload.text.replace('此前异常，现已恢复','最后记录为恢复（当前无法核实）').replace('当前仍异常','最后记录为异常（当前无法核实）')}`;
+      }
       const unknown=history.some(n=>(summary.covers.includes(n.id))&&n.status==='UNKNOWN');
       summary.frozenPayload.text+=`\n汇总 ${summary.covers.length} 条历史通知。${unknown?'此前通知可能已收到，重试可能重复。':'原项未发送或明确受阻，已汇总替代。'}`;
       this.saveNotification(summary);
@@ -233,6 +272,6 @@ function parseAlertRow(row:AlertRow):HedgeAlert {
 }
 
 export interface NotificationState {
-  hasHistory:boolean;pendingCount:number;retryUnknownCount:number;historicalUnknownCount:number;
+  summaryCount:number;lastFailure:DingtalkAttemptResult|null;hasHistory:boolean;pendingCount:number;retryUnknownCount:number;historicalUnknownCount:number;
   lastAcceptedAtMs:number|null;oldestPendingAtMs:number|null;nextAttemptAtMs:number|null;lastStartMs:number|null;cooldownUntilMs:number|null;
 }

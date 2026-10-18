@@ -7,6 +7,7 @@ export interface DispatcherOptions {
   nowMs?:()=>number;monotonicMs?:()=>number;random?:()=>number;
   configured?:'READY'|'NOT_CONFIGURED'|'BLOCKED';atAllOnCritical?:boolean;
   configurationEvidence?:unknown;
+  onFault?:(evidence:unknown)=>void;
   onHealthChange?:(health:Record<string,unknown>)=>void;
   configurationTag?:string;secretProvider?:()=>readonly string[];
   canDispatch?:()=>boolean;
@@ -83,10 +84,12 @@ export class NotificationDispatcher {
         try{const late=await this.options.sender.waitForIdle();if(late&&result.kind!=='ACCEPTED')result=late;}
         catch(error){if(result.kind!=='ACCEPTED')result={kind:'UNKNOWN',evidence:projectErrorEvidence(error,this.options.secretProvider?.()??[],false)};}
       }
+      if(result.kind!=='ACCEPTED'){const {repairTag:_,...evidence}=result;this.reportFault(evidence);}
       this.pendingSave={id:item.id,attemptId:item.attemptId!,result,endedAt:new Date(Math.max(wall,this.nowMs())).toISOString()};
       this.savePending();
-    } catch(error){this.storageFault=operation==='STORAGE';this.fault=projectErrorEvidence(error,this.options.secretProvider?.()??[],false);}
+    } catch(error){this.storageFault=operation==='STORAGE';this.fault=projectErrorEvidence(error,this.options.secretProvider?.()??[],false);this.reportFault(this.fault);}
   }
+  private reportFault(evidence:unknown):void{try{this.options.onFault?.(evidence);}catch{/* Diagnostics cannot authorize another send. */}}
   private savePending():void {
     const pending=this.pendingSave!;
     this.options.store.recordAttemptResult(pending.id,pending.attemptId,pending.result,pending.endedAt,this.options.random??Math.random);

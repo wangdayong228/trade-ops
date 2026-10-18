@@ -62,8 +62,9 @@ export class DingtalkClient {
         if(code===0)return {kind:'BLOCKED' as const,scope:'CHANNEL' as const,evidence};
         if(code===null)return {kind:'UNKNOWN' as const,evidence};
         // Known configuration/signature codes block the channel; other permanent messages need protocol review.
-        const channelCodes=new Set([40014,40035,400102,400103,400104,400105,400106,400107]);
-        return {kind:'BLOCKED' as const,scope:'CHANNEL' as const,evidence,...channelCodes.has(code)?{repairTag:this.configurationTag()!}:{}};
+        const channelCodes=new Set([400101,400102,400106,400013,310000]);
+        const itemCodes=new Set([40035,43004,400105,430101,430102,430103,430104]);
+        return {kind:'BLOCKED' as const,scope:itemCodes.has(code)?'ITEM' as const:'CHANNEL' as const,evidence,...channelCodes.has(code)?{repairTag:this.configurationTag()!}:{}};
       })();
       const actual=request.catch(error=>({kind:'UNKNOWN' as const,evidence:{httpStatus:httpStatus??null,error:projectErrorEvidence(error,secrets,false)},...rateCooldown===undefined?{}:{cooldownMs:rateCooldown}}));
       this.inFlight=actual;

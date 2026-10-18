@@ -1,4 +1,12 @@
 import { assertMonitoringSchema, assertV4MonitoringSchema, migrateMonitoringSchema, upgradeV4MonitoringSchema } from './hedge-monitoring-schema.js';
+import { normalizeCommonBaseQuantity } from '../domain/quantity-normalizer.js';
+import { isDeepStrictEqual } from 'node:util';
+import { calculateLoopProgress, validateHedgeLoopInput, type HedgeLoopInput, type HedgeLoopState } from '../domain/hedge-loop.js';
+import { hedgedBaseQuantity } from '../strategy/hedge-loop-evidence.js';
+import { inspectLocalTopology } from '../strategy/hedge-reconciliation-evidence.js';
+import { SqliteHedgeLoopStore, type HedgeLoopRawFacts } from './sqlite-hedge-loop-store.js';
+import type { HedgeLoopRepository, HedgeLoopSnapshot, HedgeLoopBatch, HedgeLoopRecord } from './hedge-loop-repository.js';
+import { SQLITE_HEDGE_LOOP_SCHEMA, assertHedgeLoopSchema } from './hedge-loop-schema.js';
 import { diagnosticValue } from '../errors/error-evidence.js';
 import { randomUUID } from 'node:crypto';
 import Database from 'better-sqlite3';
@@ -33,7 +41,8 @@ import {
   SQLITE_STRATEGY_SCHEMA,
   SQLITE_V2_STRATEGIES_TABLE,
   SQLITE_V3_SCHEMA_METADATA,
-  SQLITE_V3_STRATEGIES_TABLE
+  SQLITE_V3_STRATEGIES_TABLE,
+  SQLITE_V3_TO_V4_MIGRATION, SQLITE_V6_SCHEMA_METADATA
 } from './schema.js';
 import type {
   OrderSubmissionDisposition,
@@ -1336,7 +1345,7 @@ function schemaError(actual: string): TradeOpsError {
       table: 'strategies',
       operation: 'prepare strategy schema'
     },
-    expected: 'exact known strategy schema version 1, 2, 3, 4, or 5',
+    expected: 'exact known strategy schema version 1 through 6',
     actual: actual.length <= 2000 ? actual : `schema diagnostic length ${actual.length}; full detail in evidence`
   }, undefined, actual.length <= 2000 ? undefined : { cause: new Error(actual) });
 }
@@ -1429,16 +1438,21 @@ function schemaMetadata(database: Database.Database): SchemaMetadataRow[] {
 
 function validMetadata(
   rows: readonly SchemaMetadataRow[],
-  version: 2 | 3 | 4 | 5
+  version: 2 | 3 | 4 | 5 | 6
 ): boolean {
   return rows.length === 1
     && sqliteIntegerEquals(rows[0]?.singleton, 1)
     && sqliteIntegerEquals(rows[0]?.version, version);
 }
 
+function assertNoPreexistingLoopSchema(database: Database.Database): void {
+  const objects = database.prepare(`SELECT name FROM sqlite_master WHERE name IN ('hedge_loops','hedge_loop_batches','hedge_loops_running_idx') OR tbl_name IN ('hedge_loops','hedge_loop_batches')`).pluck().all();
+  if (objects.length !== 0) throw schemaError(`pre-v4 hedge loop objects: expected absent; actual ${objects.map(diagnosticValue).join(',')}`);
+}
+
 function classifyStrategySchema(
   database: Database.Database
-): 'empty' | 'v1' | 'v2' | 'v3' | 'v4' | 'v5' {
+): 'empty' | 'v1' | 'v2' | 'v3' | 'v4' | 'v5' | 'v6' {
   const rows = database.prepare(`
     SELECT type, name, tbl_name, sql
     FROM sqlite_master
@@ -1452,6 +1466,7 @@ function classifyStrategySchema(
     return name;
   }));
   if (tableNames.size === 0) {
+    assertNoPreexistingLoopSchema(database);
     return 'empty';
   }
   if ([...RESERVED_STRATEGY_TABLE_NAMES].some((name) => tableNames.has(name))) {
@@ -1463,6 +1478,7 @@ function classifyStrategySchema(
   if (!tableNames.has('strategy_schema_metadata')) {
     if (hasBusinessTables) {
       assertV1MigrationSourceColumns(database);
+      assertNoPreexistingLoopSchema(database);
       return 'v1';
     }
     throw schemaError(`business tables: expected ${REQUIRED_BUSINESS_TABLES.join(',')}; actual ${[...tableNames].join(',')}`);
@@ -1471,11 +1487,12 @@ function classifyStrategySchema(
     throw schemaError(`business tables: expected ${REQUIRED_BUSINESS_TABLES.join(',')}; actual ${[...tableNames].join(',')}`);
   }
   const metadata = schemaMetadata(database);
-  if (validMetadata(metadata, 2)) return 'v2';
-  if (validMetadata(metadata, 3)) return 'v3';
+  if (validMetadata(metadata, 2)) { assertNoPreexistingLoopSchema(database); return 'v2'; }
+  if (validMetadata(metadata, 3)) { assertNoPreexistingLoopSchema(database); return 'v3'; }
   if (validMetadata(metadata, 4)) return 'v4';
   if (validMetadata(metadata, 5)) return 'v5';
-  throw schemaError(`schema-metadata-version-or-singleton-invalid; expected one singleton=1 version=2|3|4|5; actual ${metadata.map((row) => `singleton=${diagnosticValue(row.singleton)},version=${diagnosticValue(row.version)}`).join(';')}; count=${metadata.length}`);
+  if (validMetadata(metadata, 6)) return 'v6';
+  throw schemaError(`schema-metadata-version-or-singleton-invalid; expected one singleton=1 version=2|3|4|5|6; actual ${metadata.map((row) => `singleton=${diagnosticValue(row.singleton)},version=${diagnosticValue(row.version)}`).join(';')}; count=${metadata.length}`);
 }
 
 function assertV1MigrationSourceColumns(database: Database.Database): void {
@@ -1847,7 +1864,7 @@ function assertForeignKeysClean(database: Database.Database): void {
 
 function assertMetadataSchema(
   database: Database.Database,
-  version: 2 | 3 | 4 | 5
+  version: 2 | 3 | 4 | 5 | 6
 ): void {
   const metadataSql = canonicalSql(database.prepare(`
     SELECT sql FROM sqlite_master
@@ -1891,23 +1908,87 @@ function assertCompleteV3Schema(database: Database.Database): void {
   assertMetadataSchema(database, 3);
 }
 
-function createFreshV3Schema(database: Database.Database): void {
+function assertCompleteV4Schema(database: Database.Database): void {
+  assertV3BusinessSchema(database);
+  assertMetadataSchema(database, 4);
+  assertHedgeLoopSchema(database, canonicalSql, schemaError);
+}
+
+function assertCompleteV6Schema(database: Database.Database): void {
+  assertV3BusinessSchema(database);
+  assertMetadataSchema(database, 6);
+  assertHedgeLoopSchema(database, canonicalSql, schemaError);
+  assertMonitoringSchema(database);
+}
+
+function migrateV4ToV6Schema(database: Database.Database): void {
+  try {
+    assertForeignKeysClean(database);
+    assertV3BusinessSchema(database);
+    assertMetadataSchema(database, 4);
+    const loopObjects = database.prepare("SELECT name FROM sqlite_master WHERE name IN ('hedge_loops','hedge_loop_batches','hedge_loops_running_idx') OR tbl_name IN ('hedge_loops','hedge_loop_batches')").all();
+    if (loopObjects.length > 0) {
+      assertCompleteV4Schema(database);
+      const monitoringObjects = database.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'hedge_monitoring_%' OR name LIKE 'position_risk_%' OR name IN ('hedge_alerts','hedge_notification_outbox','hedge_alerts_active_key_idx','hedge_notification_due_idx','hedge_alerts_source_idx','hedge_notification_summary_key_idx')").all();
+      if (monitoringObjects.length !== 0) throw schemaError(`legacy loop v4 monitoring objects: expected absent; actual ${monitoringObjects.length}`);
+    } else {
+      assertV4MonitoringSchema(database);
+      assertNoPreexistingLoopSchema(database);
+    }
+    database.transaction(() => {
+      if (loopObjects.length > 0) migrateMonitoringSchema(database, 6);
+      else {
+        database.exec(SQLITE_HEDGE_LOOP_SCHEMA);
+        upgradeV4MonitoringSchema(database);
+      }
+      assertForeignKeysClean(database);
+      assertCompleteV6Schema(database);
+    })();
+  } catch (error) { throwSchemaFailure('migrate-v4-to-v6', error); }
+}
+
+function migrateV5ToV6Schema(database: Database.Database): void {
+  try {
+    assertForeignKeysClean(database);
+    assertV3BusinessSchema(database);
+    assertMetadataSchema(database, 5);
+    const risk = database.prepare("SELECT name FROM sqlite_master WHERE name='position_risk_snapshots'").get() !== undefined;
+    if (risk) {
+      assertMonitoringSchema(database);
+      assertNoPreexistingLoopSchema(database);
+    } else {
+      assertV4MonitoringSchema(database);
+      assertHedgeLoopSchema(database, canonicalSql, schemaError);
+    }
+    database.transaction(() => {
+      if (risk) {
+        database.exec(SQLITE_HEDGE_LOOP_SCHEMA);
+        database.exec(`DROP TABLE strategy_schema_metadata; ${SQLITE_V6_SCHEMA_METADATA}`);
+      } else upgradeV4MonitoringSchema(database);
+      assertForeignKeysClean(database);
+      assertCompleteV6Schema(database);
+    })();
+  } catch (error) { throwSchemaFailure('migrate-v5-to-v6', error); }
+}
+
+function createFreshV6Schema(database: Database.Database): void {
   try {
     database.transaction(() => {
       database.exec(SQLITE_STRATEGY_SCHEMA);
+      migrateMonitoringSchema(database, 6);
       assertForeignKeysClean(database);
-      assertCompleteV3Schema(database);
+      assertCompleteV6Schema(database);
     })();
     assertForeignKeysClean(database);
-    assertCompleteV3Schema(database);
+    assertCompleteV6Schema(database);
   } catch (error) {
-    throwSchemaFailure('create-fresh-v3-schema', error);
+    throwSchemaFailure('create-fresh-v6-schema', error);
   }
 }
 
-function migrateToV3Schema(
+function migrateToV6Schema(
   database: Database.Database,
-  source: 'v1' | 'v2'
+  source: 'v1' | 'v2' | 'v3'
 ): void {
   const disableOperation = 'disable-strategy-schema-foreign-keys';
   const restoreOperation = 'restore-strategy-schema-foreign-keys';
@@ -1939,10 +2020,16 @@ function migrateToV3Schema(
         assertV2BusinessSchema(database);
         database.exec(SQLITE_V2_SCHEMA_METADATA);
       }
-      assertCompleteV2Schema(database);
-      database.exec(SQLITE_V2_TO_V3_MIGRATION);
+      if (source !== 'v3') {
+        assertCompleteV2Schema(database);
+        database.exec(SQLITE_V2_TO_V3_MIGRATION);
+      }
       assertForeignKeysClean(database);
       assertCompleteV3Schema(database);
+      database.exec(SQLITE_V3_TO_V4_MIGRATION);
+      migrateMonitoringSchema(database, 6);
+      assertForeignKeysClean(database);
+      assertCompleteV6Schema(database);
     })();
   } catch (error) {
     migrationFailed = true;
@@ -1997,15 +2084,15 @@ function migrateToV3Schema(
   }
   if (migrationFailed) {
     throwSchemaFailure(
-      `migrate-${source}-to-v3`,
+      `migrate-${source}-to-v6`,
       migrationFailure
     );
   }
   try {
     assertForeignKeysClean(database);
-    assertCompleteV3Schema(database);
+    assertCompleteV6Schema(database);
   } catch (error) {
-    throwSchemaFailure(`verify-${source}-to-v3`, error);
+    throwSchemaFailure(`verify-${source}-to-v6`, error);
   }
 }
 
@@ -2013,7 +2100,7 @@ function prepareStrategySchema(database: Database.Database): void {
   if (database.inTransaction) {
     throw schemaError('external-transaction-active; expected inTransaction=false; actual true');
   }
-  let schemaGeneration: 'empty' | 'v1' | 'v2' | 'v3' | 'v4' | 'v5';
+  let schemaGeneration: 'empty' | 'v1' | 'v2' | 'v3' | 'v4' | 'v5' | 'v6';
   try {
     database.pragma('foreign_keys = ON');
     const foreignKeys = database.pragma('foreign_keys', { simple: true });
@@ -2044,30 +2131,24 @@ function prepareStrategySchema(database: Database.Database): void {
   }
 
   if (schemaGeneration === 'empty') {
-    createFreshV3Schema(database);
+    createFreshV6Schema(database);
   } else if (schemaGeneration === 'v1') {
-    migrateToV3Schema(database, 'v1');
+    migrateToV6Schema(database, 'v1');
   } else if (schemaGeneration === 'v2') {
-    migrateToV3Schema(database, 'v2');
+    migrateToV6Schema(database, 'v2');
+  } else if (schemaGeneration === 'v3') {
+    migrateToV6Schema(database, 'v3');
+  } else if (schemaGeneration === 'v4') {
+    migrateV4ToV6Schema(database);
+  } else if (schemaGeneration === 'v5') {
+    migrateV5ToV6Schema(database);
   } else {
     try {
       assertForeignKeysClean(database);
-      if (schemaGeneration === 'v4' || schemaGeneration === 'v5') {
-        assertV3BusinessSchema(database);
-        assertMetadataSchema(database, schemaGeneration === 'v4' ? 4 : 5);
-        if (schemaGeneration === 'v4') assertV4MonitoringSchema(database);
-        else assertMonitoringSchema(database);
-      } else assertCompleteV3Schema(database);
+      assertCompleteV6Schema(database);
     } catch (error) {
-      throwSchemaFailure('verify-v3-schema', error);
+      throwSchemaFailure('verify-v6-schema', error);
     }
-  }
-  if (schemaGeneration !== 'v5') {
-    try {
-      if (schemaGeneration === 'v4') upgradeV4MonitoringSchema(database);
-      else migrateMonitoringSchema(database);
-      assertMetadataSchema(database, 5);
-    } catch(error) { throwSchemaFailure('migrate-position-risk-monitoring', error); }
   }
 }
 
@@ -2239,7 +2320,19 @@ function confirmationMismatch(
   return null;
 }
 
-export class SqliteStrategyRepository implements StrategyRepository {
+const LOOP_STATES = new Set<HedgeLoopState>(['PENDING_CONFIRMATION', 'RUNNING', 'COMPLETED', 'STOPPED']);
+
+function loopStorageError(loopId: string, code: 'STORAGE_RECORD_INVALID' | 'STORAGE_TRANSITION_REJECTED' | 'STORAGE_OPERATION_FAILED', field: string, expected: string, actual: string, options?: ErrorOptions): TradeOpsError {
+  return createTradeOpsError({ code, phase: 'storage', subject: { type: 'hedge-loop', loopId, field },
+    expected: expected.length <= 2000 ? expected : `diagnostic length ${expected.length}; full expected value in evidence`,
+    actual: actual.length <= 2000 ? actual : `diagnostic length ${actual.length}; full value in evidence`,
+    ...(actual.length <= 2000 && expected.length <= 2000 ? {} : { evidence: { type: 'StorageEvidence', message: `expected=${expected}; actual=${actual}` } })
+  }, undefined, options);
+}
+
+export class SqliteStrategyRepository implements StrategyRepository, HedgeLoopRepository {
+  private readonly loopStore: SqliteHedgeLoopStore;
+  private readonly loopBaselines = new WeakMap<HedgeLoopSnapshot, { readonly raw: HedgeLoopRawFacts; readonly dto: string }>();
   private readonly insertStrategy;
   private readonly selectStrategy;
   private readonly countStrategyOrders;
@@ -2282,6 +2375,7 @@ export class SqliteStrategyRepository implements StrategyRepository {
     private readonly clock: () => Date = () => new Date()
   ) {
     prepareStrategySchema(this.database);
+    this.loopStore = new SqliteHedgeLoopStore(this.database);
     this.insertStrategy = this.database.prepare(`
       INSERT INTO strategies (
         id, state, mode, spot_exchange_id, contract_exchange_id, symbol,
@@ -2495,6 +2589,319 @@ export class SqliteStrategyRepository implements StrategyRepository {
     ));
   }
 
+  createLoop(input: HedgeLoopInput, preview: PreflightResult): HedgeLoopSnapshot {
+    this.assertUsable();
+    const id = randomUUID();
+    return this.runLoopOperation(id, () => {
+      const validatedInput = validateHedgeLoopInput(input);
+      const snapshot = publicPreflightSnapshot(preview);
+      this.validateLoopPreview(id, validatedInput, snapshot, snapshot,
+        calculateLoopProgress(validatedInput.totalBaseQuantity, validatedInput.batchBaseQuantity, []).nextRequestedBaseQuantity);
+      const now = isoTimestamp(this.clock().toISOString(), 'loop creation time');
+      this.loopStore.insert(id, JSON.stringify(validatedInput), JSON.stringify(snapshot), now);
+      const child = this.createPending(snapshot);
+      this.loopStore.link(id, 1, child.id);
+      const result = this.loadLoop(id);
+      if (!isDeepStrictEqual(result.loop.input, validatedInput) || !isDeepStrictEqual(result.loop.initialPreflight, snapshot)
+        || result.loop.state !== 'PENDING_CONFIRMATION' || result.loop.version !== 1 || result.loop.createdAt !== now || result.loop.updatedAt !== now
+        || result.batches.length !== 1 || result.batches[0]!.strategy.id !== child.id || !isDeepStrictEqual(result.batches[0]!.strategy, child)) {
+        throw loopStorageError(id, 'STORAGE_RECORD_INVALID', 'created facts', 'exact requested parent, first child and association', 'created facts changed under write lock');
+      }
+      return result;
+    });
+  }
+
+  getLoop(id: string): HedgeLoopSnapshot {
+    this.assertUsable();
+    const loopId = nonEmptyString(id, 'loop id', 128);
+    return this.database.transaction(() => this.loadLoop(loopId))();
+  }
+
+  listRunningLoopIds(): readonly string[] {
+    this.assertUsable();
+    return this.loopStore.runningIds().map(id => nonEmptyString(id, 'running loop id', 128));
+  }
+
+  getLoopIdForStrategy(strategyId: string): string | null {
+    this.assertUsable();
+    const id = nonEmptyString(strategyId, 'strategy id for loop ownership', 128);
+    const owner = this.loopStore.owner(id);
+    return owner === undefined ? null : nonEmptyString(owner, 'strategy loop owner', 128);
+  }
+
+  appendLoopBatch(expected: HedgeLoopSnapshot, preview: PreflightResult): HedgeLoopSnapshot {
+    return this.mutateLoop(expected, current => {
+      this.requireLoopState(current, ['RUNNING']);
+      this.requireAllHedged(current);
+      const progress = this.loopProgress(current);
+      const snapshot = publicPreflightSnapshot(preview);
+      this.validateLoopPreview(current.loop.id, current.loop.input, current.loop.initialPreflight, snapshot, progress.nextRequestedBaseQuantity);
+      const child = this.createPending(snapshot);
+      this.loopStore.link(current.loop.id, current.batches.length + 1, child.id);
+      this.updateLoop(current, 'RUNNING', current.loop.confirmedAt, null);
+      return this.loadLoop(current.loop.id);
+    }, 'append');
+  }
+
+  commitLoopConfirmation(expected: HedgeLoopSnapshot): void {
+    this.mutateLoop(expected, current => {
+      this.requireLoopState(current, ['PENDING_CONFIRMATION', 'RUNNING']);
+      const latest = current.batches.at(-1)!;
+      if (latest.strategy.state !== 'PENDING_CONFIRMATION') {
+        throw loopStorageError(current.loop.id, 'STORAGE_TRANSITION_REJECTED', 'latest.state', 'PENDING_CONFIRMATION', latest.strategy.state);
+      }
+      const raw = this.loopStore.read(current.loop.id);
+      const childRow = raw.children.at(-1) as StrategyDbRow;
+      // Use the captured persisted bytes, never a normalized JSON serialization, in the shared kernel.
+      const childExpected = { ...confirmationExpectedRow(latest.strategy), preflightJson: nonEmptyString(childRow.preflight_json, 'saved child preflight JSON', 1_000_000) };
+      this.writeConfirmation(childExpected, 'EXECUTING', null);
+      const updatedChild = this.getStrategy(latest.strategy.id);
+      this.updateLoop(current, 'RUNNING', current.loop.confirmedAt ?? updatedChild.updatedAt, null, updatedChild.updatedAt);
+    }, 'confirm');
+  }
+
+  invalidateLoopBatch(expected: HedgeLoopSnapshot, failure: ErrorDetail): void {
+    this.mutateLoop(expected, current => {
+      this.requireLoopState(current, ['PENDING_CONFIRMATION', 'RUNNING']);
+      const detail = this.validateLoopIssue(current.loop.id, failure);
+      if (detail.phase !== 'confirmation') throw loopStorageError(current.loop.id, 'STORAGE_RECORD_INVALID', 'issue.phase', 'confirmation', detail.phase);
+      const latest = current.batches.at(-1)!;
+      const raw = this.loopStore.read(current.loop.id);
+      const childRow = raw.children.at(-1) as StrategyDbRow;
+      const childExpected = { ...confirmationExpectedRow(latest.strategy), preflightJson: nonEmptyString(childRow.preflight_json, 'saved child preflight JSON', 1_000_000) };
+      this.writeConfirmation(childExpected, 'PREFLIGHT_INVALIDATED', JSON.stringify(detail));
+      const updatedChild = this.getStrategy(latest.strategy.id);
+      this.updateLoop(current, 'STOPPED', current.loop.confirmedAt, detail, updatedChild.updatedAt);
+    }, 'invalidate');
+  }
+
+  stopLoop(expected: HedgeLoopSnapshot, failure: ErrorDetail): void {
+    this.mutateLoop(expected, current => {
+      this.requireLoopState(current, ['RUNNING']);
+      const latest = current.batches.at(-1)!;
+      if (latest.strategy.state !== 'HEDGED') this.requireReconciledFailure(current.loop.id, latest);
+      this.updateLoop(current, 'STOPPED', current.loop.confirmedAt, this.validateLoopIssue(current.loop.id, failure));
+    });
+  }
+
+  completeLoop(expected: HedgeLoopSnapshot): void {
+    this.mutateLoop(expected, current => {
+      this.requireLoopState(current, ['RUNNING']);
+      this.requireAllHedged(current);
+      const progress = this.loopProgress(current);
+      if (progress.nextRequestedBaseQuantity !== null) {
+        throw loopStorageError(current.loop.id, 'STORAGE_TRANSITION_REJECTED', 'remainingBaseQuantity', 'target reached by reliable HEDGED fills', progress.remainingBaseQuantity);
+      }
+      if (current.loop.issue !== null) throw loopStorageError(current.loop.id, 'STORAGE_TRANSITION_REJECTED', 'issue', 'no active block', current.loop.issue.code);
+      this.updateLoop(current, 'COMPLETED', current.loop.confirmedAt, null);
+    });
+  }
+
+  recordLoopBlock(expected: HedgeLoopSnapshot, failure: ErrorDetail | null): void {
+    this.mutateLoop(expected, current => {
+      this.requireLoopState(current, ['RUNNING']);
+      const issue = failure === null ? null : this.validateLoopIssue(current.loop.id, failure);
+      if (isDeepStrictEqual(current.loop.issue, issue)) return;
+      this.updateLoop(current, 'RUNNING', current.loop.confirmedAt, issue);
+    });
+  }
+
+  private validateLoopIssue(loopId: string, failure: ErrorDetail): ErrorDetail {
+    try { return parseErrorDetail(failure); }
+    catch (error) { throw loopStorageError(loopId, 'STORAGE_RECORD_INVALID', 'issue', 'valid sanitized ErrorDetail', safeFailureCategory(error), { cause: error }); }
+  }
+
+  private loopProgress(snapshot: HedgeLoopSnapshot) {
+    return calculateLoopProgress(snapshot.loop.input.totalBaseQuantity, snapshot.loop.input.batchBaseQuantity,
+      snapshot.batches.filter(batch => batch.strategy.state === 'HEDGED').map(batch => hedgedBaseQuantity(batch.strategy, batch.orders)));
+  }
+
+  private requireAllHedged(snapshot: HedgeLoopSnapshot): void {
+    for (const batch of snapshot.batches) {
+      if (batch.strategy.state !== 'HEDGED') throw loopStorageError(snapshot.loop.id, 'STORAGE_TRANSITION_REJECTED', `batches.${batch.batchNumber}.state`, 'reliably HEDGED', batch.strategy.state);
+      hedgedBaseQuantity(batch.strategy, batch.orders);
+    }
+  }
+
+  private requireLoopState(snapshot: HedgeLoopSnapshot, states: readonly HedgeLoopState[]): void {
+    if (!states.includes(snapshot.loop.state)) throw loopStorageError(snapshot.loop.id, 'STORAGE_TRANSITION_REJECTED', 'state', states.join('|'), snapshot.loop.state);
+  }
+
+  private validateLoopPreview(id: string, input: HedgeLoopInput, baseline: PreflightResult, preview: PreflightResult, requested: string | null): void {
+    if (requested === null) throw loopStorageError(id, 'STORAGE_TRANSITION_REJECTED', 'requestedBaseQuantity', 'positive remaining target', 'target already reached');
+    for (const field of ['spotExchangeId', 'contractExchangeId', 'symbol', 'mode'] as const) {
+      if (preview[field] !== input[field]) throw loopStorageError(id, 'STORAGE_RECORD_INVALID', field, input[field], preview[field]);
+    }
+    if (!new Decimal(preview.requestedBaseQuantity).eq(requested)) throw loopStorageError(id, 'STORAGE_RECORD_INVALID', 'requestedBaseQuantity', requested, preview.requestedBaseQuantity);
+    const effective = normalizeCommonBaseQuantity({ requestedBaseQuantity: requested, spot: preview.spotMarket, swap: preview.contractMarket });
+    if (!new Decimal(preview.effectiveBaseQuantity).eq(effective)) throw loopStorageError(id, 'STORAGE_RECORD_INVALID', 'effectiveBaseQuantity', effective, preview.effectiveBaseQuantity);
+    for (const field of ['spotMarket', 'contractMarket', 'accountSettings'] as const) {
+      if (!isDeepStrictEqual(preview[field], baseline[field])) throw loopStorageError(id, 'STORAGE_RECORD_INVALID', field, JSON.stringify(baseline[field]), JSON.stringify(preview[field]));
+    }
+  }
+
+  private requireReconciledFailure(loopId: string, batch: HedgeLoopBatch): void {
+    const { strategy, orders } = batch;
+    if (strategy.state !== 'FAILED' && strategy.state !== 'HEDGE_INCOMPLETE') throw loopStorageError(loopId, 'STORAGE_TRANSITION_REJECTED', 'latest.state', 'reconciled FAILED/HEDGE_INCOMPLETE or HEDGED', strategy.state);
+    const topology = inspectLocalTopology(strategy, orders);
+    if (topology.kind !== 'valid') throw loopStorageError(loopId, 'STORAGE_RECORD_INVALID', 'latest.orders.roles', 'valid terminal topology', topology.kind === 'pending' ? JSON.stringify(topology) : topology.kind);
+    for (const order of orders) {
+      const notSent = order.submissionDisposition === 'DEFINITELY_NOT_SUBMITTED' && order.submissionFailureCode !== null && order.status === 'planned' && order.snapshot === null && order.exchangeOrderId === null;
+      const remote = order.submissionDisposition === 'REMOTE_OBSERVED' && order.snapshot !== null && ['closed', 'canceled', 'rejected'].includes(order.status) && order.status === order.snapshot.status;
+      if (!notSent && !remote) throw loopStorageError(loopId, 'STORAGE_TRANSITION_REJECTED', `orders.${order.role}.reconciliation`, 'definitely not submitted or matching reliable remote terminal', `disposition=${order.submissionDisposition};status=${order.status}`);
+    }
+    const positiveFill = orders.some(order => order.snapshot !== null && !new Decimal(order.snapshot.filledBaseQuantity).isZero());
+    if (strategy.state === 'HEDGE_INCOMPLETE' && !positiveFill) throw loopStorageError(loopId, 'STORAGE_RECORD_INVALID', 'latest.incomplete.fills', 'positive known exposure for HEDGE_INCOMPLETE', 'all fills zero or definitely not submitted');
+    if (strategy.state === 'HEDGE_INCOMPLETE') {
+      const fills = orders.map(order => new Decimal(order.snapshot?.filledBaseQuantity ?? '0'));
+      const positive = fills.filter(value => value.gt(0));
+      const precision = Math.max(...positive.map(value => value.e)) - Math.min(...positive.map(value => value.e - value.sd() + 1)) + 8;
+      if (!Number.isSafeInteger(precision) || precision > 1_000_000) throw loopStorageError(loopId, 'STORAGE_RECORD_INVALID', 'failure fills precision', 'exact required precision at most 1000000', String(precision));
+      const Exact = Decimal.clone({ precision });
+      let spot = new Exact(0);
+      let contract = new Exact(0);
+      for (let index = 0; index < orders.length; index += 1) {
+        if (orders[index]!.role.startsWith('SPOT_')) spot = spot.plus(fills[index]!);
+        else contract = contract.plus(fills[index]!);
+      }
+      if (spot.eq(contract)) throw loopStorageError(loopId, 'STORAGE_RECORD_INVALID', 'latest.incomplete.residual', 'nonzero known residual for HEDGE_INCOMPLETE', `spot=${spot.toFixed()};contract=${contract.toFixed()}`);
+    }
+    if (strategy.state === 'FAILED' && positiveFill) {
+      throw loopStorageError(loopId, 'STORAGE_RECORD_INVALID', 'latest.failed.fills', 'zero exposure for FAILED', 'positive persisted fill');
+    }
+  }
+
+  private loadLoop(loopId: string): HedgeLoopSnapshot {
+    try {
+      const raw = this.loopStore.read(loopId);
+      const row = raw.parent;
+      if (row === undefined) throw createTradeOpsError({ code: 'HEDGE_LOOP_NOT_FOUND', phase: 'storage', subject: { type: 'hedge-loop', loopId }, expected: 'persisted hedge loop', actual: 'missing' });
+      const id = nonEmptyString(row.id, 'persisted loop id', 128);
+      const state = enumValue(row.state, LOOP_STATES, 'persisted loop state');
+      const input = validateHedgeLoopInput(parseJson(row.input_json, 'persisted loop input'));
+      const initialPreflight = publicPreflightSnapshot(parseJson(row.initial_preflight_json, 'persisted initial loop preflight'));
+      this.validateLoopPreview(id, input, initialPreflight, initialPreflight, calculateLoopProgress(input.totalBaseQuantity, input.batchBaseQuantity, []).nextRequestedBaseQuantity);
+      const createdAt = isoTimestamp(row.created_at, 'loop creation time');
+      const updatedAt = isoTimestamp(row.updated_at, 'loop update time');
+      const confirmedAt = row.confirmed_at === null ? null : isoTimestamp(row.confirmed_at, 'loop confirmation time');
+      const issue = row.issue_json === null ? null : this.validateLoopIssue(id, parseJson(row.issue_json, 'loop issue') as ErrorDetail);
+      if (!isPositiveSqliteInteger(row.version) || BigInt(row.version as number | bigint) >= BigInt(Number.MAX_SAFE_INTEGER)) throw loopStorageError(id, 'STORAGE_RECORD_INVALID', 'version', 'positive safe incrementable integer', diagnosticValue(row.version));
+      if (updatedAt < createdAt || (confirmedAt !== null && (confirmedAt < createdAt || confirmedAt > updatedAt))) throw loopStorageError(id, 'STORAGE_RECORD_INVALID', 'timestamps', 'createdAt <= confirmedAt <= updatedAt', `created=${createdAt};confirmed=${confirmedAt};updated=${updatedAt}`);
+      if ((state === 'PENDING_CONFIRMATION' && (confirmedAt !== null || issue !== null)) || ((state === 'RUNNING' || state === 'COMPLETED') && confirmedAt === null) || (state === 'STOPPED' && issue === null) || (state === 'COMPLETED' && issue !== null)) throw loopStorageError(id, 'STORAGE_RECORD_INVALID', 'state facts', 'matching authorization and issue facts', `state=${state};confirmed=${confirmedAt};issue=${issue?.code ?? 'none'}`);
+      if (raw.links.length === 0 || raw.children.length !== raw.links.length) throw loopStorageError(id, 'STORAGE_RECORD_INVALID', 'batches', 'at least one link with exactly one child each', `links=${raw.links.length};children=${raw.children.length}`);
+      const completed: string[] = [];
+      const batches: HedgeLoopBatch[] = raw.links.map((link, index) => {
+        if (link.loop_id !== id || !sqliteIntegerEquals(link.batch_no, index + 1)) throw loopStorageError(id, 'STORAGE_RECORD_INVALID', 'batchNumber', `contiguous ${index + 1}`, diagnosticValue(link.batch_no));
+        const childId = nonEmptyString(link.strategy_id, 'loop child strategy id', 128);
+        const strategy = this.getStrategy(childId);
+        if (index === 0 && !isDeepStrictEqual(strategy.preflight, initialPreflight)) throw loopStorageError(id, 'STORAGE_RECORD_INVALID', 'initialPreflight', 'first child bound to identical initial loop preview', 'first child preflight differs from initial preview');
+        const orders = this.listOrders(childId);
+        for (const order of orders) this.listOrderEvents(order.id);
+        const requested = calculateLoopProgress(input.totalBaseQuantity, input.batchBaseQuantity, completed).nextRequestedBaseQuantity;
+        this.validateLoopPreview(id, input, initialPreflight, strategy.preflight, requested);
+        const batch = { loopId: id, batchNumber: index + 1, strategy, orders };
+        if (index < raw.links.length - 1 && strategy.state !== 'HEDGED') throw loopStorageError(id, 'STORAGE_RECORD_INVALID', `batches.${index + 1}.state`, 'all predecessors HEDGED', strategy.state);
+        if (strategy.state === 'HEDGED') completed.push(hedgedBaseQuantity(strategy, orders));
+        if (strategy.state === 'PENDING_CONFIRMATION' && orders.length !== 0) throw loopStorageError(id, 'STORAGE_RECORD_INVALID', 'pending.orders', 'no orders', String(orders.length));
+        return batch;
+      });
+      const loop: HedgeLoopRecord = { id, state, input, initialPreflight, confirmedAt, issue, version: Number(row.version), createdAt, updatedAt };
+      const result = deepFreeze({ loop, batches });
+      const latest = batches.at(-1)!;
+      if (state === 'PENDING_CONFIRMATION' && (batches.length !== 1 || latest.strategy.state !== 'PENDING_CONFIRMATION')) throw loopStorageError(id, 'STORAGE_RECORD_INVALID', 'pending child', 'exactly one pending child', `batches=${batches.length};state=${latest.strategy.state}`);
+      if (state === 'RUNNING' && latest.strategy.state === 'PREFLIGHT_INVALIDATED') throw loopStorageError(id, 'STORAGE_RECORD_INVALID', 'running child', 'no independently invalidated child', latest.strategy.state);
+      if (state === 'COMPLETED') {
+        this.requireAllHedged(result);
+        if (this.loopProgress(result).nextRequestedBaseQuantity !== null) throw loopStorageError(id, 'STORAGE_RECORD_INVALID', 'completed.quantity', 'target reached', this.loopProgress(result).remainingBaseQuantity);
+      }
+      if (confirmedAt === null && state === 'STOPPED' && (batches.length !== 1 || latest.strategy.state !== 'PREFLIGHT_INVALIDATED')) throw loopStorageError(id, 'STORAGE_RECORD_INVALID', 'confirmedAt', 'persisted authorization for any executed child', `confirmedAt=null; latest.state=${latest.strategy.state}; batches=${batches.length}`);
+      if (state === 'STOPPED') {
+        if (latest.strategy.state === 'PREFLIGHT_INVALIDATED') {
+          if (latest.orders.length !== 0) throw loopStorageError(id, 'STORAGE_RECORD_INVALID', 'invalidated.orders', 'no orders', String(latest.orders.length));
+          if (!isDeepStrictEqual(latest.strategy.preflightFailure, issue)) throw loopStorageError(id, 'STORAGE_RECORD_INVALID', 'invalidated.issue', 'same parent and child failure', 'different failure');
+        } else if (latest.strategy.state !== 'HEDGED') this.requireReconciledFailure(id, latest);
+      }
+      this.loopBaselines.set(result, { raw, dto: JSON.stringify(result) });
+      return result;
+    } catch (error) {
+      if (error instanceof TradeOpsError && error.detail.phase === 'storage') throw error;
+      throw loopStorageError(loopId, 'STORAGE_RECORD_INVALID', 'snapshot', 'valid complete persisted loop facts', safeFailureCategory(error), { cause: error });
+    }
+  }
+
+  private mutateLoop<T>(expected: HedgeLoopSnapshot, operation: (current: HedgeLoopSnapshot) => T, change: 'parent' | 'append' | 'confirm' | 'invalidate' = 'parent'): T {
+    this.assertUsable();
+    const baseline = this.loopBaselines.get(expected);
+    if (baseline === undefined) throw loopStorageError('unknown-loop', 'STORAGE_TRANSITION_REJECTED', 'expected', 'snapshot returned by this repository instance', 'unknown or forged snapshot');
+    const id = expected.loop.id;
+    return this.runLoopOperation(id, () => {
+      const current = this.loadLoop(id);
+      if (JSON.stringify(expected) !== baseline.dto) throw loopStorageError(id, 'STORAGE_TRANSITION_REJECTED', 'expected', 'unchanged returned DTO', 'mutated snapshot');
+      const reread = this.loopStore.read(id);
+      if (!isDeepStrictEqual(reread, baseline.raw)) throw loopStorageError(id, 'STORAGE_TRANSITION_REJECTED', 'persisted facts', 'identical original parent, links, children, orders and events including raw JSON bytes', 'facts changed since snapshot');
+      const before = this.loopBaselines.get(current)!.raw;
+      const result = operation(current);
+      const after = this.loopStore.read(id);
+      const linkCount = before.links.length + (change === 'append' ? 1 : 0);
+      if (after.links.length !== linkCount || !isDeepStrictEqual(after.links.slice(0, before.links.length), before.links)) throw loopStorageError(id, 'STORAGE_RECORD_INVALID', 'associations', `original links intact and count=${linkCount}`, `count=${after.links.length}; original links changed=${!isDeepStrictEqual(after.links.slice(0, before.links.length), before.links)}`);
+      if (!isDeepStrictEqual(after.orders, before.orders) || !isDeepStrictEqual(after.events, before.events)) throw loopStorageError(id, 'STORAGE_RECORD_INVALID', 'order facts', 'unchanged order and event bytes throughout loop write', 'order or event facts changed under write lock');
+      for (let index = 0; index < before.children.length; index += 1) {
+        const oldChild = before.children[index] as StrategyDbRow;
+        const newChild = after.children[index] as StrategyDbRow | undefined;
+        if (newChild === undefined) throw loopStorageError(id, 'STORAGE_RECORD_INVALID', 'child facts', 'all original children preserved', `child index ${index} missing`);
+        const target = index === before.children.length - 1 && (change === 'confirm' || change === 'invalidate')
+          ? change === 'confirm' ? 'EXECUTING' : 'PREFLIGHT_INVALIDATED' : oldChild.state;
+        const wanted = target === oldChild.state ? oldChild : { ...oldChild, state: target, updated_at: newChild.updated_at,
+          preflight_failure_json: change === 'invalidate' ? after.parent?.issue_json : null };
+        if (!isDeepStrictEqual(newChild, wanted)) throw loopStorageError(id, 'STORAGE_RECORD_INVALID', 'child facts', `unchanged child bytes except authorized state ${String(target)}, failure and timestamp`, `child index ${index} changed unexpectedly; actual state=${String(newChild.state)}`);
+      }
+      this.loadLoop(id);
+      return result;
+    });
+  }
+
+  private updateLoop(current: HedgeLoopSnapshot, state: HedgeLoopState, confirmedAt: string | null, issue: ErrorDetail | null, confirmationNotBefore: string | null = null): void {
+    const now = isoTimestamp(this.clock().toISOString(), 'loop write clock time');
+    const minimumUpdatedAt = confirmationNotBefore !== null && confirmationNotBefore > current.loop.updatedAt ? confirmationNotBefore : current.loop.updatedAt;
+    if (confirmationNotBefore !== null && now < minimumUpdatedAt) throw loopStorageError(current.loop.id, 'STORAGE_TRANSITION_REJECTED', 'updatedAt', `confirmation time at least ${minimumUpdatedAt}`, now);
+    const updatedAt = now < current.loop.updatedAt ? current.loop.updatedAt : now;
+    const result = this.loopStore.update(current.loop.id, current.loop.version, state, confirmedAt, issue === null ? null : JSON.stringify(issue), updatedAt);
+    if (!sqliteIntegerEquals(result.changes, 1)) throw loopStorageError(current.loop.id, 'STORAGE_RECORD_INVALID', 'conditional update', 'exactly one parent changed under transaction lock', `changes=${result.changes}`);
+    const original = this.loopBaselines.get(current)!.raw.parent!;
+    const version = typeof original.version === 'bigint' ? original.version + 1n : current.loop.version + 1;
+    const wanted = { ...original, state, confirmed_at: confirmedAt, issue_json: issue === null ? null : JSON.stringify(issue), version, updated_at: updatedAt };
+    if (!isDeepStrictEqual(this.loopStore.read(current.loop.id).parent, wanted)) throw loopStorageError(current.loop.id, 'STORAGE_RECORD_INVALID', 'conditional parent write', 'exact authorized parent fields with immutable bytes preserved', 'parent facts changed unexpectedly under write lock');
+  }
+
+  private allLoopWriteFacts(): unknown {
+    return ['hedge_loops', 'hedge_loop_batches', 'strategies', 'strategy_orders', 'order_events'].map(table => this.database.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
+  }
+
+  private runLoopOperation<T>(loopId: string, operation: () => T): T {
+    this.assertUsable();
+    if (this.database.inTransaction) throw loopStorageError(loopId, 'STORAGE_OPERATION_FAILED', 'transaction', 'no external transaction', 'external transaction active');
+    const before = this.allLoopWriteFacts();
+    try { return this.database.transaction(operation)(); }
+    catch (error) {
+      let verificationError: unknown;
+      try {
+        if (this.database.inTransaction) throw new Error('rollback transaction state: expected false; actual true');
+        if (!isDeepStrictEqual(this.allLoopWriteFacts(), before)) throw new Error('rollback persisted facts: expected all original parent, child, association, order and event bytes; actual changed');
+      } catch (failure) { verificationError = failure; }
+      if (verificationError !== undefined) {
+        this.poisonedError ??= loopStorageError(loopId, 'STORAGE_OPERATION_FAILED', 'rollback verification', 'fully restored transaction and persisted facts', safeFailureCategory(verificationError), { cause: new AggregateError([error, verificationError], 'loop transaction and rollback verification failed') });
+        throw this.poisonedError;
+      }
+      if (error instanceof TradeOpsError && error.detail.phase === 'storage') throw error;
+      throw loopStorageError(loopId, 'STORAGE_OPERATION_FAILED', 'transaction', 'committed or completely rolled back', `transaction failed; rollback verified; ${safeFailureCategory(error)}`, { cause: error });
+    }
+  }
+
+  private rejectStandaloneLoopChild(strategyId: string): void {
+    const loopId = this.getLoopIdForStrategy(strategyId);
+    if (loopId !== null) throw createTradeOpsError({ code: 'STRATEGY_LOOP_CONFIRMATION_REQUIRED', phase: 'storage', subject: { type: 'hedge-loop', loopId, strategyId }, expected: 'parent loop combined confirmation', actual: 'standalone child confirmation or claim' });
+  }
+
   createPending(preflight: PreflightResult): StrategyRecord {
     this.assertUsable();
     const snapshot = publicPreflightSnapshot(preflight);
@@ -2529,6 +2936,7 @@ export class SqliteStrategyRepository implements StrategyRepository {
   confirmPreflight(expected: Readonly<StrategyRecord>): void {
     this.assertUsable();
     const snapshot = confirmationExpectedRow(expected);
+    this.rejectStandaloneLoopChild(snapshot.id);
     if (this.database.inTransaction) {
       throw storageOperationError(snapshot.id, 'external-transaction-active');
     }
@@ -2544,6 +2952,7 @@ export class SqliteStrategyRepository implements StrategyRepository {
   ): void {
     this.assertUsable();
     const snapshot = confirmationExpectedRow(expected);
+    this.rejectStandaloneLoopChild(snapshot.id);
     let validatedFailure: ErrorDetail;
     try {
       validatedFailure = parseErrorDetail(failure);
@@ -2834,6 +3243,7 @@ export class SqliteStrategyRepository implements StrategyRepository {
     ) {
       return false;
     }
+    this.rejectStandaloneLoopChild(strategyId);
     const strategy = this.strategyFromRow(row);
     const result = this.claimStrategy.run({
       id: strategy.id,
@@ -2876,6 +3286,7 @@ export class SqliteStrategyRepository implements StrategyRepository {
     ) {
       return false;
     }
+    if (row.state === 'PENDING_CONFIRMATION') this.rejectStandaloneLoopChild(strategyId);
     const strategy = this.strategyFromRow(row);
     const placeholders = sources.map(() => '?').join(', ');
     const statement = this.database.prepare(`

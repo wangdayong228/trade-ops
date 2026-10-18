@@ -36,7 +36,7 @@ export function validateMonitoringSnapshot(value:MonitoringSnapshot,id:string):M
       requireValue(required.every(name=>r.checks.some(check=>check.check===name))&&r.checks.every(check=>check.status==='PASSED'||check.status==='NOT_APPLICABLE')&&r.result.kind!=='observed_state'&&r.result.kind!=='pending',c+'.complete','all seven check categories without failed/unexecuted checks',r.checks);
     }
     record(r.quantities,c+'.quantities');
-    const expected=projectQuantities(r.quantities.spotBase,r.quantities.contractBase,r.complete);
+    const expected=projectQuantities(r.quantities.spotBase,r.quantities.contractBase,r.complete||r.quantitiesVerified===true);
     requireValue(JSON.stringify(expected)===JSON.stringify(r.quantities),c+'.quantities','consistent exact quantity projection',r.quantities);
   }
   return value;

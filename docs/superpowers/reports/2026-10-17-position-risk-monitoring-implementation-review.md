@@ -1,5 +1,7 @@
 # 持仓风险监控实施与审查记录
 
+> 历史分支验收记录：下文“未接入／待集成／schema5”描述 2026-10-17 状态。2026-10-18 用户已授权合并 main 并处理重复模块，最新接线、修复和 schema6 验证见[集成报告](2026-10-18-position-risk-main-integration.md)。
+
 日期：2026-10-17。分支：`feat/position-risk-monitoring`。工作树：`/Users/dayong/myspace/myproject/trade-ops/.worktrees/position-risk-monitoring`；基点 `8650599`。依据为[已批准设计](../specs/2026-10-17-position-risk-monitoring-design.md)、[相邻决策记录](../specs/2026-10-17-position-risk-monitoring-design-decision-trace.md)及[八项计划](../plans/2026-10-17-position-risk-monitoring.md)。本报告记录离线验收，不代表生产权限或可达性验证。
 
 ## 交付范围

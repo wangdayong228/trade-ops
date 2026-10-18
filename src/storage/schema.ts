@@ -1,3 +1,4 @@
+import { SQLITE_HEDGE_LOOP_SCHEMA } from './hedge-loop-schema.js';
 export const SQLITE_STRATEGY_ORDERS_TABLE = `
   CREATE TABLE strategy_orders (
     id TEXT PRIMARY KEY,
@@ -269,6 +270,19 @@ export const SQLITE_ORDER_EVENTS_TABLE = `
   );
 `;
 
+export const SQLITE_V4_SCHEMA_METADATA = `
+  CREATE TABLE strategy_schema_metadata (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    version INTEGER NOT NULL CHECK (version = 4)
+  );
+  INSERT INTO strategy_schema_metadata (singleton, version) VALUES (1, 4);
+`;
+
+export const SQLITE_V3_TO_V4_MIGRATION = `${SQLITE_HEDGE_LOOP_SCHEMA}
+  DROP TABLE strategy_schema_metadata;
+  ${SQLITE_V4_SCHEMA_METADATA}
+`;
+
 export const SQLITE_STRATEGY_SCHEMA = `
   ${SQLITE_V3_STRATEGIES_TABLE}
 
@@ -295,5 +309,24 @@ export const SQLITE_STRATEGY_SCHEMA = `
     SELECT RAISE(ABORT, 'order events are immutable');
   END;
 
-  ${SQLITE_V3_SCHEMA_METADATA}
+  ${SQLITE_HEDGE_LOOP_SCHEMA}
+  ${SQLITE_V4_SCHEMA_METADATA}
+`;
+
+/** Combined loop + monitoring generation; v4 definitions remain pinned migration sources. */
+export const SQLITE_V5_SCHEMA_METADATA = `
+  CREATE TABLE strategy_schema_metadata (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    version INTEGER NOT NULL CHECK (version = 5)
+  );
+  INSERT INTO strategy_schema_metadata (singleton, version) VALUES (1, 5);
+`;
+
+/** Combined loop, hedge monitoring and position risk generation. */
+export const SQLITE_V6_SCHEMA_METADATA = `
+  CREATE TABLE strategy_schema_metadata (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    version INTEGER NOT NULL CHECK (version = 6)
+  );
+  INSERT INTO strategy_schema_metadata (singleton, version) VALUES (1, 6);
 `;

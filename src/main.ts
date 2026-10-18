@@ -1,14 +1,16 @@
 import { readPositionRiskConfig } from './config/position-risk-config.js';
-import { loadDingtalkConfig } from './config/dingtalk-config.js';
 import { DEFAULT_RISK_POLICY } from './position-risk/risk-policy.js';
 import { createCcxtRiskSources } from './position-risk/ccxt-risk-source-factory.js';
 import { PositionRiskMonitor, type PositionRiskMonitorOptions } from './position-risk/position-risk-monitor.js';
 import type { PositionRiskSource } from './position-risk/position-risk-source.js';
 import { SYSTEM_RISK_CLOCK, type RiskClock } from './exchanges/ccxt-request-control.js';
 import { SqlitePositionRiskRepository } from './storage/sqlite-position-risk-repository.js';
+import { projectErrorEvidence } from './errors/trade-ops-error.js';
+import { loadDingtalkConfig } from './config/dingtalk-config.js';
 import { DingtalkClient } from './notifications/dingtalk-client.js';
 import { NotificationDispatcher, type DispatcherOptions } from './notifications/notification-dispatcher.js';
-import { projectErrorEvidence } from './errors/trade-ops-error.js';
+import { HedgeMonitoring } from './monitoring/hedge-monitoring.js';
+import { SqliteHedgeMonitoringRepository } from './storage/sqlite-hedge-monitoring-repository.js';
 import { readFileSync, mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -70,6 +72,7 @@ import { SqliteFundingRateRepository } from './storage/sqlite-funding-rate-repos
 import { claimSqliteProcessOwnership } from './storage/sqlite-process-owner.js';
 import { SqliteStrategyRepository } from './storage/sqlite-strategy-repository.js';
 import { HedgeCoordinator } from './strategy/hedge-coordinator.js';
+import { HedgeLoopService } from './strategy/hedge-loop-service.js';
 import { HedgeReconciliation } from './strategy/hedge-reconciliation.js';
 import { OrderMonitor } from './strategy/order-monitor.js';
 import { PreflightService } from './strategy/preflight-service.js';
@@ -113,16 +116,24 @@ export type FundingRateSyncFactory = (
   options: FundingRateSyncServiceOptions
 ) => FundingRateSyncLifecycle;
 
-export interface RiskLifecycle extends FundingRateSyncLifecycle { health(): Record<string,unknown> }
+export interface NotificationLifecycle {
+  start():void;
+  stop():Promise<void>;
+  health():Record<string,unknown>;
+}
+export type RiskLifecycle = NotificationLifecycle;
+
 export interface ComposeServiceOptions {
   readonly riskSourceFactory?: (env:NodeJS.ProcessEnv) => readonly PositionRiskSource[];
-  readonly monitoringRepositoryFactory?: (database:Database.Database,config:{enabled:boolean;policy:typeof DEFAULT_RISK_POLICY;accounts:readonly string[];nowMs:()=>number;atAllOnCritical:boolean})=>SqlitePositionRiskRepository;
+  readonly monitoringRepositoryFactory?: (database:Database.Database,config:{enabled:boolean;policy:typeof DEFAULT_RISK_POLICY;accounts:readonly string[];nowMs:()=>number;atAllOnCritical:boolean;shared:SqliteHedgeMonitoringRepository})=>SqlitePositionRiskRepository;
   readonly positionRiskMonitorFactory?: (options:PositionRiskMonitorOptions)=>RiskLifecycle;
-  readonly notificationDispatcherFactory?: (options:DispatcherOptions)=>RiskLifecycle;
   readonly notificationSender?: DispatcherOptions['sender'];
   readonly riskClock?: RiskClock;
   readonly notificationRandom?: ()=>number;
 
+  readonly hedgeMonitoringFactory?:(repository:SqliteStrategyRepository,store:SqliteHedgeMonitoringRepository,clock:()=>string)=>HedgeMonitoring;
+  readonly notificationDispatcherFactory?:(options:DispatcherOptions)=>NotificationLifecycle;
+  readonly dingtalkFetch?:typeof fetch;
   readonly env?: NodeJS.ProcessEnv;
   readonly gatewayFactory?: GatewayFactory;
   readonly databaseFactory?: DatabaseFactory;
@@ -141,8 +152,10 @@ export interface ComposeServiceOptions {
 }
 
 export interface ServiceComposition {
-  readonly riskMonitoring: RiskLifecycle;
-  readonly monitoringRepository?: SqlitePositionRiskRepository;
+  readonly riskMonitoring:RiskLifecycle;
+  readonly monitoringRepository?:SqlitePositionRiskRepository;
+  readonly hedgeMonitoring:HedgeMonitoring;
+  readonly notificationDispatcher:NotificationLifecycle;
   readonly runtimeStatus: RuntimeStatus;
   readonly config: RuntimeConfig;
   readonly database: Database.Database;
@@ -150,13 +163,17 @@ export interface ServiceComposition {
   readonly repository: SqliteStrategyRepository;
   readonly preflightService: PreflightService;
   readonly coordinator: HedgeCoordinator;
+  readonly hedgeLoopService: HedgeLoopService;
   readonly monitor: OrderMonitor;
   readonly fundingRateSync: FundingRateSyncLifecycle;
   readonly server: FastifyInstance;
 }
 
 export interface RunnableComposition {
-  readonly riskMonitoring?: RiskLifecycle;
+  readonly riskMonitoring?:RiskLifecycle;
+  readonly hedgeMonitoring?:Pick<HedgeMonitoring,'start'|'stop'>;
+  readonly notificationDispatcher?:NotificationLifecycle;
+  readonly hedgeLoopService?: Pick<HedgeLoopService, 'beginShutdown' | 'stop'>;
   readonly runtimeStatus?: Pick<RuntimeStatus, 'setPhase'>;
   readonly config: {
     readonly host: '127.0.0.1' | '::1';
@@ -652,14 +669,6 @@ export function composeService(
       () => new PreflightService(registry, clock),
       componentContext('preflight-service', 'constructed')
     );
-    const confirmationService = runStartupBoundary(
-      () => new ConfirmationService(
-        repository,
-        preflightService,
-        () => configuredSecretValues(env)
-      ),
-      componentContext('confirmation-service', 'constructed')
-    );
     const operationalLog = runStartupBoundary(
       () => nonThrowingOperationalLog(
         options.operationalLog
@@ -671,6 +680,45 @@ export function composeService(
               ))
       ),
       componentContext('operational-log', 'constructed')
+    );
+    const dingtalkConfig=loadDingtalkConfig(env);
+    const monitoringStore=runStartupBoundary(()=>new SqliteHedgeMonitoringRepository(database,()=>clock().toISOString()),componentContext('hedge-monitoring-repository','constructed'));
+    const hedgeMonitoring=runStartupBoundary(()=>options.hedgeMonitoringFactory?.(repository,monitoringStore,()=>clock().toISOString())
+      ??new HedgeMonitoring(repository,monitoringStore,()=>clock().toISOString(),undefined,{secretProvider:()=>configuredSecretValues(env),
+        monotonicMs:()=>performance.now(),
+        atAllOnCritical:dingtalkConfig.status==='READY'&&dingtalkConfig.atAllOnCritical,
+        onFault:evidence=>operationalLog?.warn('hedge_monitoring_degraded',{evidence})}),componentContext('hedge-monitoring','constructed'));
+    const risk=composeRiskMonitoring(options,database,env,config.exchangeIds,operationalLog,monitoringStore,dingtalkConfig.status==='READY'&&dingtalkConfig.atAllOnCritical);
+    let lastChannelHealth='';
+    const notificationDispatcher=runStartupBoundary(()=>{
+      const notificationClock=options.riskClock??{...SYSTEM_RISK_CLOCK,wallMs:()=>clock().getTime()};
+      const sender=new DingtalkClient({config:dingtalkConfig,fetch:options.dingtalkFetch??globalThis.fetch,nowMs:notificationClock.wallMs,secretProvider:()=>configuredSecretValues(env)});
+      const dispatcherOptions:DispatcherOptions={store:monitoringStore,sender:options.notificationSender??sender,nowMs:notificationClock.wallMs,monotonicMs:notificationClock.monoMs,random:options.notificationRandom??Math.random,configured:dingtalkConfig.status,
+        configurationEvidence:dingtalkConfig.status==='READY'?null:dingtalkConfig.reason,
+        configurationTag:sender.configurationTag()??'',secretProvider:()=>configuredSecretValues(env),
+        onHealthChange:health=>{const signature=JSON.stringify(health);if(signature!==lastChannelHealth){lastChannelHealth=signature;operationalLog?.warn('notification_channel_state',{reason:signature});}},
+        onFault:evidence=>operationalLog?.warn('hedge_notification_failed',{evidence:{type:'HedgeNotificationFailure',message:JSON.stringify(evidence)}}),
+        currentMonitoringTrusted:(id,alert)=>{
+          if(alert.sourceKind==='POSITION_RISK')return !['BLOCKED','DEGRADED'].includes(String(risk.lifecycle.health().status))&&!!risk.repository?.isAlertTrusted(alert);
+          if(hedgeMonitoring.health().status!=='READY')return false;
+          if(id===null)return true;
+          const snapshot=monitoringStore.snapshot(id),strategy=repository.getStrategy(id);
+          return snapshot?.coverage==='CURRENT'&&(!['EXECUTING','WAITING_HEDGE'].includes(strategy.state)||snapshot.lastCompleteCheckAt!==null&&clock().getTime()-Date.parse(snapshot.lastCompleteCheckAt)<=hedgeMonitoring.policy.checkStaleMs);
+        },
+        atAllOnCritical:dingtalkConfig.status==='READY'&&dingtalkConfig.atAllOnCritical};
+      return options.notificationDispatcherFactory?.(dispatcherOptions)??new NotificationDispatcher(dispatcherOptions);
+    },componentContext('notification-dispatcher','constructed'));
+    risk.repository?.setModuleHealth(()=>({...risk.lifecycle.health(),notification:notificationDispatcher.health()}));
+    risk.repository?.setChannelHealth(()=>{const status=notificationDispatcher.health().status;return status==='STORAGE_UNAVAILABLE'?'STORAGE_UNAVAILABLE':status==='COOLDOWN'?'COOLING_DOWN':status==='READY'?'READY':status==='NOT_CONFIGURED'?'NOT_CONFIGURED':'BLOCKED';});
+    hedgeMonitoring.setNotificationHealthProvider(()=>({...notificationDispatcher.health(),...(dingtalkConfig.status==='READY'?{}:{reason:dingtalkConfig.reason})}));
+    const confirmationService = runStartupBoundary(
+      () => new ConfirmationService(
+        repository,
+        preflightService,
+        () => configuredSecretValues(env),
+        hedgeMonitoring.observe
+      ),
+      componentContext('confirmation-service', 'constructed')
     );
     const tradeEvents = runStartupBoundary(
       () => options.tradeEvents
@@ -687,7 +735,8 @@ export function composeService(
         registry,
         repository,
         tradeEvents,
-        operationalLog
+        operationalLog,
+        hedgeMonitoring.observe
       ),
       componentContext('hedge-reconciliation', 'constructed')
     );
@@ -697,25 +746,34 @@ export function composeService(
         repository,
         reconciliation,
         tradeEvents,
-        operationalLog
+        operationalLog,
+        hedgeMonitoring.observe
       ),
       componentContext('hedge-coordinator', 'constructed')
     );
+    const hedgeLoopService = runStartupBoundary(
+      () => new HedgeLoopService({ repository, preflight: preflightService, coordinator,
+        observer: hedgeMonitoring.observe,
+        secretProvider: () => configuredSecretValues(env),
+        ...(operationalLog === undefined ? {} : { operationalLog }) }),
+      componentContext('hedge-loop-service', 'constructed')
+    );
     const monitor = runStartupBoundary(
-      () => new OrderMonitor(repository, coordinator, operationalLog),
+      () => new OrderMonitor(repository, coordinator, operationalLog, hedgeLoopService, hedgeMonitoring.observe),
       componentContext('order-monitor', 'constructed')
     );
-    const risk=composeRiskMonitoring(options,database,env,config.exchangeIds,operationalLog);
     const server = runStartupBoundary(
       () => buildServer({
         runtimeStatus,
+        monitoring:hedgeMonitoring,
         ...(risk.repository?{monitoringRepository:risk.repository}:{}),
-        monitoringNowMs:options.riskClock?.wallMs??Date.now,
+        monitoringNowMs:options.riskClock?.wallMs??(()=>clock().getTime()),
         registry,
         preflightService,
         confirmationService,
         repository,
         coordinator,
+        hedgeLoops: { service: hedgeLoopService, repository },
         secretProvider: () => configuredSecretValues(env),
         ...(options.loggerInstance === undefined
           ? (options.logger === undefined ? {} : { logger: options.logger })
@@ -730,6 +788,8 @@ export function composeService(
     return {
       riskMonitoring:risk.lifecycle,
       ...(risk.repository?{monitoringRepository:risk.repository}:{}),
+      hedgeMonitoring,
+      notificationDispatcher,
       runtimeStatus,
       config,
       database,
@@ -737,6 +797,7 @@ export function composeService(
       repository,
       preflightService,
       coordinator,
+      hedgeLoopService,
       monitor,
       fundingRateSync,
       server
@@ -752,43 +813,27 @@ export function composeService(
   }
 }
 
-function composeRiskMonitoring(options:ComposeServiceOptions,database:Database.Database,env:NodeJS.ProcessEnv,accounts:readonly string[],log:OperationalLog|undefined):{repository?:SqlitePositionRiskRepository;lifecycle:RiskLifecycle} {
+function composeRiskMonitoring(options:ComposeServiceOptions,database:Database.Database,env:NodeJS.ProcessEnv,accounts:readonly string[],log:OperationalLog|undefined,shared:SqliteHedgeMonitoringRepository,atAllOnCritical:boolean):{repository?:SqlitePositionRiskRepository;lifecycle:RiskLifecycle} {
   const clock=options.riskClock??SYSTEM_RISK_CLOCK;
   let fault:unknown=null,enabled=false,policy=DEFAULT_RISK_POLICY;
-  let repository:SqlitePositionRiskRepository|undefined,monitor:RiskLifecycle|undefined,dispatcher:RiskLifecycle|undefined;
+  let repository:SqlitePositionRiskRepository|undefined,monitor:RiskLifecycle|undefined;
   const secretProvider=()=>configuredSecretValues(env);
   const degrade=(error:unknown)=>{fault=projectErrorEvidence(error,secretProvider(),false);log?.error('position_risk_failed',error);};
-  const dingtalk=loadDingtalkConfig(env);
-  let lastChannelHealth='';
   try { ({enabled,policy}=readPositionRiskConfig(env,path=>readFileSync(path,'utf8'))); }
   catch(error){degrade(error);}
   try {
-    const config={enabled,policy,accounts,nowMs:clock.wallMs,atAllOnCritical:dingtalk.status==='READY'&&dingtalk.atAllOnCritical};
-    repository=options.monitoringRepositoryFactory?.(database,config)??new SqlitePositionRiskRepository(database,clock.wallMs,accounts,policy,enabled,config.atAllOnCritical);
-    repository.setModuleHealth(()=>({status:fault?'BLOCKED':!enabled?'DISABLED':monitor?.health().status??'STARTING',evidence:fault??monitor?.health().evidence??null,notification:dispatcher?.health()??null}));
+    const config={enabled,policy,accounts,nowMs:clock.wallMs,atAllOnCritical,shared};
+    repository=options.monitoringRepositoryFactory?.(database,config)??new SqlitePositionRiskRepository(database,clock.wallMs,accounts,policy,enabled,config.atAllOnCritical,shared);
     if(enabled&&fault===null) {
       const sources=(options.riskSourceFactory??createCcxtRiskSources)(env);
       monitor=(options.positionRiskMonitorFactory??(o=>new PositionRiskMonitor(o)))({sources,repository,policy,clock,secrets:secretProvider()});
     }
-    const client=new DingtalkClient({config:dingtalk,fetch,nowMs:clock.wallMs,secretProvider});
-    const store=repository.shared;
-    dispatcher=(options.notificationDispatcherFactory??(o=>new NotificationDispatcher(o)))({store,sender:options.notificationSender??client,
-      nowMs:clock.wallMs,monotonicMs:clock.monoMs,random:options.notificationRandom??Math.random,configured:dingtalk.status,
-      configurationEvidence:dingtalk.status==='READY'?null:dingtalk.reason,
-      onHealthChange:health=>{const signature=JSON.stringify(health);if(signature!==lastChannelHealth){lastChannelHealth=signature;log?.warn('notification_channel_state',{reason:signature});}},
-      atAllOnCritical:config.atAllOnCritical,...(client.configurationTag()?{configurationTag:client.configurationTag()!}:{}),secretProvider,
-      canDispatch:()=>fault===null&&monitor?.health().status!=='DEGRADED',
-      currentMonitoringTrusted:(_strategyId,alert)=>repository!.isAlertTrusted(alert)});
-    repository.setChannelHealth(()=>{
-      if(fault||monitor?.health().status==='DEGRADED')return 'STORAGE_UNAVAILABLE';
-      const status=dispatcher?.health().status;
-      return status==='STORAGE_UNAVAILABLE'?'STORAGE_UNAVAILABLE':status==='COOLDOWN'?'COOLING_DOWN':status==='READY'?'READY':status==='NOT_CONFIGURED'?'NOT_CONFIGURED':'BLOCKED';
-    });
+
   }catch(error){degrade(error);}
   return { ...(repository?{repository}:{}),lifecycle:{
-    start(){if(fault!==null)return;try{if(enabled)monitor?.start();dispatcher?.start();}catch(error){degrade(error);}},
-    async stop(){const results=await Promise.allSettled([monitor?.stop(),dispatcher?.stop()]);const errors=results.filter((r):r is PromiseRejectedResult=>r.status==='rejected').map(r=>r.reason);if(errors.length)throw new AggregateError(errors,'风险采集或通知停止失败；保留数据库所有权');},
-    health(){return {status:fault?'BLOCKED':enabled?'READY':'DISABLED',evidence:fault,monitor:monitor?.health(),notifications:dispatcher?.health()};}
+    start(){if(fault!==null)return;try{if(enabled)monitor?.start();}catch(error){degrade(error);}},
+    async stop(){const results=await Promise.allSettled([monitor?.stop()]);const errors=results.filter((r):r is PromiseRejectedResult=>r.status==='rejected').map(r=>r.reason);if(errors.length)throw new AggregateError(errors,'风险采集停止失败；保留数据库所有权');},
+    health(){return {status:fault?'BLOCKED':monitor?.health().status==='DEGRADED'?'DEGRADED':enabled?'READY':'DISABLED',evidence:fault??monitor?.health().evidence??null,monitor:monitor?.health()};}
   }};
 }
 
@@ -858,9 +903,24 @@ export async function startService<T extends RunnableComposition>(
     ): void => {
       failures.push(startupFailure(error, context));
     };
-    let riskStopped=true;
-    try { await composition.riskMonitoring?.stop(); }
-    catch(error){riskStopped=false;rememberFailure(error,componentContext('risk-monitoring','stopped'));}
+    try {
+      composition.hedgeLoopService?.beginShutdown();
+    } catch (error) {
+      rememberFailure(error, componentContext('hedge-loop-admission', 'stopped'));
+    }
+    try { if (composition.hedgeMonitoring !== undefined) await composition.hedgeMonitoring.stop(); }
+    catch(error){rememberFailure(error,componentContext('hedge-monitoring','stopped'));}
+    let sideChannelsStopped=true;
+    const sideChannels:readonly (readonly [string,NotificationLifecycle|undefined])[]=[
+      ['risk-monitoring',composition.riskMonitoring],
+      ['notification-dispatcher',composition.notificationDispatcher]
+    ];
+    const stopping:Promise<void>[]=[];
+    for(const [name,lifecycle]of sideChannels)if(lifecycle)stopping.push((async()=>{
+      try{await lifecycle.stop();}
+      catch(error){sideChannelsStopped=false;rememberFailure(error,componentContext(name,'stopped'));}
+    })());
+    if(stopping.length)await Promise.allSettled(stopping);
     try {
       await composition.fundingRateSync.stop();
     } catch (error) {
@@ -875,12 +935,17 @@ export async function startService<T extends RunnableComposition>(
       rememberFailure(error, componentContext('order-monitor', 'stopped'));
     }
     try {
+      await composition.hedgeLoopService?.stop();
+    } catch (error) {
+      rememberFailure(error, componentContext('hedge-loop-service', 'stopped'));
+    }
+    try {
       await composition.server.close();
     } catch (error) {
       rememberFailure(error, componentContext('http-server', 'stopped'));
     }
     try {
-      if(riskStopped)composition.database.close();
+      if(sideChannelsStopped)composition.database.close();
     } catch (error) {
       rememberFailure(error, componentContext('database', 'stopped'));
     }
@@ -930,6 +995,9 @@ export async function startService<T extends RunnableComposition>(
       signalTarget.on('SIGTERM', handleSignal);
     }, componentContext('signal-listeners', 'started'));
     operationalLog?.info('service_starting', runtimeFields);
+    runStartupBoundary(()=>composition.hedgeMonitoring?.start(),componentContext('hedge-monitoring','started'));
+    try{composition.riskMonitoring?.start();}catch(error){operationalLog?.error('position_risk_start_failed',error,runtimeFields);}
+    runStartupBoundary(()=>composition.notificationDispatcher?.start(),componentContext('notification-dispatcher','started'));
     runStartupBoundary(
       () => composition.monitor.start(MONITOR_INTERVAL_MS),
       componentContext('order-monitor', 'started')
@@ -959,8 +1027,6 @@ export async function startService<T extends RunnableComposition>(
         () => composition.fundingRateSync.start(),
         componentContext('funding-rate-sync', 'started')
       );
-      try { composition.riskMonitoring?.start(); }
-      catch(error){operationalLog?.error('position_risk_start_failed',error,runtimeFields);}
       composition.runtimeStatus?.setPhase('RUNNING');
       operationalLog?.info('service_started', runtimeFields);
     }

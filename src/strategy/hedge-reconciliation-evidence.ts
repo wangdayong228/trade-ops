@@ -1,3 +1,5 @@
+import type { HedgeObserver, ReconciliationCheck } from '../monitoring/hedge-monitoring-types.js';
+import { observeAction, observeSyncAction, startAction } from '../monitoring/hedge-observation.js';
 import { projectErrorEvidence } from '../errors/trade-ops-error.js';
 import type { ErrorEvidence } from '../errors/error-evidence.js';
 import { Decimal } from 'decimal.js';
@@ -350,31 +352,38 @@ export class HedgeOrderEvidenceCollector {
   constructor(
     private readonly registry: ExchangeRegistry,
     private readonly repository: StrategyRepository,
-    tradeEvents: TradeEventSink = NOOP_TRADE_EVENT_SINK
+    tradeEvents: TradeEventSink = NOOP_TRADE_EVENT_SINK,
+    private readonly observer?: HedgeObserver
   ) {
     this.tradeEvents = nonThrowingTradeEventSink(tradeEvents);
   }
 
   async collect(
     strategy: Readonly<StrategyRecord>,
-    orders: readonly StrategyOrderRecord[]
+    orders: readonly StrategyOrderRecord[],
+    checks: ReconciliationCheck[] = []
   ): Promise<EvidenceCollectionResult> {
     let firstPending: PendingContext | null = null;
     let validatedUnpersistedExposure = false;
 
     for (const lookupOrder of orders) {
+      let orderIssue:PendingContext|null=null;
+      let validated=false;
+      let identityVerified=false;
+      const finish=startAction(this.observer,strategy.id,'VERIFYING_ORDER',lookupOrder.role);
+      try {
       let snapshot: OrderSnapshot | null;
       try {
         snapshot = await this.lookup(lookupOrder);
       } catch (error) {
-        firstPending ??= orderPending(lookupOrder, 'ORDER_LOOKUP_FAILED', { check: 'orderLookup', evidence: projectErrorEvidence(error) });
+        orderIssue ??= orderPending(lookupOrder, 'ORDER_LOOKUP_FAILED', { check: 'orderLookup', evidence: projectErrorEvidence(error) });
         continue;
       }
 
       const order = this.repository.listOrders(strategy.id)
         .find(({ id }) => id === lookupOrder.id);
       if (order === undefined) {
-        firstPending ??= orderPending(
+        orderIssue ??= orderPending(
           lookupOrder,
           'ORDER_EVIDENCE_MISMATCH',
           scalarMismatch('strategyOrderId', lookupOrder.id, 'missing')
@@ -385,14 +394,15 @@ export class HedgeOrderEvidenceCollector {
       if (snapshot === null) {
         const reason = this.missingOrderReason(order);
         if (reason !== null) {
-          firstPending ??= orderPending(order, reason);
+          orderIssue ??= orderPending(order, reason);
         }
+        validated=reason===null;
         continue;
       }
 
       const mismatch = remoteEvidenceMismatch(order, snapshot);
       if (mismatch !== null) {
-        firstPending ??= orderPending(
+        orderIssue ??= orderPending(
           order,
           'ORDER_EVIDENCE_MISMATCH',
           mismatch
@@ -400,32 +410,46 @@ export class HedgeOrderEvidenceCollector {
         continue;
       }
 
+      identityVerified=true;
       const originalDisposition = order.submissionDisposition;
       let attachment: 'attached' | 'unchanged';
       try {
-        attachment = this.repository.attachOrderSnapshot(order.id, snapshot);
+        attachment = observeSyncAction(this.observer, strategy.id, 'SNAPSHOT_PERSISTENCE', order.role,
+          () => this.repository.attachOrderSnapshot(order.id, snapshot));
       } catch (error) {
         if (error instanceof OrderSnapshotValidationError) {
-          firstPending ??= orderPending(order, 'ORDER_SNAPSHOT_INVALID', { check: 'attachOrderSnapshot', evidence: projectErrorEvidence(error) });
+          orderIssue ??= orderPending(order, 'ORDER_SNAPSHOT_INVALID', { check: 'attachOrderSnapshot', evidence: projectErrorEvidence(error) });
         } else if (error instanceof OrderSnapshotWriteConflictError) {
           const filled = parsedDecimal(snapshot.filledBaseQuantity);
           validatedUnpersistedExposure ||= filled !== null && filled.gt(0);
-          firstPending ??= orderPending(order, 'SNAPSHOT_WRITE_CONFLICT', { check: 'attachOrderSnapshot', evidence: projectErrorEvidence(error) });
+          orderIssue ??= orderPending(order, 'SNAPSHOT_WRITE_CONFLICT', { check: 'attachOrderSnapshot', evidence: projectErrorEvidence(error) });
         } else {
           throw error;
         }
         continue;
       }
 
+      validated=true;
       if (attachment === 'attached') {
         this.recordAttachedEvents(strategy, order, snapshot);
       }
       if (originalDisposition === 'DEFINITELY_NOT_SUBMITTED') {
-        firstPending ??= orderPending(
+        orderIssue ??= orderPending(
           order,
           'ORDER_EVIDENCE_MISMATCH',
           scalarMismatch('submissionDisposition', 'DEFINITELY_NOT_SUBMITTED', 'REMOTE_OBSERVED')
         );
+      }
+      } finally {
+        if(orderIssue!==null) firstPending ??=orderIssue;
+        const issue=orderIssue as PendingContext|null;
+        const status=issue!==null?'FAILED':validated?'PASSED':'NOT_RUN';
+        for(const check of ['orderIdentity','snapshotPersistence','quantityConservation','orderStatus']) checks.push({
+          check,role:lookupOrder.role,status:check==='orderIdentity'?(identityVerified||validated?'PASSED':status):validated&&!identityVerified?'NOT_APPLICABLE':
+            check==='snapshotPersistence'&&identityVerified?status:validated?'PASSED':'NOT_RUN',expected:'validated original order and persisted snapshot, or proven absence for definitely-not-submitted intent',
+          actual:issue?.reason ?? (validated?'verified':'not completed'),evidence:issue ?? {strategyOrderId:lookupOrder.id}
+        });
+        finish(status==='PASSED'?'SUCCEEDED':'WAITING',issue);
       }
     }
 
@@ -444,23 +468,23 @@ export class HedgeOrderEvidenceCollector {
   ): Promise<OrderSnapshot | null> {
     const gateway = this.registry.get(order.exchangeId);
     if (order.exchangeOrderId === null) {
-      return gateway.findOrderByClientId(
+      return observeAction(this.observer,order.strategyId,'CLIENT_LOOKUP',order.role,()=>gateway.findOrderByClientId(
         order.clientOrderId,
         order.request.symbol,
         order.request.kind
-      );
+      ));
     }
     try {
-      return await gateway.fetchOrder(
-        order.exchangeOrderId,
+      return await observeAction(this.observer,order.strategyId,'EXCHANGE_LOOKUP',order.role,()=>gateway.fetchOrder(
+        order.exchangeOrderId!,
         order.request.symbol,
         order.request.kind
-      );
+      ));
     } catch (fetchError) {
       try {
-        return await gateway.findOrderByClientId(
+        return await observeAction(this.observer,order.strategyId,'CLIENT_LOOKUP',order.role,()=>gateway.findOrderByClientId(
           order.clientOrderId, order.request.symbol, order.request.kind
-        );
+        ));
       } catch (findError) {
         throw new AggregateError([fetchError, findError], 'order lookup failed by exchange ID and client ID');
       }

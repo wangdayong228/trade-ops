@@ -11,6 +11,8 @@ import { SqliteStrategyRepository } from '../../src/storage/sqlite-strategy-repo
 import { HedgeCoordinator } from '../../src/strategy/hedge-coordinator.js';
 import { HedgeReconciliation } from '../../src/strategy/hedge-reconciliation.js';
 import { FakeExchangeGateway } from '../support/fake-exchange-gateway.js';
+import {SqliteHedgeMonitoringRepository} from '../../src/storage/sqlite-hedge-monitoring-repository.js';
+import {HedgeMonitoring} from '../../src/monitoring/hedge-monitoring.js';
 
 const SYMBOL = 'BTC/USDT';
 const clock = () => new Date('2026-10-15T00:00:00.000Z');
@@ -65,8 +67,9 @@ function setup(mode: ExecutionMode, actualBase = '0.012') {
   });
   repository.confirmPreflight(pending);
   const registry = new ExchangeRegistry(new Map<string, ExchangeGateway>([['bitget', spot], ['okx', contract]]));
-  const reconciliation = new HedgeReconciliation(registry, repository);
-  const coordinator = new HedgeCoordinator(registry, repository, reconciliation);
+  const monitoring=new HedgeMonitoring(repository,new SqliteHedgeMonitoringRepository(database,()=>clock().toISOString()),()=>clock().toISOString());
+  const reconciliation = new HedgeReconciliation(registry, repository,undefined,undefined,monitoring.observe);
+  const coordinator = new HedgeCoordinator(registry, repository, reconciliation,undefined,undefined,monitoring.observe);
   function contractFill(role: 'CONTRACT_MARKET' | 'CONTRACT_HEDGE_GTC', quantity: string): OrderSnapshot {
     return {
       exchangeId: 'okx', exchangeOrderId: role, clientOrderId: makeClientOrderId(pending.id, role),
@@ -75,7 +78,7 @@ function setup(mode: ExecutionMode, actualBase = '0.012') {
       averagePrice: '50000', status: 'closed', updatedAt: clock().toISOString()
     };
   }
-  return { database, repository, pending, coordinator, reconciliation, contract, contractFill, submissions, spot, transport, raw };
+  return { database, repository, pending, coordinator, reconciliation, contract, contractFill, submissions, spot, transport, raw,monitoring };
 }
 
 test('quote preparation persists the exact budget and submission returns identifiers without invented fills', async (t) => {
@@ -142,8 +145,20 @@ for (const mode of ['SPOT_FIRST', 'CONCURRENT'] as const) {
     await context.coordinator.confirmAndExecute(context.pending.id);
     assert.equal(context.submissions.length, 1);
     assert.equal(context.contract.createdRequests.length, mode === 'SPOT_FIRST' ? 1 : 2);
+    const detail=context.monitoring.detail(context.pending.id);
+    assert.equal(detail.integrityVerified,true);assert.equal(detail.quantities.spotBase,'0.012');assert.equal(detail.quantities.contractBase,'0.012');
+    assert.equal(detail.units.contractSize,'0.001');assert.equal(detail.targetBase,'0.01');
+    assert.equal(detail.orders.find(o=>o.role==='SPOT_MARKET')?.snapshot?.remainingBaseQuantity,null);
   });
 }
+
+test('monitoring preserves exact below-target quote fills and validates completeness independently of the target',async t=>{
+  const c=setup('SPOT_FIRST','0.008');t.after(()=>c.database.close());
+  c.raw.priceAvg='75000';c.contract.createResults.push(c.contractFill('CONTRACT_HEDGE_GTC','0.008'));
+  await c.coordinator.confirmAndExecute(c.pending.id);
+  const detail=c.monitoring.detail(c.pending.id);
+  assert.equal(detail.integrityVerified,true);assert.equal(detail.targetBase,'0.01');assert.equal(detail.quantities.spotBase,'0.008');assert.equal(detail.quantities.matchingPercent,'100.00');
+});
 
 function spotRequest(strategyId: string, quoteBudget: string | undefined = '600'): OrderRequest {
   return { symbol: SYMBOL, kind: 'spot', type: 'market', side: 'buy', baseQuantity: '0.01', clientOrderId: makeClientOrderId(strategyId, 'SPOT_MARKET'), ...(quoteBudget === undefined ? {} : { quoteBudget }) };

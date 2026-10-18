@@ -48,6 +48,16 @@ test('a position missing for one round must not be sent as a trusted critical @a
   const message = f.calls.find(p => p.title.includes('LIQUIDATION'))!;
   assert.equal(message.atAll, false, 'unknown current risk must not @all');
 });
+test('disabled or restarted risk collection cannot treat an old coverage alarm as currently verified', t => {
+  const f=fixture(t);
+  f.repo.applyCoverageTick(f.clock.wallMs(),[{exchangeId:'bitget',accountAlias:'bitget',part:'positions',ageMs:120000,awaitingRefresh:true}]);
+  const alert=f.repo.shared.alerts('POSITION_RISK').find(a=>a.ruleCode==='COVERAGE')!;
+  assert.equal(f.repo.isAlertTrusted(alert),true,'a locally observed coverage failure is current evidence');
+  const disabled=new SqlitePositionRiskRepository(f.db,f.clock.wallMs,['bitget'],policy,false,true);
+  assert.equal(disabled.isAlertTrusted(alert),false,'disabled collection does not verify the old failure');
+  f.repo.resetForProcess();
+  assert.equal(f.repo.isAlertTrusted(f.repo.shared.alert(alert.id)!),false,'restart requires new local coverage evidence');
+});
 test('source freshness must begin when that source finishes, not when the whole round finishes', async t => {
   const f = fixture(t);
   const source: PositionRiskSource = {exchangeId: 'bitget', accountAlias: 'bitget', read: async (part, ctx) => {

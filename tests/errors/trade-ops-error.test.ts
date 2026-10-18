@@ -88,6 +88,12 @@ const ALL_ERROR_CODES = [
   'STRATEGY_NOT_FOUND',
   'STRATEGY_STATE_MISMATCH',
   'STRATEGY_OPERATION_BUSY',
+  'HEDGE_LOOP_NOT_FOUND',
+  'HEDGE_LOOP_STATE_MISMATCH',
+  'HEDGE_LOOP_OPERATION_BUSY',
+  'HEDGE_LOOP_CHILD_FAILED',
+  'HEDGE_LOOP_SHUTTING_DOWN',
+  'STRATEGY_LOOP_CONFIRMATION_REQUIRED',
   'EXCHANGE_NOT_CONFIGURED',
   'MARKET_UNAVAILABLE',
   'MARKET_IDENTITY_MISMATCH',
@@ -143,6 +149,12 @@ const SUBJECT_BY_CODE: Readonly<Record<string, ErrorSubject>> = {
   STRATEGY_OPERATION_BUSY: {
     type: 'strategy', strategyId: 'strategy-test', field: 'operationLock'
   },
+  HEDGE_LOOP_NOT_FOUND: { type: 'hedge-loop', loopId: 'loop-test' },
+  HEDGE_LOOP_STATE_MISMATCH: { type: 'hedge-loop', loopId: 'loop-test', field: 'state' },
+  HEDGE_LOOP_OPERATION_BUSY: { type: 'hedge-loop', loopId: 'loop-test', field: 'operationLock' },
+  HEDGE_LOOP_CHILD_FAILED: { type: 'hedge-loop', loopId: 'loop-test', strategyId: 'strategy-test' },
+  HEDGE_LOOP_SHUTTING_DOWN: { type: 'hedge-loop', loopId: 'loop-test', field: 'shutdown' },
+  STRATEGY_LOOP_CONFIRMATION_REQUIRED: { type: 'hedge-loop', loopId: 'loop-test', strategyId: 'strategy-test' },
   EXCHANGE_NOT_CONFIGURED: {
     type: 'exchange', exchangeId: 'okx', operation: 'preflight'
   },
@@ -338,6 +350,47 @@ async function loadEvidenceContract(): Promise<EvidenceErrorContractModule> {
   );
   return candidate as EvidenceErrorContractModule;
 }
+
+test('hedge-loop subjects strictly preserve IDs and keep batch numbers in safe evidence', async () => {
+  const contract = await loadEvidenceContract();
+  const subject = { type: 'hedge-loop', loopId: 'loop-test', strategyId: 'strategy-test', field: 'state' };
+  const error = contract.createTradeOpsError(baseInput({
+    code: 'HEDGE_LOOP_CHILD_FAILED', subject, expected: 'HEDGED', actual: 'HEDGE_INCOMPLETE',
+    evidence: { type: 'HedgeLoopBatch', message: 'batchNumber=3; failureCode=NO_FILL' }
+  }));
+  assert.deepEqual(error.detail.subject, subject);
+  assert.match(error.message, /loop-test/u);
+  assert.match(error.message, /strategy-test/u);
+  assert.match(error.message, /batchNumber=3/u);
+  assert.deepEqual(contract.parseErrorDetail(structuredClone(error.detail)), error.detail);
+  for (const invalidSubject of [
+    { type: 'hedge-loop' }, { ...subject, loopId: '' }, { ...subject, loopId: 'x'.repeat(129) },
+    { ...subject, strategyId: undefined }, { ...subject, field: '' },
+    { ...subject, batchNumber: 3 }, { ...subject, extra: true }
+  ]) {
+    assertRejectsSynchronously(() => contract.createTradeOpsError(baseInput({ subject: invalidSubject })));
+    assertRejectsSynchronously(() => contract.parseErrorDetail({ ...error.detail, subject: invalidSubject }));
+  }
+  for (const minimal of [{ type: 'hedge-loop', loopId: 'loop-only' }, { type: 'hedge-loop', loopId: 'l'.repeat(128) }]) {
+    assert.deepEqual(contract.createTradeOpsError(baseInput({ subject: minimal })).detail.subject, minimal);
+  }
+});
+
+test('hedge-loop projection redacts configured secrets from every subject field and evidence', async () => {
+  const contract = await loadEvidenceContract();
+  const secret = 'synthetic-loop-secret';
+  const error = contract.createTradeOpsError(baseInput({
+    code: 'HEDGE_LOOP_STATE_MISMATCH',
+    subject: { type: 'hedge-loop', loopId: `loop-${secret}`, strategyId: `child-${secret}`, field: `state-${secret}` },
+    expected: `RUNNING-${secret}`, actual: `STOPPED-${secret}`,
+    evidence: { type: 'LoopEvidence', message: `batchNumber=2; ${secret}` }
+  }));
+  const projected = contract.projectTradeOpsError(error, [secret], false);
+  assert.equal(JSON.stringify(projected).includes(secret), false);
+  assert.deepEqual(projected.subject, { type: 'hedge-loop', loopId: 'loop-', strategyId: 'child-', field: 'state-' });
+  assert.match(projected.message, /batchNumber=2/u);
+  assert.doesNotThrow(() => contract.parseErrorDetail(structuredClone(projected)));
+});
 
 test('repair: REQUEST_OPERATION_FAILED preserves safe request-operation evidence', async () => {
   const contract = await loadContract();

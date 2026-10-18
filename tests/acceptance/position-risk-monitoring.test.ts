@@ -20,11 +20,12 @@ test('fake sources flow through three risks, local page and durable notification
   if(healthy&&exchangeId==='okx'&&part==='pools')r.response={code:'0',data:[{details:[{ccy:'USDT',mgnRatio:'2',mmr:'5'}]}]};
   return {...r,generation:ctx.generation,startedAtMs:clock.wallMs(),finishedAtMs:clock.wallMs()};
  }}));
- let monitor!:PositionRiskMonitor,dispatcher!:NotificationDispatcher;const gateways=new Map<string,FakeExchangeGateway>();
- const c=composeService({env,databaseFactory:()=>db,gatewayFactory:id=>{const g=new FakeExchangeGateway(id);gateways.set(id,g);return g;},fundingRateSourceFactory:()=>[new FakeFundingRateSource('bitget',[]),new FakeFundingRateSource('okx',[])],fundingRateSyncFactory:()=>({start(){},stop:async()=>{}}),riskSourceFactory:()=>sources,riskClock:clock,notificationSender:sender,notificationRandom:()=>0,positionRiskMonitorFactory:o=>(monitor=new PositionRiskMonitor(o)),notificationDispatcherFactory:o=>(dispatcher=new NotificationDispatcher(o)),logger:false});
+ let monitor!:PositionRiskMonitor,dispatcher!:NotificationDispatcher,dispatcherConstructions=0;const gateways=new Map<string,FakeExchangeGateway>();
+ const c=composeService({env,databaseFactory:()=>db,gatewayFactory:id=>{const g=new FakeExchangeGateway(id);gateways.set(id,g);return g;},fundingRateSourceFactory:()=>[new FakeFundingRateSource('bitget',[]),new FakeFundingRateSource('okx',[])],fundingRateSyncFactory:()=>({start(){},stop:async()=>{}}),riskSourceFactory:()=>sources,riskClock:clock,notificationSender:sender,notificationRandom:()=>0,positionRiskMonitorFactory:o=>(monitor=new PositionRiskMonitor(o)),notificationDispatcherFactory:o=>{dispatcherConstructions++;return dispatcher=new NotificationDispatcher(o);},logger:false});
  t.after(async()=>{await c.riskMonitoring.stop();await c.server.close();if(db.open)db.close();});
  for(const id of ['bitget','okx'])await monitor.runOnce(id);
- const repository=c.monitoringRepository!;assert.deepEqual(new Set(repository.readAlerts({limit:100}).items.map(a=>a.ruleId)),new Set(['LIQUIDATION','BITGET_ADL','OKX_ADL','OKX_MARGIN']));
+ const repository=c.monitoringRepository!;assert.equal(dispatcherConstructions,1);assert.equal(c.notificationDispatcher,dispatcher);assert.equal(repository.shared,c.hedgeMonitoring.store);assert.deepEqual(new Set(repository.readAlerts({limit:100}).items.map(a=>a.ruleId)),new Set(['LIQUIDATION','BITGET_ADL','OKX_ADL','OKX_MARGIN']));
+ const hedgeAlerts=await c.server.inject({url:'/api/hedges/alerts',headers:{host:'127.0.0.1:3000'}});assert.equal(hedgeAlerts.statusCode,200);assert.equal(hedgeAlerts.json().items.length,0);
  const before=reads;const page=await c.server.inject({url:'/api/position-risk',headers:{host:'127.0.0.1:3000'}});assert.equal(page.statusCode,200);assert.equal(reads,before);assert.match(page.body,/crossedRiskRate.*暂缓/);
  const shell=await c.server.inject({url:'/position-risk.html',headers:{host:'127.0.0.1:3000'}});assert.equal(shell.statusCode,200);
  sender.results.push({kind:'UNKNOWN',evidence:'synthetic response lost'});await dispatcher.runOnce();const original=repository.shared.notifications().find(n=>n.status==='UNKNOWN')!;assert.ok(original);

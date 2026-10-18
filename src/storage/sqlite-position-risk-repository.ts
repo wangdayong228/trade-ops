@@ -21,16 +21,17 @@ export const RISK_SCOPE = [
 export class SqlitePositionRiskRepository implements MonitoringRepository {
  readonly shared:SqliteHedgeMonitoringRepository;
  private readonly refreshed=new Set<string>();
+ private readonly verifiedCoverage=new Set<string>();
  private readonly ages=new Map<string,SourceAge>();
  private moduleHealth:()=>Record<string,unknown>=()=>({status:this.enabled?'READY':'DISABLED'});
  private channelHealth:()=>ChannelView['state']=()=> 'NOT_CONFIGURED';
- constructor(readonly database:Database.Database,readonly clock=Date.now,readonly accounts:readonly string[]=[],readonly policy:RiskPolicy=DEFAULT_RISK_POLICY,readonly enabled=true,readonly atAllOnCritical=false){
-  this.shared=new SqliteHedgeMonitoringRepository(database,()=>new Date(clock()).toISOString());
+ constructor(readonly database:Database.Database,readonly clock=Date.now,readonly accounts:readonly string[]=[],readonly policy:RiskPolicy=DEFAULT_RISK_POLICY,readonly enabled=true,readonly atAllOnCritical=false,shared?:SqliteHedgeMonitoringRepository){
+  this.shared=shared??new SqliteHedgeMonitoringRepository(database,()=>new Date(clock()).toISOString());
  }
  setModuleHealth(provider:()=>Record<string,unknown>):void {this.moduleHealth=provider;}
  isAlertTrusted(alert:HedgeAlert):boolean {
   if(alert.sourceKind!=='POSITION_RISK'){const snapshot=alert.strategyId?this.shared.snapshot(alert.strategyId):null;return snapshot?.coverage==='CURRENT'&&this.clock()-Date.parse(snapshot.observedAt)<30000;}
-  const risk=validateRiskAlert(alert.evidence);if(risk.ruleId==='COVERAGE')return true;
+  const risk=validateRiskAlert(alert.evidence);if(risk.ruleId==='COVERAGE')return this.enabled&&this.verifiedCoverage.has(risk.businessKey);
   const snapshot=this.snapshot(risk.exchangeId,risk.accountAlias)?.observation;
   if(!this.enabled||!snapshot||!this.refreshed.has(keyFor(snapshot))||risk.evidence.currentValidity!=='CURRENT'||snapshot.accountMode===null)return false;
   const subject=snapshot.subjects.find(s=>s.key===risk.subjectKey),metric=subject?.metrics.find(m=>m.ruleId===risk.ruleId);
@@ -82,6 +83,7 @@ export class SqlitePositionRiskRepository implements MonitoringRepository {
     DO UPDATE SET observed_at=excluded.observed_at,data_json=excluded.data_json`).run(o.exchangeId,o.accountAlias,new Date(o.observedAtMs).toISOString(),JSON.stringify(snapshot));
   })();
   this.refreshed.add(accountKey);
+  for(const state of o.sourceStates)this.verifiedCoverage.add(coverageKey(o.exchangeId,o.accountAlias,state.part));
  }
  applyCoverageTick(nowMs:number,ages:readonly SourceAge[]):void {
   this.database.transaction(()=>{
@@ -97,13 +99,16 @@ export class SqlitePositionRiskRepository implements MonitoringRepository {
     }
    }
   })();
-  for(const age of ages)this.ages.set(JSON.stringify([age.exchangeId,age.accountAlias,age.part]),age);
+  for(const age of ages){
+   this.ages.set(JSON.stringify([age.exchangeId,age.accountAlias,age.part]),age);
+   if(this.enabled&&age.ageMs!==null&&age.ageMs>=30000)this.verifiedCoverage.add(coverageKey(age.exchangeId,age.accountAlias,age.part));
+  }
  }
  resetForProcess():void {
   this.database.transaction(()=>{
    for(const state of this.riskAlerts().filter(a=>a.active))this.saveTransition({businessKey:state.businessKey,kind:'UPDATE',endReason:null,
     state:{...state,lastGeneration:0,recoveryCount:0,recoveryTarget:null,revision:state.revision+(state.evidence.currentValidity==='UNVERIFIED'?0:1),evidence:{...state.evidence,currentValidity:'UNVERIFIED'}}});
-  })();this.refreshed.clear();this.ages.clear();
+  })();this.refreshed.clear();this.verifiedCoverage.clear();this.ages.clear();
  }
  readOverview(query:PageQuery,nowMs:number):RiskOverview {
   return this.database.transaction(()=>{
