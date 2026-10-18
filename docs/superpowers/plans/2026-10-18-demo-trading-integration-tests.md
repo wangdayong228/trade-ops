@@ -8,7 +8,7 @@
 
 **技术栈：** Node >=20（验证使用 20.19.4）、项目 TypeScript、node:test、CCXT 固定 4.5.68、better-sqlite3、decimal.js、Fastify、Pino、原生页面；不增加 npm 依赖或官方 SDK。
 
-状态：待批准执行。用户在收到测试设计后要求“继续”，本轮落实为设计确认与实施计划编写。调查基线 `a405f1b`，仅新增/同步文档，尚未执行下面的开发任务。
+状态：用户于 2026-10-18 明确批准 Tasks 1–7 并授权独立 worktree 离线实施；不联网验收、不合并、推送或部署。计划调查基线 `a405f1b`；实施起点 `cc6b788`。
 
 依据：[测试设计](../specs/2026-10-18-demo-trading-integration-test-design.md)、[决策记录](../specs/2026-10-18-demo-trading-integration-test-design-decision-trace.md)、[代码规范](../../standards/code-rules.md)、[代理边界](../../../AGENTS.md)。本文落实设计，不改变既有对账、一次 GTC、串行循环或手续费口径。
 
@@ -43,9 +43,9 @@
 
 ## 执行准备
 
-- [ ] 在新 worktree 中核对 `git status --short`、当前 commit、`node --version`、`npm --version` 和锁定 CCXT 版本；验证命令固定使用 Node 20.19.4，不 rebuild 共享原生依赖。
-- [ ] 用显式 Node 路径运行实施前 `npm test`，保存命令、退出状态和总数；不得把历史全仓结果当作本分支基线，也不运行真实入口做 smoke。
-- [ ] 按职责顺序执行 Tasks 1–7。以下每组测试均先 `npm run build` 再运行编译产物；新增能力记录有效 RED/最终 GREEN，修改后只扩大到必要的相关回归，最终 Task 7 全仓收口。
+- [x] 在新 worktree 中核对 `git status --short`、当前 commit、`node --version`、`npm --version` 和锁定 CCXT 版本；验证命令固定使用 Node 20.19.4，不 rebuild 共享原生依赖。
+- [x] 用显式 Node 路径运行实施前 `npm test`，保存命令、退出状态和总数；不得把历史全仓结果当作本分支基线，也不运行真实入口做 smoke。
+- [x] 按职责顺序执行 Tasks 1–7。以下每组测试均先 `npm run build` 再运行编译产物；新增能力记录有效 RED/最终 GREEN，修改后只扩大到必要的相关回归，最终 Task 7 全仓收口。
 
 ## Task 1：建立环境配置与凭证隔离
 
@@ -78,11 +78,11 @@ export function resolveDemoRuntimeEnvironment(env: NodeJS.ProcessEnv): NodeJS.Pr
 
 模拟入口仅复制上表允许项到新的 env 对象；不自动加载任何 dotenv 文件，不复制正式凭证、钉钉、NODE_OPTIONS、代理或其他继承项。业务代码仍从传入 env 获取值，不新增 process.env 隐式回退。账户别名是操作员声明，不是交易所账户认证证明；换成另一账户必须更换别名和新库，不能伪称系统已核实 key 属于哪个账户。
 
-- [ ] 先写测试：两套互不相同的合成凭证同时存在；demo 只取 demo；删掉 demo 一项但保留 production 值仍失败；非法环境在加载凭证前失败；空白密码只报字段状态；模拟入口缺 demo/库路径/端口或非法别名时失败。
-- [ ] 测试白名单输出没有正式凭证/钉钉字段，调用前后源 env 未修改；`configuredSecretValues` 覆盖正式、模拟和通知的全部合成秘密，错误/API/日志不会泄漏新增六项值。
-- [ ] 实施环境解析与命名空间选择；扩展现有脱敏清单，不新增凭证文件读取。已有普通入口的凭证行为继续通过。
-- [ ] 运行 `npm run build` 后执行 `node --test dist/tests/config/exchange-environment.test.js dist/tests/logging/logger.test.js dist/tests/exchanges/ccxt-gateway.test.js`；新增缺失能力先得到预期失败，最终 exit 0、fail 0。编译失败不记为行为 RED。
-- [ ] 提交 `feat(config): isolate demo exchange credentials`；审查重点为无正式回退和秘密输出。
+- [x] 先写测试：两套互不相同的合成凭证同时存在；demo 只取 demo；删掉 demo 一项但保留 production 值仍失败；非法环境在加载凭证前失败；空白密码只报字段状态；模拟入口缺 demo/库路径/端口或非法别名时失败。
+- [x] 测试白名单输出没有正式凭证/钉钉字段，调用前后源 env 未修改；`configuredSecretValues` 覆盖正式、模拟和通知的全部合成秘密，错误/API/日志不会泄漏新增六项值。
+- [x] 实施环境解析与命名空间选择；扩展现有脱敏清单，不新增凭证文件读取。已有普通入口的凭证行为继续通过。
+- [x] 运行 `npm run build` 后执行 `node --test dist/tests/config/exchange-environment.test.js dist/tests/logging/logger.test.js dist/tests/exchanges/ccxt-gateway.test.js`；新增缺失能力先得到预期失败，最终 exit 0、fail 0。编译失败不记为行为 RED。
+- [x] 提交 `feat(config): isolate demo exchange credentials`；审查重点为无正式回退和秘密输出。
 
 ## Task 2：增加数据库恢复前的环境绑定门禁
 
