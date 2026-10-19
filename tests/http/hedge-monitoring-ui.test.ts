@@ -11,6 +11,7 @@ class Element {
   value = '';
   disabled = false;
   hidden = false;
+  open = false;
   className = '';
   href = '';
   private text = '';
@@ -35,6 +36,8 @@ class Element {
   addEventListener(k: string, fn: (e?: unknown) => unknown) {
     this.listeners.set(k, fn);
   }
+  focus() {}
+  scrollIntoView() {}
 }
 async function monitoringPage(
   f: ReturnType<typeof monitoringFixture>,
@@ -154,12 +157,48 @@ test('waiting GTC displays the exact 1 / (0.6 + 0.1) progress without a completi
   await f.executeToWaitingGtc();
   const page = await monitoringPage(f);
   assert.match(page.text('hedge-state'), /对冲中.*GTC/);
-  assert.match(page.text('hedge-residual'), /0\.3/);
-  assert.match(page.text('hedge-residual'), /70\.00%/);
+  assert.match(page.text('hedge-residual-value'), /0\.3/);
+  assert.match(page.text('hedge-matching'), /70\.00%/);
   assert.doesNotMatch(page.text('hedge-state'), /完整性已验证/);
   assert.match(page.text('hedge-legs'), /0\.1/);
   assert.match(page.text('hedge-stages'), /GTC 对冲.*等待/);
-  assert.match(page.text('hedge-residual'), /BTC/);
+  assert.match(page.text('hedge-residual-value'), /BTC/);
+});
+
+test('task scanning separates the symbol, full identity and exchanges while keeping exact order evidence available', async t => {
+  const f = monitoringFixture(); t.after(f.close); await f.executeToWaitingGtc();
+  const page = await monitoringPage(f);
+  assert.equal(page.text('hedge-task'), 'BTC/USDT');
+  assert.match(page.text('hedge-task-meta'), new RegExp(f.strategyId));
+  const row = page.elements.get('hedge-rows')!.children[0]!;
+  assert.equal(row.children.length, 5);
+  assert.match(row.children[1]!.textContent, /现货.*OKX/i);
+  assert.match(row.children[1]!.textContent, /合约.*Bitget/i);
+  assert.match(page.text('hedge-residual-value'), /0\.3 BTC/);
+  assert.doesNotMatch(page.text('hedge-integrity'), /完整性已验证/);
+  assert.match(page.text('hedge-legs'), /0\.7 BTC/);
+  assert.match(page.text('hedge-legs'), /client ID/);
+  assert.match(page.text('hedge-legs'), /exchange ID/);
+  assert.ok(page.elements.get('hedge-legs')!.children.every(leg => leg.children.some(child => child.tagName === 'details')));
+});
+
+test('read-only polling keeps the selected task order evidence expanded', async t => {
+  const f = monitoringFixture(); t.after(f.close); await f.executeToWaitingGtc();
+  const page = await monitoringPage(f);
+  const leg = page.elements.get('hedge-legs')!.children[0]!;
+  leg.children.find(child => child.tagName === 'details')!.open = true;
+  await page.refresh();
+  assert.equal(page.elements.get('hedge-legs')!.children[0]!.children.find(child => child.tagName === 'details')!.open, true);
+  assert.match(page.text('hedge-legs'), /client ID/);
+});
+
+test('notification delivery details remain readable across automatic refreshes', async t => {
+  const f = monitoringFixture(); t.after(f.close);
+  const page = await monitoringPage(f);
+  page.elements.get('notification-health')!.children[1]!.open = true;
+  await page.refresh();
+  assert.equal(page.elements.get('notification-health')!.children[1]!.open, true);
+  assert.match(page.text('notification-health'), /未知重试.*历史未知/s);
 });
 test('malformed money units and healthy claims fail closed without replacing the last trustworthy snapshot', async (t) => {
   const f = monitoringFixture();
@@ -252,7 +291,7 @@ test('switching tasks while an old body is pending immediately marks stale and c
   release();
   await pending;
   await page.settle();
-  assert.match(page.text('hedge-task'), new RegExp(otherId));
+  assert.match(page.text('hedge-task-meta'), new RegExp(otherId));
   assert.match(page.text('hedge-state'), /待确认/);
   assert.doesNotMatch(page.text('hedge-state'), /完整性已验证/);
   assert.equal(page.elements.get('hedge-content')!.dataset.stale, 'false');

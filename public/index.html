@@ -1,215 +1,161 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>对冲工作台 · Trade Ops</title><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/hedges.css"><script src="/runtime-environment.js" defer></script></head><body>
-<a class="skip" href="#main">跳到主内容</a><div class="shell"><aside class="sidebar"><a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>Trade Ops</a><p class="workspace-name">交易操作工作区</p><nav class="main-nav" aria-label="主导航"><a href="/" aria-current="page">对冲工作台</a><a href="/position-risk.html">持仓风险</a><a href="/status.html">运行状态</a></nav><div class="sidebar-bottom">开仓与监控，在同一处。<br>预检、确认、执行、完整对账。</div></aside>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>对冲工作台 · Trade Ops</title>
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/hedges.css">
+  <script src="/runtime-environment.js" defer></script>
+</head>
+<body>
+<svg class="svg-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-work" viewBox="0 0 24 24"><path d="M4 4h6v16H4zM14 4h6v16h-6zM7 9h0M17 15h0"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6zM12 8v5M12 17h.01"/></symbol>
+    <symbol id="i-status" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 10a8 8 0 0 0-14-5L3 8M3 3v5h5M4 14a8 8 0 0 0 14 5l3-3M21 21v-5h-5"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="m12 3 10 18H2zM12 9v5M12 17h.01"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 5 5"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></symbol>
+    <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 20V4m-6 6 6-6 6 6"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v16m-6-6 6 6 6-6"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+  </svg>
+<a class="skip" href="#main">跳到主内容</a>
+<div class="shell">
+<aside class="sidebar">
+  <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>Trade Ops</a>
+  <p class="workspace-name">交易操作工作区</p>
+  <nav class="main-nav" aria-label="主导航">
+    <a href="/" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#i-work"/></svg>对冲工作台</a>
+    <a href="/position-risk.html"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>持仓风险</a>
+    <a href="/status.html"><svg class="icon" aria-hidden="true"><use href="#i-status"/></svg>运行状态</a>
+  </nav>
+  <div class="sidebar-bottom"><p><strong>开仓与监控，在同一处。</strong></p><p>预检、确认、执行、完整对账。</p></div>
+</aside>
 <main id="main" class="hedge-page" tabindex="-1">
-<p id="runtime-environment" class="runtime-environment" role="status">环境未知：正在读取环境信息</p>
-<header class="page-heading"><div><h1>对冲工作台</h1><p class="lead">从开仓到完整对账，持续跟踪每一条腿。</p></div><div class="header-actions"><button id="hedge-refresh" type="button">刷新监控</button><button id="new-hedge" class="primary" type="button" aria-expanded="false" aria-controls="composer">＋ 新建对冲</button></div></header>
-<div class="snapshot-row"><p id="hedge-age" role="status">正在获取监控数据…</p><p id="hedge-message" role="alert"></p></div>
-<div id="hedge-content" data-stale="true">
-<section class="panel overview-panel monitor-panel">
-          <h2>任务概览</h2>
-          <div id="hedge-summary" class="summary-grid"></div>
-          <p id="notification-health" role="status"></p>
-        </section>
-<section class="panel alerts-panel monitor-panel">
-          <h2>当前报警</h2>
-          <div id="hedge-alerts"></div>
-          <button id="alerts-next" type="button" hidden>更多报警</button>
-        </section>
-<section id="composer" class="panel composer" aria-labelledby="composer-title" hidden><div class="section-heading"><h2 id="composer-title">新建对冲</h2><button id="close-composer" type="button">收起</button></div><div class="composer-grid"><div><section class="parameters-panel" aria-labelledby="opening-title">
-        <h2 id="opening-title">开仓参数</h2>
-        <form id="preflight-form">
-          <div class="form-grid">
-            <label>
-              任务类型
-              <select id="task-type" name="taskType">
-                <option value="SINGLE" selected>单次对冲</option>
-                <option value="LOOP">串行循环对冲</option>
-              </select>
-            </label>
-            <label>
-              现货交易所
-              <select id="spot-exchange" name="spotExchangeId" required>
-                <option value="" selected disabled>请选择现货交易所</option>
-              </select>
-            </label>
-            <label>
-              合约交易所
-              <select id="contract-exchange" name="contractExchangeId" required>
-                <option value="" selected disabled>请选择合约交易所</option>
-              </select>
-            </label>
-            <label>
-              交易对
-              <input id="symbol" name="symbol" value="BTC/USDT" maxlength="64" required>
-            </label>
-            <label id="single-parameters">
-              基础资产数量
-              <input id="base-quantity" name="requestedBaseQuantity" inputmode="decimal" maxlength="256" required>
-            </label>
-            <div id="loop-parameters" class="form-grid" hidden>
-              <label>总基础资产数量<input id="total-quantity" inputmode="decimal" maxlength="256"></label>
-              <label>每轮基础资产上限<input id="batch-quantity" inputmode="decimal" maxlength="256"></label>
+  <p id="runtime-environment" class="runtime-environment" role="status">环境未知：正在读取环境信息</p>
+  <header class="page-heading">
+    <div><h1>对冲工作台</h1><p class="lead">从开仓到完整对账，持续跟踪每一条腿。</p></div>
+    <div class="header-actions">
+      <button id="hedge-refresh" type="button"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>刷新快照</button>
+      <button id="new-hedge" class="primary" type="button" aria-expanded="false" aria-controls="composer"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>新建对冲</button>
+    </div>
+  </header>
+  <div id="hedge-content" data-stale="true">
+    <section class="overview-panel monitor-panel" aria-labelledby="overview-title">
+      <div class="snapshot-row"><h2 id="overview-title">任务概览</h2><p class="snapshot"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg><span id="hedge-age" role="status">正在获取监控数据…</span></p></div>
+      <div id="hedge-summary" class="summary-grid" aria-label="任务摘要"></div>
+    </section>
+    <p id="hedge-message" class="stale-notice" role="alert"></p>
+    <section class="alerts-panel monitor-panel" aria-label="当前报警">
+      <div id="hedge-alerts"></div>
+      <button id="alerts-next" type="button" hidden>更多报警</button>
+    </section>
+    <div class="channel-note"><svg class="icon" aria-hidden="true"><use href="#i-bell"/></svg><div id="notification-health" role="status"></div></div>
+
+    <section id="composer" class="panel composer" aria-labelledby="composer-title" hidden>
+      <div class="section-heading"><div><h2 id="composer-title">新建对冲</h2><p>先核对参数与预检，再确认开仓。</p></div><button id="close-composer" class="quiet" type="button" aria-label="收起新建区，保留参数"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+      <div class="composer-grid">
+        <section class="parameters-panel" aria-labelledby="opening-title">
+          <h3 id="opening-title">开仓参数</h3>
+          <form id="preflight-form">
+            <div class="form-grid">
+              <label>任务类型<select id="task-type" name="taskType"><option value="SINGLE" selected>单次对冲</option><option value="LOOP">串行循环对冲</option></select></label>
+              <label>交易对<input id="symbol" name="symbol" value="BTC/USDT" maxlength="64" required></label>
+              <label>现货交易所<select id="spot-exchange" name="spotExchangeId" required><option value="" selected disabled>请选择现货交易所</option></select></label>
+              <label>合约交易所<select id="contract-exchange" name="contractExchangeId" required><option value="" selected disabled>请选择合约交易所</option></select></label>
+              <label id="single-parameters">基础资产数量<input id="base-quantity" name="requestedBaseQuantity" inputmode="decimal" maxlength="256" required></label>
+              <div id="loop-parameters" class="form-grid" hidden>
+                <label>总基础资产数量<input id="total-quantity" inputmode="decimal" maxlength="256"></label>
+                <label>每轮基础资产上限<input id="batch-quantity" inputmode="decimal" maxlength="256"></label>
+              </div>
+              <label class="wide">执行模式<select id="mode" name="mode" required>
+                <option value="" selected disabled>请选择执行模式</option>
+                <option value="CONCURRENT">并发：两边同时市价下单</option>
+                <option value="CONTRACT_FIRST">合约优先：合约市价后挂现货 GTC</option>
+                <option value="SPOT_FIRST">现货优先：现货市价后挂合约 GTC</option>
+              </select></label>
             </div>
-            <label for="mode">执行模式</label>
-            <select id="mode" name="mode" required>
-              <option value="" selected disabled>请选择执行模式</option>
-              <option value="CONCURRENT">并发：两边同时市价下单</option>
-              <option value="CONTRACT_FIRST">合约优先：合约市价后挂现货 GTC</option>
-              <option value="SPOT_FIRST">现货优先：现货市价后挂合约 GTC</option>
-            </select>
-          </div>
-          <div class="actions">
-            <button id="preflight-button" type="submit">预检</button>
-          </div>
-        </form>
-        <p id="operator-message" class="message" role="status" aria-live="polite"></p>
-      </section></div><div class="preview-column"><section class="preflight-panel" aria-labelledby="preview-title">
-        <h2 id="preview-title">预检快照</h2>
-        <dl class="metrics">
-          <div><dt>输入数量</dt><dd id="requested-quantity">—</dd></div>
-          <div><dt>有效数量</dt><dd id="effective-quantity">—</dd></div>
-          <div><dt>现货参考价</dt><dd id="spot-price">—</dd></div>
-          <div><dt>合约参考价</dt><dd id="contract-price">—</dd></div>
-          <div><dt>现货 USDT 余额</dt><dd id="spot-balance">—</dd></div>
-          <div><dt>合约 USDT 余额</dt><dd id="contract-balance">—</dd></div>
-          <div><dt>保证金模式</dt><dd id="margin-mode">—</dd></div>
-          <div><dt>持仓模式</dt><dd id="position-mode">—</dd></div>
-          <div><dt>杠杆</dt><dd id="leverage">—</dd></div>
-        </dl>
-        <label class="risk">
-          <input id="risk-ack" type="checkbox">
-          我理解顺序模式和差额补单可能长期产生单边敞口
-        </label>
-        <div class="actions">
-          <button id="confirm-button" type="button" disabled>确认开仓</button>
-          <button id="refresh-button" type="button" disabled>核对预检任务</button>
-        </div>
-        <p id="loop-authorization" class="message" hidden>确认循环将授权后台逐轮执行；关闭页面不会撤销授权。每轮可靠完成后才会创建下一轮，页面每 5 秒只读刷新。</p>
-      </section><details class="prepared-evidence"><summary id="status-title">预检与加载证据</summary>
-
-        <dl class="metrics">
-          <div><dt>对冲任务 ID</dt><dd id="strategy-id">—</dd></div>
-          <div><dt>对冲状态</dt><dd id="strategy-state">—</dd></div>
-          <div><dt>所属循环</dt><dd id="strategy-loop">—</dd></div>
-          <div><dt>现货实际成交</dt><dd id="spot-actual-fill">—</dd></div>
-          <div><dt>合约做空实际成交</dt><dd id="contract-actual-fill">—</dd></div>
-          <div><dt>未匹配基础资产数量</dt><dd id="unmatched-quantity">—</dd></div>
-        </dl>
-        <div class="orders">
-          <div>
-            <h3>现货订单 ID</h3>
-            <ul id="spot-order-ids"><li>暂无</li></ul>
-          </div>
-          <div>
-            <h3>合约订单 ID</h3>
-            <ul id="contract-order-ids"><li>暂无</li></ul>
-          </div>
-        </div>
-      </details></div></div></section>
-<details class="resume-panel"><summary>加载已有对冲任务</summary><section class="panel" aria-labelledby="resume-title">
-        <h2 id="resume-title">加载已有对冲任务</h2>
-        <p>服务重启后，可用原对冲任务 ID 恢复查看；只有待确认任务可以确认，预检失效后必须重新预检。</p>
-        <form id="resume-form">
-          <div class="form-grid">
-            <label>加载类型
-              <select id="resume-type"><option value="SINGLE" selected>单次对冲</option><option value="LOOP">对冲循环</option></select>
-            </label>
-            <label>
-              对冲任务 ID
-              <input
-                id="resume-strategy-id"
-                name="strategyId"
-                maxlength="36"
-                pattern="[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
-                autocomplete="off"
-                spellcheck="false"
-                required
-              >
-            </label>
-          </div>
-          <div class="actions">
-            <button id="load-strategy-button" type="submit">加载任务</button>
-          </div>
-        </form>
-      </section></details>
-
-<section class="panel monitor-panel">
-          <h2>任务列表</h2>
-          <form id="hedge-filter" class="filters">
-            <label
-              >状态<select id="state-filter">
-                <option value="">全部状态</option>
-                <option value="PENDING_CONFIRMATION">待确认</option>
-                <option value="EXECUTING">对冲中</option>
-                <option value="WAITING_HEDGE">对冲中 · 等待 GTC</option>
-                <option value="HEDGED">已对冲</option>
-                <option value="HEDGE_INCOMPLETE">对冲不完整</option>
-                <option value="FAILED">失败</option>
-                <option value="PREFLIGHT_INVALIDATED">预检失效</option>
-              </select></label
-            ><label
-              >异常<select id="alert-filter">
-                <option value="">全部</option>
-                <option value="true">有活动报警</option>
-                <option value="false">无活动报警</option>
-              </select></label
-            ><label
-              >任务 ID / 交易对<input
-                id="hedge-search"
-                maxlength="100" /></label
-            ><button type="submit">筛选</button>
+            <div class="form-footer"><button id="preflight-button" type="submit"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>预检</button><p>数量以基础币计，不是 USDT 金额。</p></div>
           </form>
-          <div class="table-scroll" tabindex="0" role="region" aria-label="任务列表，可横向滚动">
-            <table>
-              <thead>
-                <tr>
-                  <th>任务 / 交易对</th>
-                  <th>状态 / 动作</th>
-                  <th>成交 / 未匹配量</th>
-                  <th>对账 / 报警</th>
-                </tr>
-              </thead>
-              <tbody id="hedge-rows"></tbody>
-            </table>
-          </div>
-          <button id="tasks-next" type="button" hidden>更多任务</button>
+          <p id="operator-message" class="message" role="status" aria-live="polite"></p>
         </section>
-<section id="loop-progress" class="panel" aria-labelledby="loop-title" hidden data-stale="false">
-        <h2 id="loop-title">循环总进度</h2>
-        <dl class="metrics">
-          <div><dt>循环 ID</dt><dd id="loop-id">—</dd></div>
-          <div><dt>循环状态</dt><dd id="loop-state">—</dd></div>
-          <div><dt>已完成 / 总基础资产数量</dt><dd id="loop-completed">—</dd></div>
-          <div><dt>剩余数量</dt><dd id="loop-remaining">—</dd></div>
-          <div><dt>超额数量</dt><dd id="loop-excess">—</dd></div>
-          <div><dt>已完成轮数</dt><dd id="loop-completed-batches">—</dd></div>
-          <div><dt>当前轮</dt><dd id="loop-batch">—</dd></div>
-        </dl>
-        <p id="loop-snapshot-age" class="message" role="status"></p>
-        <p id="loop-issue" class="message" data-kind="error"></p>
-      <button id="loop-monitor-child" type="button" disabled>查看最新子任务</button></section>
-<section id="task-detail" class="panel monitor-panel" aria-live="polite" tabindex="-1">
-          <h2 id="hedge-task">请选择任务</h2>
-          <p id="hedge-state" class="main-state"></p>
-          <div id="hedge-stages" class="stages"></div>
-          <div id="hedge-actions"></div>
-          <p id="hedge-residual"></p>
-          <p id="hedge-target"></p>
-          <div id="hedge-legs" class="leg-grid"></div>
-          <details><summary>完整对账</summary>
-          <div id="hedge-report"></div>
-          </details><details><summary>通知记录</summary>
-          <div id="hedge-notifications"></div>
-          </details><details><summary>事件时间线</summary>
-          <p>时间按本地时区显示；跨来源同一时间不代表因果先后。</p>
-          <div id="hedge-events"></div>
-          <button id="events-next" type="button" hidden>更早事件</button>
-        </details></section>
-</div><noscript><p class="message">需要 JavaScript 才能加载、预检和监控任务。</p></noscript>
-<footer>Trade Ops · 状态与证据分开核对，确认受理不代表已完成。</footer></main></div>
+        <section class="preview-column" aria-labelledby="preview-title">
+          <h3 id="preview-title">预检快照</h3>
+          <div id="preview-empty" class="empty-preview"><svg class="icon" aria-hidden="true"><use href="#i-work"/></svg><h3>先核对，再执行。</h3><p>填写参数后，预检结果将在这里<br>按现货与合约两腿对照展示。</p></div>
+          <div id="preview-data" class="preview-data" hidden>
+            <dl class="preview-quantities"><div><dt>输入基础资产数量</dt><dd id="requested-quantity">—</dd></div><div><dt>有效基础资产数量</dt><dd id="effective-quantity">—</dd></div><div class="wide"><dt>执行模式</dt><dd id="preview-mode">—</dd></div></dl>
+            <div class="preview-columns">
+              <div><strong id="preview-spot">现货</strong><p>参考价 <span id="spot-price">—</span> USDT</p><p>可用余额 <span id="spot-balance">—</span> USDT</p></div>
+              <div><strong id="preview-contract">合约</strong><p>参考价 <span id="contract-price">—</span> USDT</p><p>可用余额 <span id="contract-balance">—</span> USDT</p></div>
+            </div>
+            <dl class="preview-settings"><div><dt>保证金模式</dt><dd id="margin-mode">—</dd></div><div><dt>持仓模式</dt><dd id="position-mode">—</dd></div><div><dt>杠杆</dt><dd id="leverage">—</dd></div></dl>
+            <label class="risk"><input id="risk-ack" type="checkbox"><span>我理解顺序模式和差额补单可能长期产生单边敞口</span></label>
+            <p id="loop-authorization" class="loop-note" hidden>确认循环将授权后台逐轮执行；关闭页面不会撤销授权。每轮可靠完成后才会创建下一轮，页面每 5 秒只读刷新。</p>
+            <div class="actions"><button id="confirm-button" type="button" disabled>确认开仓</button><button id="refresh-button" type="button" disabled>核对预检任务</button></div>
+            <details class="prepared-evidence"><summary id="status-title">预检与加载证据</summary>
+              <dl class="metrics">
+                <div><dt>对冲任务 ID</dt><dd id="strategy-id">—</dd></div><div><dt>对冲状态</dt><dd id="strategy-state">—</dd></div><div><dt>所属循环</dt><dd id="strategy-loop">—</dd></div>
+                <div><dt>现货实际成交</dt><dd id="spot-actual-fill">—</dd></div><div><dt>合约做空实际成交</dt><dd id="contract-actual-fill">—</dd></div><div><dt>未匹配基础资产数量</dt><dd id="unmatched-quantity">—</dd></div>
+              </dl>
+              <div class="orders"><div><h3>现货订单 ID</h3><ul id="spot-order-ids"><li>暂无</li></ul></div><div><h3>合约订单 ID</h3><ul id="contract-order-ids"><li>暂无</li></ul></div></div>
+            </details>
+          </div>
+        </section>
+      </div>
+      <p class="resume"><span>已有任务？选择下方任务查看进度，草稿参数会保留。</span><a href="#task-list">查看已有任务</a></p>
+    </section>
+
+    <details class="resume-panel"><summary>通过 ID 加载已有对冲任务</summary>
+      <div class="resume-body"><p>服务重启后，可用原对冲任务 ID 恢复查看；只有待确认任务可以确认，预检失效后必须重新预检。</p>
+        <form id="resume-form"><label>加载类型<select id="resume-type"><option value="SINGLE" selected>单次对冲</option><option value="LOOP">对冲循环</option></select></label><label>对冲任务 ID<input id="resume-strategy-id" name="strategyId" maxlength="36" pattern="[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}" autocomplete="off" spellcheck="false" required></label><button id="load-strategy-button" type="submit">加载任务</button></form>
+      </div>
+    </details>
+
+    <section id="task-list" class="panel task-list monitor-panel" aria-labelledby="tasks-title">
+      <div class="section-heading"><h2 id="tasks-title">对冲任务</h2><span class="small muted">最近创建优先</span></div>
+      <form id="hedge-filter" class="filters">
+        <div class="search-wrap"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input id="hedge-search" type="search" maxlength="100" aria-label="搜索交易对或任务 ID" placeholder="搜索交易对或任务 ID"></div>
+        <select id="state-filter" aria-label="筛选任务状态"><option value="">全部状态</option><option value="PENDING_CONFIRMATION">待确认</option><option value="EXECUTING">对冲中</option><option value="WAITING_HEDGE">等待 GTC</option><option value="HEDGED">已对冲</option><option value="HEDGE_INCOMPLETE">对冲不完整</option><option value="FAILED">失败</option><option value="PREFLIGHT_INVALIDATED">预检失效</option></select>
+        <select id="alert-filter" aria-label="筛选活动报警"><option value="">全部报警状态</option><option value="true">有活动报警</option><option value="false">无活动报警</option></select>
+        <button type="submit">筛选</button><span id="task-result-count" class="result-count"></span>
+      </form>
+      <p class="table-hint">左右滑动查看成交与对账。</p>
+      <div class="table-scroll" tabindex="0" role="region" aria-label="任务列表，可横向滚动"><table id="task-table"><thead><tr><th scope="col">任务 / 交易对</th><th scope="col">交易所</th><th scope="col">状态</th><th scope="col">成交 / 未匹配量</th><th scope="col">对账</th></tr></thead><tbody id="hedge-rows"></tbody></table></div>
+      <button id="tasks-next" type="button" hidden>更多任务</button>
+    </section>
+
+    <section id="loop-progress" class="panel" aria-labelledby="loop-title" hidden data-stale="false">
+      <div class="section-heading"><h2 id="loop-title">循环总进度</h2><span class="small muted">父循环授权与子任务成交分别核对</span></div>
+      <dl class="metrics"><div><dt>循环 ID</dt><dd id="loop-id">—</dd></div><div><dt>循环状态</dt><dd id="loop-state">—</dd></div><div><dt>已完成 / 总基础资产数量</dt><dd id="loop-completed">—</dd></div><div><dt>剩余数量</dt><dd id="loop-remaining">—</dd></div><div><dt>超额数量</dt><dd id="loop-excess">—</dd></div><div><dt>已完成轮数</dt><dd id="loop-completed-batches">—</dd></div><div><dt>当前轮</dt><dd id="loop-batch">—</dd></div></dl>
+      <p id="loop-snapshot-age" class="message" role="status"></p><p id="loop-issue" class="message" data-kind="error"></p><button id="loop-monitor-child" type="button" disabled>查看最新子任务</button>
+    </section>
+
+    <section id="task-detail" class="panel task-detail monitor-panel" aria-live="polite" aria-labelledby="hedge-task" tabindex="-1">
+      <div class="section-heading"><div><div class="detail-title"><h2 id="hedge-task">请选择任务</h2><span id="hedge-state" class="badge"></span></div><p id="hedge-task-meta" class="detail-meta"></p></div><div class="detail-head-end"><p>最近完成检查</p><p id="hedge-checked" class="number">—</p></div></div>
+      <div class="section-body">
+        <div id="hedge-actions" class="execution-note"></div>
+        <div id="hedge-stages" class="stages"></div>
+        <div id="hedge-legs" class="leg-grid"></div>
+        <div id="hedge-residual" class="reconciliation"><p class="residual">未匹配量<strong id="hedge-residual-value">—</strong></p><span id="hedge-integrity" class="badge"></span><span id="hedge-matching" class="muted"></span><p id="hedge-evidence-time" class="evidence-time"></p></div>
+        <p id="hedge-target"></p>
+        <details><summary>完整对账证据</summary><div id="hedge-report" class="evidence"></div></details>
+        <details><summary>通知记录</summary><div id="hedge-notifications" class="evidence"></div></details>
+        <details><summary>事件时间线</summary><p class="small muted">时间按本地时区显示；跨来源同一时间不代表因果先后。</p><div id="hedge-events" class="timeline"></div><button id="events-next" type="button" hidden>更早事件</button></details>
+      </div>
+    </section>
+  </div>
+  <noscript><p class="message">需要 JavaScript 才能加载、预检和监控任务。</p></noscript>
+  <footer>Trade Ops · 状态与证据分开核对，确认受理不代表已完成对冲。</footer>
+</main>
+</div>
 <script src="/hedge-loops.js" defer></script>
 <script src="/app.js" defer></script>
 <script src="/hedges.js" defer></script>
 <script src="/workbench.js" defer></script>
-</body></html>
+</body>
+</html>

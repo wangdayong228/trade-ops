@@ -392,13 +392,26 @@ function renderSummary(data) {
     })
   );
   const n = data.notifications;
-  byId('notification-health').textContent =
-    `钉钉：${n.status === 'READY' ? '可尝试发送' : n.status === 'NOT_CONFIGURED' ? '未配置，外部报警不可用' : '发送受阻'}；当前待发 ${n.currentPending}，发送中 ${n.sending}，未知重试 ${n.unknownRetry}，受阻 ${n.blocked}；历史未知 ${n.historicalUnknown}，摘要 ${n.summaries}。最早积压 ${date(n.oldestPendingAt)}；下次尝试 ${date(n.nextAttemptAt)}；连续失败 ${n.failureCount}；最近接收 ${date(n.lastDeliveredAt)}。`;
-  if (n.evidence || n.lastFailure)
-    byId('notification-health').append(
-      details('通知故障证据', n.evidence || n.lastFailure)
-    );
+  const summary = node('p', undefined, 'channel-summary');
+  summary.append(node('span',
+    `钉钉：${n.status === 'READY' ? '可尝试发送' : n.status === 'NOT_CONFIGURED' ? '未配置，外部报警不可用' : '发送受阻'}；最近接收 ${date(n.lastDeliveredAt)}，当前待发 ${n.currentPending}。`));
+  const more = node('details');
+  more.open = byId('notification-health').children[1]?.open === true;
+  more.append(node('summary', '通知通道与投递详情'), node('p',
+    `发送中 ${n.sending}；未知重试 ${n.unknownRetry}；受阻 ${n.blocked}；历史未知 ${n.historicalUnknown}；摘要 ${n.summaries}；最早积压 ${date(n.oldestPendingAt)}；下次尝试 ${date(n.nextAttemptAt)}；连续失败 ${n.failureCount}。通知状态与交易风险分别判断。`));
+  if (n.evidence || n.lastFailure) more.append(details('通知故障证据', n.evidence || n.lastFailure));
+  byId('notification-health').replaceChildren(summary, more);
 }
+const exchangeName = id => ({ okx: 'OKX', bitget: 'Bitget' }[id] || id);
+const modeName = mode => ({ CONCURRENT: '并发开仓', CONTRACT_FIRST: '合约优先', SPOT_FIRST: '现货优先' }[mode] || mode);
+function stateTone(row) {
+  if (row.integrityVerified) return 'good';
+  if (row.state === 'WAITING_HEDGE') return 'tone-warn';
+  if (row.state === 'EXECUTING') return 'tone-active';
+  if (['HEDGE_INCOMPLETE', 'FAILED', 'PREFLIGHT_INVALIDATED'].includes(row.state)) return 'tone-bad';
+  return '';
+}
+
 function select(id) {
   selected = id;
   generation++;
@@ -413,85 +426,69 @@ function select(id) {
     '',
     `/?id=${encodeURIComponent(id)}#task-detail`
   );
+  byId('task-detail').scrollIntoView({ block: 'start' });
+  byId('task-detail').focus({ preventScroll: true });
   return refresh();
 }
 function renderTasks() {
   byId('hedge-rows').replaceChildren(
     ...taskRows.map((row) => {
-      const tr = node('tr'),
-        task = node('td'),
-        link = node('button', `${row.symbol} · ${row.strategyId}`, 'task-link');
+      const tr = node('tr'), task = node('td');
+      const link = node('button', undefined, 'task-link');
+      const base = row.symbol.split('/')[0];
+      const coin = node('span', { BTC: '₿', ETH: 'Ξ' }[base] || base.slice(0, 1), 'coin-mark');
+      coin.setAttribute('aria-hidden', 'true');
+      link.append(coin, node('span', row.symbol));
+      link.setAttribute('aria-label', `${row.symbol} · ${row.strategyId}`);
       tr.setAttribute('aria-selected', String(row.strategyId === selected));
       link.addEventListener('click', () => select(row.strategyId));
-      task.append(
-        link,
-        node(
-          'small',
-          `${row.spotExchangeId} / ${row.contractExchangeId} · ${row.mode}`
-        )
-      );
-      tr.append(
-        task,
-        node(
-          'td',
-          `${states[row.state]} · ${row.currentActions.map((a) => `${roles[a.role] || ''}${steps[a.step] || a.step}`).join(' / ') || '等待下一轮核实'}`
-        ),
-        node(
-          'td',
-          `现货 ${qty(row.quantities.spotBase)} / 合约 ${qty(row.quantities.contractBase)}；未匹配 ${qty(row.quantities.residualBase)}`
-        ),
-        node(
-          'td',
-          `${row.integrityVerified ? '完整性已验证' : row.reportApplicable ? '见对账结论' : '报告缺失 / 不适用'}；报警 ${row.alertCount}；最近检查 ${date(row.lastCheckAt)}`,
-          row.integrityVerified ? 'good' : ''
-        )
-      );
+      const identity = node('p', row.strategyId, 'task-sub');
+      identity.setAttribute('title', row.strategyId);
+      task.append(link, identity, node('span', modeName(row.mode), 'subline task-mode'));
+      const exchanges = node('td');
+      exchanges.append(node('span', `现货 ${exchangeName(row.spotExchangeId)}`), node('span', `合约 ${exchangeName(row.contractExchangeId)}`, 'subline'));
+      const state = node('td');
+      state.append(node('span', states[row.state], `badge ${stateTone(row)}`));
+      if (row.currentActions.length) state.append(node('span', row.currentActions.map(a => `${roles[a.role] || ''}${steps[a.step] || a.step}`).join(' / '), 'subline'));
+      const fills = node('td', undefined, 'numeric-cell');
+      fills.append(node('span', `现货 ${qty(row.quantities.spotBase)} / 合约 ${qty(row.quantities.contractBase)}`), node('span', `未匹配 ${qty(row.quantities.residualBase)}`, 'subline'));
+      const integrity = node('td');
+      integrity.append(node('span', row.integrityVerified ? '完整性已验证' : row.reportApplicable ? '见对账结论' : '报告缺失 / 不适用', `badge ${row.integrityVerified ? 'good' : ''}`));
+      integrity.append(node('span', `报警 ${row.alertCount}`, 'subline'));
+      const checked = node('span', `最近检查 ${date(row.lastCheckAt)}`, 'subline check-time');
+      integrity.append(checked);
+      tr.append(task, exchanges, state, fills, integrity);
       return tr;
     })
   );
   if (!taskRows.length) {
     const row = node('tr'), cell = node('td', '没有符合条件的任务。可调整筛选，或点击“新建对冲”。', 'empty-row');
-    cell.setAttribute('colspan', '4'); row.append(cell); byId('hedge-rows').append(row);
+    cell.setAttribute('colspan', '5'); row.append(cell); byId('hedge-rows').append(row);
   }
+  byId('task-result-count').textContent = `已加载 ${taskRows.length} 项`;
   byId('tasks-next').hidden = !tasksCursor;
 }
 function renderAlerts() {
   byId('hedge-alerts').replaceChildren(
     ...alertRows.map((a) => {
-      const el = node(
-          a.secondary ? 'details' : 'article',
-          undefined,
-          `alert ${a.severity === 'CRITICAL' ? 'critical' : 'warning'}`
-        ),
-        link = node(
-          a.strategyId === null ? 'span' : 'button',
-          `${a.strategyId === null ? '监控服务' : '任务 ' + a.strategyId} · ${ruleLabels[a.ruleCode] || a.ruleCode}`
-        );
-      if (a.strategyId !== null)
+      const el = node(a.secondary ? 'details' : 'article', undefined, `alert ${a.severity === 'CRITICAL' ? 'critical' : 'warning'}${a.secondary ? ' alert-secondary' : ''}`);
+      if (a.secondary) el.append(node('summary', `伴随症状：${ruleLabels[a.ruleCode] || a.ruleCode}（展开查看）`));
+      const copy = node('div', undefined, 'alert-copy');
+      copy.append(node('strong', `${a.secondary ? '伴随症状：' : ''}${a.severity === 'CRITICAL' ? '严重' : '警告'} · ${ruleLabels[a.ruleCode] || a.ruleCode}`));
+      copy.append(node('p', `${a.strategyId === null ? '监控服务' : '任务 ' + a.strategyId}；${a.active ? '仍需处理' : '已恢复'}；发生 ${date(a.firstSeenAt)}`));
+      el.append(copy);
+      if (a.strategyId !== null) {
+        const link = node('button', '查看任务');
+        link.setAttribute('aria-label', `查看任务 ${a.strategyId}`);
         link.addEventListener('click', () => select(a.strategyId));
-      if (a.secondary)
-        el.append(
-          node(
-            'summary',
-            `伴随症状：${ruleLabels[a.ruleCode] || a.ruleCode}（展开查看）`
-          )
-        );
-      el.append(
-        node('strong', a.severity === 'CRITICAL' ? '严重' : '警告'),
-        link,
-        node(
-          'p',
-          `发生 ${date(a.firstSeenAt)} · ${a.active ? '仍需处理' : '已恢复'}`
-        ),
-        details('异常证据', a.evidence)
-      );
+        el.append(link);
+      }
+      el.append(details('异常证据', a.evidence));
       return el;
     })
   );
   if (!alertRows.length)
-    byId('hedge-alerts').append(
-      node('p', '当前无已记录活动报警；请同时检查监控与通知健康。')
-    );
+    byId('hedge-alerts').append(node('p', '当前无已记录活动报警；请同时检查监控与通知健康。'));
   byId('alerts-next').hidden = !alertsCursor;
 }
 function orderCard(o, unit) {
@@ -537,11 +534,19 @@ function orderCard(o, unit) {
   return el;
 }
 function renderDetail(data) {
-  byId('hedge-task').textContent = `${data.symbol} · ${data.strategyId}`;
+  const expandedOrders = new Set();
+  function rememberExpanded(element) {
+    if (element.open && element.dataset.orderEvidence) expandedOrders.add(element.dataset.orderEvidence);
+    for (const child of element.children) rememberExpanded(child);
+  }
+  rememberExpanded(byId('hedge-legs'));
+  byId('hedge-task').textContent = data.symbol;
+  byId('hedge-task-meta').textContent = `${modeName(data.mode)} · 任务 ${data.strategyId}`;
+  byId('hedge-checked').textContent = date(data.lastCheckAt);
   byId('hedge-state').textContent =
     `${states[data.state]}${data.integrityVerified ? ' · 完整性已验证' : data.state === 'HEDGED' ? ' · 完整性报告缺失 / 不适用' : ''}`;
   byId('hedge-state').className =
-    `main-state ${data.integrityVerified ? 'good' : ''}`;
+    `badge ${stateTone(data)}`;
   byId('hedge-stages').replaceChildren(
     ...data.stages.map((stage) => {
       const el = node(
@@ -580,8 +585,11 @@ function renderDetail(data) {
     byId('hedge-actions').append(
       details('执行阻塞（对账通过不能代替守卫恢复）', data.guard)
     );
-  byId('hedge-residual').textContent =
-    `现货 ${qty(data.quantities.spotBase)} / 合约 ${qty(data.quantities.contractBase)} ${data.units.base}；待对冲 ${qty(data.quantities.residualBase)} ${data.units.base}；成交匹配率 ${data.quantities.matchingPercent === null ? '待确认 / 不适用' : data.quantities.matchingPercent + '%'}（不是任务完成率）。${data.reportApplicable ? '当前适用报告' : '部分 / 历史快照，残差待核实'}；证据时间 ${date(data.report?.completedAt ?? null)}`;
+  byId('hedge-residual-value').textContent = `${qty(data.quantities.residualBase)} ${data.units.base}`;
+  byId('hedge-integrity').textContent = data.integrityVerified ? '完整性已验证' : data.reportApplicable ? '见完整对账结论' : '报告缺失 / 不适用';
+  byId('hedge-integrity').className = `badge ${data.integrityVerified ? 'good' : ''}`;
+  byId('hedge-matching').textContent = `成交匹配率 ${data.quantities.matchingPercent === null ? '待确认 / 不适用' : data.quantities.matchingPercent + '%'}，不是任务完成率`;
+  byId('hedge-evidence-time').textContent = `${data.reportApplicable ? '当前适用报告' : '部分 / 历史快照，残差待核实'}；证据时间 ${date(data.report?.completedAt ?? null)}`;
   byId('hedge-target').textContent =
     `${data.orders.length === 0 ? '尚未开始执行；' : ''}目标 ${data.targetBase} ${data.units.base}；实际成交单独展示，可能低于或超过目标。等待 / 状态起点 ${date(data.stateSince)}${data.failureCode ? '；失败原因 ' + data.failureCode : ''}`;
   if (data.preflightFailure)
@@ -590,14 +598,35 @@ function renderDetail(data) {
     );
   byId('hedge-legs').replaceChildren(
     ...['SPOT', 'CONTRACT'].map((leg) => {
-      const el = node('div', undefined, 'leg');
+      const el = node('article', undefined, 'leg');
+      const head = node('div', undefined, 'leg-head');
+      const name = node('div');
+      const title = node('h3', undefined, 'leg-name');
+      const direction = node('span', leg === 'SPOT' ? '↑' : '↓');
+      direction.setAttribute('aria-hidden', 'true');
+      title.append(direction, node('span', leg === 'SPOT' ? '现货腿' : '合约腿'));
+      name.append(title, node('p', leg === 'SPOT' ? `${exchangeName(data.spotExchangeId)} / 买入` : `${exchangeName(data.contractExchangeId)} / 卖出开空`, 'leg-exchange'));
+      head.append(name);
       const filled = node('p', undefined, 'leg-fill');
-      filled.append(node('span', '本腿累计实际成交'), node('strong', `${qty(leg === 'SPOT' ? data.quantities.spotBase : data.quantities.contractBase)} ${data.units.base}`));
-      el.append(node('h3', leg === 'SPOT' ? `现货腿 · ${data.spotExchangeId} · 买入` : `合约腿 · ${data.contractExchangeId} · 卖出开空`), filled);
+      filled.append(node('strong', `${qty(leg === 'SPOT' ? data.quantities.spotBase : data.quantities.contractBase)} ${data.units.base}`), node('span', '本腿累计实际成交'));
+      el.append(head, filled);
       const orders = data.orders.filter((o) => o.role.startsWith(leg));
-      el.append(...orders.map((o) => orderCard(o, data.units.base)));
-      if (!orders.length)
-        el.append(node('p', '未轮到 / 无需该角色；以实际执行模式和对账为准'));
+      const facts = node('dl', undefined, 'leg-facts');
+      for (const order of orders) {
+        const role = node('div'), average = node('div');
+        role.append(node('dt', roles[order.role]), node('dd', progressLabels[order.progress]));
+        average.append(node('dt', '成交均价'), node('dd', `${qty(order.snapshot?.averagePrice ?? null)} USDT`));
+        const id = node('div', undefined, 'wide');
+        id.append(node('dt', '订单 ID'), node('dd', order.exchangeOrderId || '待查回'));
+        facts.append(role, average, id);
+      }
+      el.append(facts);
+      const evidence = node('details');
+      evidence.dataset.orderEvidence = `${data.strategyId}:${leg}`;
+      evidence.open = expandedOrders.has(evidence.dataset.orderEvidence);
+      evidence.append(node('summary', `完整订单证据（${orders.length} 笔）`), ...orders.map(o => orderCard(o, data.units.base)));
+      el.append(evidence);
+      if (!orders.length) el.append(node('p', '未轮到 / 无需该角色；以实际执行模式和对账为准', 'subline'));
       return el;
     })
   );

@@ -10,6 +10,7 @@ class Element {
   value = ''; checked = false; disabled = false; hidden = false; required = false;
   className = ''; href = ''; dataset: Record<string, string> = {};
   attributes: Record<string, string> = {}; children: Element[] = [];
+  focusCount = 0; scrollCount = 0;
   listeners = new Map<string, Array<(event: Event) => unknown>>();
   private text = '';
   constructor(readonly tagName = 'div') {}
@@ -19,7 +20,7 @@ class Element {
   replaceChildren(...children: Element[]) { this.text = ''; this.children = children; }
   setAttribute(name: string, value: string) { this.attributes[name] = value; }
   reportValidity() { return true; }
-  focus() {} scrollIntoView() {}
+  focus() { this.focusCount++; } scrollIntoView() { this.scrollCount++; }
   addEventListener(name: string, fn: (event: Event) => unknown) {
     this.listeners.set(name, [...this.listeners.get(name) ?? [], fn]);
   }
@@ -86,7 +87,7 @@ async function workbench(f: ReturnType<typeof monitoringFixture>) {
 test('one page runs the actual opening and monitoring scripts together; composer preserves its draft', async t => {
   const f = monitoringFixture(); t.after(f.close); const page = await workbench(f);
   assert.equal(page.element('composer').hidden, true);
-  assert.match(page.text('hedge-task'), new RegExp(f.strategyId));
+  assert.match(page.text('hedge-task-meta'), new RegExp(f.strategyId));
   await page.element('new-hedge').emit('click'); assert.equal(page.element('composer').hidden, false);
   page.element('symbol').value = 'ETH/USDT';
   await page.element('close-composer').emit('click');
@@ -103,7 +104,7 @@ test('monitor selection and failed refresh cannot change the prepared target, dr
   await page.window.tradeOpsMonitoring.select(second); await settle();
   assert.equal(page.text('strategy-id'), f.strategyId); assert.equal(page.element('risk-ack').checked, true);
   assert.equal(page.element('confirm-button').disabled, false); assert.equal(page.element('base-quantity').value, '1');
-  assert.match(page.text('hedge-task'), new RegExp(second));
+  assert.match(page.text('hedge-task-meta'), new RegExp(second));
   page.offline(); await page.element('hedge-refresh').emit('click');
   assert.equal(page.element('hedge-content').dataset.stale, 'true');
   assert.equal(page.text('strategy-id'), f.strategyId); assert.equal(page.element('risk-ack').checked, true);
@@ -150,7 +151,7 @@ test('a same-page confirmation evidence link preserves a new draft after another
  await page.window.tradeOpsMonitoring.select(other);
  page.element('symbol').value='ETH/USDT';await page.element('symbol').emit('input');
  await link.emit('click');await settle();
- assert.match(page.text('hedge-task'),new RegExp(f.strategyId));
+ assert.match(page.text('hedge-task-meta'),new RegExp(f.strategyId));
  assert.equal(page.element('symbol').value,'ETH/USDT');
  assert.equal(page.calls.filter(c=>c.url.endsWith('/confirm')).length,1);
 });
@@ -164,4 +165,35 @@ test('returning from page lifecycle resumes exactly one monitor poll without res
  assert.equal([...page.timers.values()].filter(timer=>timer.ms===5000).length,1);
  assert.equal(page.element('symbol').value,'ETH/USDT');
  assert.equal(page.calls.filter(c=>c.init?.method==='POST').length,0);
+});
+
+test('preflight shows an empty invitation until validated, then invalidates both preview and authorization with the draft', async t => {
+  const f = monitoringFixture(); t.after(f.close); const page = await workbench(f);
+  assert.equal(page.element('preview-empty').hidden, false);
+  assert.equal(page.element('preview-data').hidden, true);
+  await page.preflight();
+  assert.equal(page.element('preview-empty').hidden, true);
+  assert.equal(page.element('preview-data').hidden, false);
+  assert.match(page.text('preview-spot'), /现货.*OKX/i);
+  assert.match(page.text('preview-contract'), /合约.*Bitget/i);
+  page.element('risk-ack').checked = true; await page.element('risk-ack').emit('change');
+  page.element('symbol').value = 'ETH/USDT'; await page.element('symbol').emit('input');
+  assert.equal(page.element('preview-empty').hidden, false);
+  assert.equal(page.element('preview-data').hidden, true);
+  assert.equal(page.element('risk-ack').checked, false);
+  assert.equal(page.element('confirm-button').disabled, true);
+  await page.window.tradeOpsMonitoring.select(f.strategyId); await settle();
+  assert.equal(page.element('preview-data').hidden, true);
+  assert.equal(page.calls.filter(c => c.init?.method === 'POST').length, 1);
+});
+
+test('opening the composer and selecting a task reveal their destinations to keyboard users', async t => {
+  const f = monitoringFixture(); t.after(f.close); const page = await workbench(f);
+  await page.element('new-hedge').emit('click');
+  assert.equal(page.element('task-type').focusCount, 1);
+  assert.equal(page.element('composer').scrollCount, 1);
+  await page.window.tradeOpsMonitoring.select(f.strategyId); await settle();
+  assert.equal(page.element('task-detail').focusCount, 1);
+  assert.equal(page.element('task-detail').scrollCount, 1);
+  assert.equal(page.calls.filter(c => c.init?.method === 'POST').length, 0);
 });

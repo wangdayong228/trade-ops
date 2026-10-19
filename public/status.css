@@ -1,14 +1,20 @@
-.status-page > header { margin-bottom: 20px; }
-.status-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 16px; margin-top: 18px; }
-.status-toolbar p { margin: 0; color: var(--muted); font-size: 12px; }
-.status-cards { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); }
-.exchange-cards { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 24px; }
-.status-card, .exchange-card { padding: 16px; min-width: 0; }
-.status-card { border-right: 1px solid var(--line); }
-.status-card:last-child { border-right: 0; }
-.exchange-card { border: 1px solid var(--line); border-radius: 7px; }
-.status-card p:last-child, .exchange-card p:last-child { margin-bottom: 0; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+.status-page #snapshot-age { margin: 0 0 12px; text-align: right; font-size: 12px; color: var(--muted); }
+.status-cards { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); border: 1px solid var(--line); border-radius: 10px; background: var(--white); padding: 22px 0; }
+.status-card { padding: 0 24px; min-width: 0; border-right: 1px solid var(--line); }
+.status-card:last-of-type { border-right: 0; }
+.status-card h3 { color: var(--muted); font-size: 12px; font-weight: 500; margin-bottom: 9px; }
+.status-card p { margin: 8px 0 0; }
+.status-card .status-secondary { font-size: 11px; }
+.status-cards > details { grid-column: 1 / -1; margin: 16px 24px 0; }
 .status-value { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.discovery-section { margin-top: 24px; }
+.exchange-cards { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 24px; }
+.exchange-card { padding: 20px 24px 24px; min-width: 0; background: var(--white); border: 1px solid var(--line); border-radius: 10px; }
+.exchange-card > h3 { font-size: 18px; display: inline-block; margin-bottom: 16px; }
+.exchange-card > .status-badge { float: right; }
+.exchange-card p { overflow-wrap: anywhere; }
+.exchange-card p:not(.status-secondary) { padding: 12px 0; border-bottom: 1px solid #e3e9f1; margin: 0; font-size: 13px; }
 .status-note, .status-secondary { color: var(--muted); font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
 .status-note { margin: 18px 0 0; max-width: 80ch; }
 .status-badge { display: inline-block; border-radius: 4px; padding: 3px 7px; font-size: 11px; font-weight: 550; background: #edf1f6; }
@@ -16,8 +22,16 @@
 .status-warn { color: var(--warn); background: var(--warn-bg); }
 .status-bad { color: var(--bad); background: var(--bad-bg); }
 .status-page pre { font-size: 12px; }
-.status-page #status-message:not(:empty) { color: var(--bad); background: var(--bad-bg); padding: 14px; margin-top: 18px; }
-#status-content[data-stale="true"] { border-top: 3px solid var(--warn); }
+.status-page #status-message:not(:empty) { color: var(--bad); background: var(--bad-bg); padding: 14px; margin: 0 0 18px; }
+#status-content[data-stale="true"] { border-top: 3px solid var(--warn); padding-top: 12px; }
 #status-content[data-stale="true"] .status-good { color: var(--muted); background: #edf0f5; }
-@media (max-width:1099px) { .status-cards { grid-template-columns: 1fr 1fr; gap: 16px 0; } .status-card:nth-child(2) { border-right: 0; } }
-@media (max-width:719px) { .status-cards, .exchange-cards { grid-template-columns: 1fr; gap: 14px; } .status-card { border-right: 0; border-bottom: 1px solid var(--line); padding: 0 0 14px; } .status-card:last-child { border-bottom: 0; } }
+@media (max-width:1099px) { .status-card { padding-inline: 18px; } }
+@media (max-width:719px) {
+  .status-cards { grid-template-columns: 1fr 1fr; padding: 0; }
+  .status-card { padding: 16px; border-bottom: 1px solid var(--line); }
+  .status-card:nth-child(2) { border-right: 0; }
+  .status-card:nth-child(n+3) { border-bottom: 0; }
+  .exchange-cards { grid-template-columns: 1fr; gap: 18px; }
+  .exchange-card { padding: 16px; }
+  .status-page #snapshot-age { text-align: left; }
+}

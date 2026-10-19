@@ -1,3 +1,4 @@
+.header-actions { align-items: flex-end; }
 .risk-focus { color: var(--warn); font-size: 13px; margin: 7px 0 0; }
 #risk-message { margin-bottom: 16px; color: var(--warn); }
 #risk-content[data-stale="true"] { border-top: 3px solid var(--warn); padding-top: 10px; }
@@ -71,3 +72,15 @@
   .risk-key-metric:not(:first-child) > small:first-child { display: inline; }
 }
 @media (max-width:719px) { .header-actions label { display: flex; align-items: center; white-space: nowrap; gap: 8px; } .risk-position-panel .section-heading p { max-width: 17ch; } }
+/* Keep alarm evidence per metric; emphasize only the metric that actually fired. */
+.risk-position-panel { margin-top: 0; }
+.risk-row-summary { align-items: center; grid-template-columns: minmax(150px,1.2fr) minmax(110px,.8fr) minmax(0,2.2fr); gap: 12px; }
+.risk-key-values { gap: 12px 24px; }
+.risk-key-metric > strong { font-size: 15px; line-height: 1.35; }
+.metric-alert > strong { font-size: 18px; font-weight: 600; }
+.risk-key-metric > small { font-size: 10px; }
+.risk-key-metric > .risk-metric-time { font-size: 9px; }
+.risk-support > h2 { margin-bottom: 10px; }
+.risk-support #risk-coverage { padding-block: 8px; border-block: 1px solid var(--line); }
+.risk-support #risk-summary { font-size: 11px; }
+@media (max-width:899px) { .risk-row-summary { grid-template-columns: minmax(0,1fr) minmax(0,1fr); } .metric-alert > strong { font-size: 17px; } }

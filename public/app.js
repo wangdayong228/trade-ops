@@ -177,6 +177,8 @@ function updateConfirmButton() {
 }
 
 function clearPreview() {
+  document.querySelector('#preview-empty').hidden = false;
+  document.querySelector('#preview-data').hidden = true;
   for (const id of [
     'requested-quantity',
     'effective-quantity',
@@ -1535,6 +1537,11 @@ async function validatedLoadedStatusResponse(value, expectedStrategyId) {
 
 function renderPreflight(strategy) {
   const preview = strategy.preflight;
+  document.querySelector('#preview-empty').hidden = true;
+  document.querySelector('#preview-data').hidden = false;
+  setText('preview-spot', `现货 / ${preview.spotExchangeId === 'okx' ? 'OKX' : 'Bitget'}`);
+  setText('preview-contract', `合约 / ${preview.contractExchangeId === 'okx' ? 'OKX' : 'Bitget'}`);
+  setText('preview-mode', { CONCURRENT: '并发开仓', CONTRACT_FIRST: '合约优先', SPOT_FIRST: '现货优先' }[preview.mode]);
   setText('strategy-id', strategy.id);
   setText('requested-quantity', preview.requestedBaseQuantity);
   setText('effective-quantity', preview.effectiveBaseQuantity);
