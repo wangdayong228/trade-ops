@@ -32,6 +32,7 @@ import {
 } from '../../src/errors/trade-ops-error.js';
 import {
   CcxtExchangeGateway,
+  createConfiguredCcxtExchange,
   type CcxtExchangeLike,
   type CcxtMarket,
   type CcxtOrder
@@ -270,6 +271,9 @@ class CcxtDouble implements CcxtExchangeLike {
   loadMarketsErrorOnReload: unknown;
 
   constructor(readonly id: 'bitget' | 'okx') {
+    if (id === 'bitget') {
+      this.balance.info = [{ marginCoin: 'USDT', available: '1234.5', maxTransferOut: '1234.5', accountEquity: '1234.5', locked: '0' }];
+    }
     if (id === 'okx') {
       this.leverage.info = [{
         instId: 'BTC-USDT-SWAP', mgnMode: 'cross', posSide: 'net', lever: '3'
@@ -604,6 +608,20 @@ function makeGateway(
     gateway: new CcxtExchangeGateway(exchangeId, ccxt),
     ccxt
   };
+}
+
+function configuredCcxtParser(exchangeId: 'bitget' | 'okx'): BitgetCcxtAdapter | OkxCcxtAdapter {
+  const client = createConfiguredCcxtExchange(exchangeId, {
+    TRADING_ENVIRONMENT: 'production',
+    TRADING_BITGET_API_KEY: 'fake-key',
+    TRADING_BITGET_SECRET: 'fake-secret',
+    TRADING_BITGET_PASSWORD: 'fake-password',
+    TRADING_OKX_API_KEY: 'fake-key',
+    TRADING_OKX_SECRET: 'fake-secret',
+    TRADING_OKX_PASSWORD: 'fake-password'
+  }, async () => { throw new Error('synthetic network access forbidden'); });
+  assert.ok(client instanceof BitgetCcxtAdapter || client instanceof OkxCcxtAdapter);
+  return client;
 }
 
 function makeCcxtPreflight(options: {
@@ -3287,6 +3305,216 @@ for (const [exchangeId, kind, expectedParams] of [
     assert.deepEqual(ccxt.balanceCalls, [expectedParams]);
   });
 }
+
+const sharedBalanceBoundaries = [
+  { name: 'below', raw: '159.999999999999999999', sufficient: false },
+  { name: 'at', raw: '160', sufficient: true },
+  { name: 'above', raw: '160.000000000000000001', sufficient: true }
+] as const;
+
+for (const exchangeId of ['bitget', 'okx'] as const) {
+  for (const kind of ['spot', 'swap'] as const) {
+    for (const boundary of sharedBalanceBoundaries) {
+      test(`${exchangeId} configured parser preserves ${kind} balance ${boundary.name} 160 USDT`, async () => {
+        const parser = configuredCcxtParser(exchangeId);
+        const { gateway, ccxt } = makeGateway(exchangeId);
+        ccxt.balance = parser instanceof OkxCcxtAdapter
+          ? parser.parseTradingBalance({ data: [{ details: [{
+            ccy: 'USDT', eq: '999', availEq: boundary.raw, availBal: '999'
+          }] }] }) as Record<string, unknown>
+          : parser.parseBalance([kind === 'spot'
+            ? { coin: 'USDT', available: boundary.raw, frozen: '0', locked: '0' }
+            : { marginCoin: 'USDT', available: '999', maxTransferOut: boundary.raw, accountEquity: '999', locked: '0' }
+          ]) as Record<string, unknown>;
+
+        assert.equal(await gateway.fetchFreeBalance('USDT', kind), boundary.raw);
+        assert.deepEqual(ccxt.createCalls, []);
+      });
+    }
+  }
+}
+
+for (const kind of ['spot', 'swap'] as const) {
+  test(`OKX configured parser preserves ${kind} availBal when availEq is absent`, async () => {
+    const parser = configuredCcxtParser('okx');
+    assert.ok(parser instanceof OkxCcxtAdapter);
+    const { gateway, ccxt } = makeGateway('okx');
+    const raw = '159.999999999999999999';
+    ccxt.balance = parser.parseTradingBalance({ data: [{ details: [{
+      ccy: 'USDT', eq: '999', availBal: raw, frozenBal: '0'
+    }] }] }) as Record<string, unknown>;
+
+    assert.equal(await gateway.fetchFreeBalance('USDT', kind), raw);
+    assert.deepEqual(ccxt.createCalls, []);
+  });
+}
+
+for (const mode of ['CONCURRENT', 'SPOT_FIRST', 'CONTRACT_FIRST'] as const) {
+  for (const boundary of sharedBalanceBoundaries) {
+    test(`OKX configured parser ${mode} shared preflight enforces balance ${boundary.name} 160 USDT`, async () => {
+      const parser = configuredCcxtParser('okx');
+      assert.ok(parser instanceof OkxCcxtAdapter);
+      const { gateway, ccxt } = makeGateway('okx');
+      ccxt.balance = parser.parseTradingBalance({ data: [{ details: [{
+        ccy: 'USDT', eq: boundary.raw, availEq: boundary.raw, availBal: boundary.raw
+      }] }] }) as Record<string, unknown>;
+      ccxt.positionMode = { info: { posMode: 'long_short_mode' }, hedged: true };
+      ccxt.positions = [{
+        symbol: 'BTC/USDT:USDT', side: 'short', contracts: '1', contractSize: '0.001',
+        marginMode: 'isolated', hedged: true, leverage: '2', info: {}
+      }];
+      ccxt.fetchTicker = async (symbol) => ({ last: symbol === 'BTC/USDT' ? '100' : '120' });
+      const service = new PreflightService(new ExchangeRegistry(new Map([['okx', gateway]])));
+      const input = {
+        spotExchangeId: 'okx', contractExchangeId: 'okx', symbol: 'BTC/USDT',
+        requestedBaseQuantity: '1', mode
+      };
+
+      if (boundary.sufficient) {
+        const result = await service.run(input);
+        assert.equal(result.spotReferencePrice, '100');
+        assert.equal(result.contractReferencePrice, '120');
+        assert.equal(result.accountSettings.leverage, '2');
+      } else {
+        await assert.rejects(service.run(input), error => {
+          assert.ok(error instanceof TradeOpsError);
+          assert.equal(error.detail.code, 'BALANCE_INSUFFICIENT');
+          assert.equal(error.detail.expected, 'shared OKX USDT capacity at least 320');
+          assert.ok(String(error.detail.actual).includes(`sharedFreeUsdt=${boundary.raw}`));
+          assert.ok(String(error.detail.actual).includes('sharedCapacity=319.999999999999999998;'));
+          return true;
+        });
+      }
+      assert.deepEqual(ccxt.balanceCalls, [{ type: 'spot' }, { type: 'swap' }]);
+      assert.deepEqual(ccxt.createCalls, []);
+      assert.deepEqual(ccxt.setMarginModeCalls, []);
+    });
+  }
+}
+
+for (const exchangeId of ['bitget', 'okx'] as const) {
+  for (const kind of ['spot', 'swap'] as const) {
+    test(`${exchangeId} configured parser preserves ${kind} ticker price through the gateway`, async () => {
+      const parser = configuredCcxtParser(exchangeId);
+      const { gateway, ccxt } = makeGateway(exchangeId);
+      parser.setMarkets(Object.values(ccxt.markets) as never);
+      const symbol = kind === 'spot' ? 'BTC/USDT' : 'BTC/USDT:USDT';
+      const exchangeMarket = parser.market(symbol);
+      const price = '100.000000000000000001';
+      const ticker = parser.parseTicker(parser instanceof OkxCcxtAdapter
+        ? { instId: exchangeMarket.id, instType: kind === 'spot' ? 'SPOT' : 'SWAP', last: price }
+        : { symbol: exchangeMarket.id, lastPr: price }, exchangeMarket);
+      assert.ok(ticker.last !== undefined);
+      ccxt.ticker = { last: ticker.last };
+
+      assert.equal(await gateway.fetchLastPrice('BTC/USDT', kind), price);
+      assert.deepEqual(ccxt.createCalls, []);
+    });
+
+    test(`${exchangeId} configured parser preserves ${kind} filled base quantity through the gateway`, async () => {
+      const parser = configuredCcxtParser(exchangeId);
+      const { gateway, ccxt } = makeGateway(exchangeId);
+      parser.setMarkets(Object.values(ccxt.markets) as never);
+      const symbol = kind === 'spot' ? 'BTC/USDT' : 'BTC/USDT:USDT';
+      const exchangeMarket = parser.market(symbol);
+      const clientOrderId = makeClientOrderId('synthetic-precision-strategy', kind === 'spot' ? 'SPOT_MARKET' : 'CONTRACT_MARKET');
+      const isOkxSwap = exchangeId === 'okx' && kind === 'swap';
+      const amount = isOkxSwap ? '10' : '0.01';
+      const filled = isOkxSwap ? '5.000000000000000001' : '0.005000000000000000001';
+      ccxt.fetchOrderResult = parser.parseOrder(parser instanceof OkxCcxtAdapter
+        ? {
+          instId: exchangeMarket.id, instType: kind === 'spot' ? 'SPOT' : 'SWAP',
+          ordId: 'synthetic-order', clOrdId: clientOrderId, ordType: 'limit',
+          side: 'sell', state: 'partially_filled', sz: amount, accFillSz: filled,
+          px: '100', avgPx: '100', cTime: '1785024000000', uTime: '1785024000000'
+        }
+        : {
+          symbol: exchangeMarket.id, orderId: 'synthetic-order', clientOid: clientOrderId,
+          orderType: 'limit', side: 'sell', status: 'partially_filled', size: amount,
+          baseVolume: filled, price: '100', priceAvg: '100',
+          cTime: '1785024000000', uTime: '1785024000000'
+        }, exchangeMarket) as unknown as CcxtOrder;
+
+      const order = await gateway.fetchOrder('synthetic-order', 'BTC/USDT', kind);
+      assert.equal(order.requestedBaseQuantity, '0.01');
+      assert.equal(order.filledBaseQuantity, '0.005000000000000000001');
+      assert.equal(order.remainingBaseQuantity, '0.004999999999999999999');
+      assert.equal(order.averagePrice, '100');
+      assert.equal(order.status, 'open');
+      assert.deepEqual(ccxt.createCalls, []);
+    });
+  }
+}
+
+test('Bitget configured parser still refuses unified swap balance provenance', async () => {
+  const parser = configuredCcxtParser('bitget');
+  assert.ok(parser instanceof BitgetCcxtAdapter);
+  const { gateway, ccxt } = makeGateway('bitget');
+  ccxt.balance = parser.parseUtaBalance([
+    { coin: 'USDT', available: '160.000000000000000001', balance: '999', locked: '0', debt: '0', equity: '999' }
+  ]) as Record<string, unknown>;
+
+  await assert.rejects(gateway.fetchFreeBalance('USDT', 'swap'), error => {
+    assert.ok(error instanceof TradeOpsError);
+    assert.equal(error.detail.code, 'BALANCE_UNAVAILABLE');
+    assert.match(String(error.detail.actual), /coin.*USDT/);
+    return true;
+  });
+  assert.deepEqual(ccxt.createCalls, []);
+});
+
+test('Bitget swap balance accepts the pinned parser classic account provenance', async () => {
+  const { gateway, ccxt } = makeGateway('bitget');
+  const parser = new BitgetCcxtAdapter();
+  ccxt.balance = parser.parseBalance([
+    { marginCoin: 'USDT', available: '1400', maxTransferOut: '1234.5', accountEquity: '1400', locked: '0' }
+  ]) as Record<string, unknown>;
+  assert.equal(await gateway.fetchFreeBalance('USDT', 'swap'), '1234.5');
+  assert.deepEqual(ccxt.balanceCalls, [{ type: 'swap', productType: 'USDT-FUTURES' }]);
+  assert.equal(ccxt.createCalls.length, 0);
+});
+
+test('Bitget swap balance refuses the pinned parser unified account provenance', async () => {
+  const { gateway, ccxt } = makeGateway('bitget');
+  const parser = new BitgetCcxtAdapter();
+  ccxt.balance = parser.parseUtaBalance([
+    { coin: 'USDT', available: '1234.5', balance: '1234.5', locked: '0', debt: '0', equity: '1234.5' }
+  ]) as Record<string, unknown>;
+  await assert.rejects(gateway.fetchFreeBalance('USDT', 'swap'), error => {
+    assert.ok(error instanceof TradeOpsError);
+    assert.equal(error.detail.code, 'BALANCE_UNAVAILABLE');
+    assert.match(String(error.detail.expected), /classic.*marginCoin.*USDT/i);
+    assert.match(String(error.detail.actual), /coin.*USDT/);
+    return true;
+  });
+  assert.equal(ccxt.createCalls.length, 0);
+});
+
+for (const [name, info] of [
+  ['missing', undefined], ['not an array', {}], ['empty', []],
+  ['wrong currency', [{ marginCoin: 'USDC' }]],
+  ['duplicate USDT', [{ marginCoin: 'USDT' }, { marginCoin: 'USDT' }]],
+  ['mixed classic and unified USDT', [{ marginCoin: 'USDT' }, { coin: 'USDT' }]]
+] as const) test(`Bitget swap balance fails closed for ${name} classic source`, async () => {
+  const { gateway, ccxt } = makeGateway('bitget');
+  ccxt.balance.info = info;
+  await assert.rejects(gateway.fetchFreeBalance('USDT', 'swap'), error => {
+    assert.ok(error instanceof TradeOpsError);
+    assert.equal(error.detail.code, 'BALANCE_UNAVAILABLE');
+    assert.equal(error.detail.subject.type, 'exchange');
+    assert.match(String(error.detail.actual), /info|marginCoin/);
+    assert.ok(!String(error.detail.actual).includes('accountEquity'));
+    return true;
+  });
+});
+
+test('Bitget swap provenance never invokes an info accessor', async () => {
+  const { gateway, ccxt } = makeGateway('bitget');
+  let reads = 0;
+  Object.defineProperty(ccxt.balance, 'info', { get() { reads++; throw new Error('synthetic unexpected getter'); } });
+  await assert.rejects(gateway.fetchFreeBalance('USDT', 'swap'), TradeOpsError);
+  assert.equal(reads, 0);
+});
 
 test('fetches last price as a finite positive decimal string', async () => {
   const { gateway } = makeGateway('bitget');

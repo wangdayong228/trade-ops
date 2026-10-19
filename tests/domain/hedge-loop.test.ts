@@ -77,6 +77,14 @@ test('validates the exact loop input contract without normalizing operator quant
   }
 });
 
+for (const exchangeId of ['bitget', 'okx']) {
+  test(`same-exchange loop input allows ${exchangeId} for both legs`, async () => {
+    const { validateHedgeLoopInput } = await domain();
+    const input = { ...INPUT, spotExchangeId: exchangeId, contractExchangeId: exchangeId };
+    assert.deepEqual(validateHedgeLoopInput(input), input);
+  });
+}
+
 for (const invalid of ['0', '0.000', '-1', '+1', '1e2', '', ' ', 'NaN', 'Infinity', '.1', '01', null, undefined, 1]) {
   test(`rejects invalid positive plain quantities ${String(invalid)}`, async () => {
     const { validateHedgeLoopInput, calculateLoopProgress } = await domain();
@@ -99,7 +107,7 @@ test('rejects malformed input fields and additional keys before using them', asy
   const { validateHedgeLoopInput, calculateLoopProgress } = await domain();
   for (const invalid of [null, [], { ...INPUT, extra: 'no' }, { ...INPUT, requestedBaseQuantity: '1' },
     { ...INPUT, mode: 'unknown' }, { ...INPUT, spotExchangeId: 'OKX' },
-    { ...INPUT, contractExchangeId: 'okx' }, { ...INPUT, symbol: 'BTC/USD' },
+    { ...INPUT, contractExchangeId: '' }, { ...INPUT, symbol: 'BTC/USD' },
     { ...INPUT, totalBaseQuantity: '1'.repeat(257) }]) {
     assert.throws(() => validateHedgeLoopInput(invalid), TradeOpsError);
   }

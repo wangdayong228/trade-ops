@@ -686,9 +686,6 @@ function publicPreflightSnapshot(value: unknown): PreflightResult {
     `${context} contract exchange id`,
     128
   );
-  if (spotExchangeId === contractExchangeId) {
-    return invalid(context, `spot and contract exchanges must differ; actual spot=${spotExchangeId}, contract=${contractExchangeId}`);
-  }
   const symbol = nonEmptyString(object.symbol, `${context} symbol`, 256);
   const symbolParts = symbol.split('/');
   if (

@@ -83,9 +83,6 @@ export function validateHedgeLoopInput(input: unknown): HedgeLoopInput {
   if (typeof data.mode !== 'string' || !MODES.has(data.mode)) {
     return invalid('mode', [...MODES].join('|'), data.mode);
   }
-  if (data.spotExchangeId === data.contractExchangeId) {
-    return invalid('contractExchangeId', 'different from spotExchangeId', data.contractExchangeId);
-  }
   return Object.freeze(data) as unknown as HedgeLoopInput;
 }
 

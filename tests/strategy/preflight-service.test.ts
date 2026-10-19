@@ -905,16 +905,9 @@ test('repair: classifies a valid-request clock failure as an operation failure',
   assert.deepEqual(configured.contract.createdRequests, []);
 });
 
-test('rejects same-exchange and unsupported exchange selections', async () => {
+test('rejects unsupported exchange selections', async () => {
   const { service } = setup();
 
-  await assert.rejects(
-    service.run(input({ contractExchangeId: 'bitget' })),
-    isTradeOpsFailure('REQUEST_FIELD_INVALID', {
-      subjectType: 'request',
-      field: 'contractExchangeId'
-    })
-  );
   await assert.rejects(
     service.run(input({ spotExchangeId: 'coinbase' })),
     isTradeOpsFailure('EXCHANGE_NOT_CONFIGURED', {

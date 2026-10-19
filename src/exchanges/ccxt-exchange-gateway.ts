@@ -40,7 +40,7 @@ import {
   NoOrderSubmittedError,
   type ExchangeGateway
 } from './exchange-gateway.js';
-import type { ExchangeProfile } from './exchange-profile.js';
+import { ownDataArray, ownDataProperty, type ExchangeProfile } from './exchange-profile.js';
 import { BitgetProfile } from './profiles/bitget-profile.js';
 import { OkxProfile } from './profiles/okx-profile.js';
 
@@ -224,6 +224,8 @@ export function createConfiguredCcxtExchange(
   const credentials = loadExchangeCredentials(exchangeId, env);
   const options = {
     ...credentials,
+    // Preserve decimal evidence before CCXT normalization can round it through Number.
+    number: String,
     fetchImplementation: controlledCcxtFetch({exchangeId,accountAlias:identity.accountAliases[exchangeId],environment:identity.environment,owner:'TRADING', ...(transport === undefined ? {} : { transport })}),
     enableRateLimit: true,
     options: { maxRetriesOnFailure: 0 }
@@ -1330,8 +1332,9 @@ export class CcxtExchangeGateway implements ExchangeGateway {
       ? currency as Record<string, unknown>
       : undefined;
     const value = freeByCurrency?.[asset] ?? currencyBalance?.free;
+    let parsed: string;
     try {
-      return decimalString(value, `free ${asset} balance`, 'non-negative');
+      parsed = decimalString(value, `free ${asset} balance`, 'non-negative');
     } catch {
       throw createTradeOpsError({
         code: 'BALANCE_UNAVAILABLE',
@@ -1345,6 +1348,33 @@ export class CcxtExchangeGateway implements ExchangeGateway {
         actual: safeRuleActual(value)
       });
     }
+    if (this.exchangeId === 'bitget' && kind === 'swap') {
+      const info = ownDataProperty(balance, 'info').value;
+      const rows = ownDataArray(info);
+      let classicUsdtRows = 0;
+      let unifiedUsdtRows = 0;
+      const identities: string[] = [];
+      if (rows !== null) {
+        for (let index = 0; index < rows.length; index += 1) {
+          const row = ownDataProperty(rows, String(index)).value;
+          const marginCoin = ownDataProperty(row, 'marginCoin').value;
+          const coin = ownDataProperty(row, 'coin').value;
+          if (marginCoin === asset) classicUsdtRows++;
+          if (coin === asset) unifiedUsdtRows++;
+          identities.push(`info[${index}].marginCoin=${diagnosticValue(marginCoin)}, coin=${diagnosticValue(coin)}`);
+        }
+      }
+      if (classicUsdtRows !== 1 || unifiedUsdtRows !== 0) {
+        throw createTradeOpsError({
+          code: 'BALANCE_UNAVAILABLE', phase: 'preflight',
+          subject: { type: 'exchange', exchangeId: this.exchangeId, operation: 'verify classic swap USDT balance source' },
+          expected: 'exactly one classic USDT-FUTURES balance row with marginCoin=USDT and no unified USDT asset row',
+          actual: rows === null ? `info=${diagnosticValue(info)}`
+            : `info.length=${rows.length}; classicUsdtRows=${classicUsdtRows}; unifiedUsdtRows=${unifiedUsdtRows}; ${identities.join('; ')}`
+        });
+      }
+    }
+    return parsed;
   }
 
   async fetchAccountSettings(

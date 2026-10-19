@@ -210,6 +210,44 @@ for (const mismatch of ['child quantity', 'parent lexeme'] as const) test(`norma
   assert.match(page.text('operator-message'), mismatch === 'child quantity' ? /preflight.requestedBaseQuantity.*检查失败/u : /loop.input.batchBaseQuantity.*检查失败/u);
 });
 
+for (const exchangeId of ['bitget', 'okx']) {
+  test(`same-exchange ${exchangeId} loop preflight and reload preserve explicit confirmation`, async () => {
+    const page = await browser();
+    await page.loop();
+    page.element('spot-exchange').value = exchangeId;
+    page.element('contract-exchange').value = exchangeId;
+    const data = snapshot('PENDING_CONFIRMATION');
+    data.loop.input.spotExchangeId = exchangeId;
+    data.loop.input.contractExchangeId = exchangeId;
+    for (const record of [data.latestBatch.strategy, data.latestBatch.preflight]) {
+      record.spotExchangeId = exchangeId;
+      record.contractExchangeId = exchangeId;
+    }
+    data.latestBatch.preflight.spotMarket.exchangeId = exchangeId;
+    data.latestBatch.preflight.contractMarket.exchangeId = exchangeId;
+    page.setFetch(async (url, init) => {
+      assert.equal(url, '/api/hedge-loops/preflight');
+      const input = JSON.parse(init!.body);
+      assert.equal(input.spotExchangeId, exchangeId);
+      assert.equal(input.contractExchangeId, exchangeId);
+      return response({ id: LOOP_ID, state: 'PENDING_CONFIRMATION', input: data.loop.input,
+        preflight: data.latestBatch.preflight }, 201);
+    });
+    await page.element('preflight-form').emit('submit');
+    assert.equal(page.text('loop-id'), LOOP_ID);
+    assert.equal(page.element('confirm-button').disabled, true);
+    const restored = await browser();
+    await restored.load(data);
+    assert.equal(restored.text('loop-id'), LOOP_ID);
+    assert.equal(restored.element('spot-exchange').value, exchangeId);
+    assert.equal(restored.element('contract-exchange').value, exchangeId);
+    assert.equal(restored.element('confirm-button').disabled, true);
+    restored.element('risk-ack').checked = true;
+    await restored.element('risk-ack').emit('change');
+    assert.equal(restored.element('confirm-button').disabled, false);
+  });
+}
+
 test('home defaults to one task and loads the isolated controller before app with actual defer tags', async () => {
   const page = await browser();
   assert.match(page.html, /<option value="SINGLE" selected>单次/);

@@ -248,14 +248,6 @@ function validateRequest(request: Readonly<PreflightInput>): void {
       requestActual(request.mode)
     );
   }
-  if (request.spotExchangeId === request.contractExchangeId) {
-    throw failure(
-      'REQUEST_FIELD_INVALID',
-      { type: 'request', field: 'contractExchangeId' },
-      'different from spotExchangeId',
-      request.contractExchangeId
-    );
-  }
 }
 
 function configuredGateway(
@@ -741,6 +733,47 @@ function exactProduct(left: Decimal, right: Decimal): Decimal {
   return new ExactDecimal(left.toString()).mul(right.toString());
 }
 
+function exactSum(left: Decimal, right: Decimal): Decimal {
+  const lowestExponent = Math.min(left.e - left.sd() + 1, right.e - right.sd() + 1);
+  const requiredPrecision = Math.max(left.e, right.e) - lowestExponent + 2;
+  if (!Number.isSafeInteger(requiredPrecision) || requiredPrecision > 1_000_000) {
+    throw new QuantityNormalizationError('RESOURCE_LIMIT', 'sharedBalance',
+      'required precision at most 1000000', String(requiredPrecision));
+  }
+  const ExactDecimal = Decimal.clone({ precision: Math.max(Decimal.precision, requiredPrecision), rounding: Decimal.ROUND_DOWN });
+  return new ExactDecimal(left.toString()).plus(right.toString());
+}
+
+function assertSufficientSharedOkxBalance(
+  symbol: string,
+  spotFreeUsdt: Decimal,
+  contractFreeUsdt: Decimal,
+  spotQuoteNotional: Decimal,
+  contractQuoteNotional: Decimal,
+  leverage: Decimal
+): void {
+  const sharedFreeUsdt = spotFreeUsdt.lte(contractFreeUsdt) ? spotFreeUsdt : contractFreeUsdt;
+  let sharedCapacity: Decimal;
+  let requiredCapacity: Decimal;
+  try {
+    sharedCapacity = exactProduct(sharedFreeUsdt, leverage);
+    // Multiplying both sides avoids rounding a nonterminating margin division.
+    requiredCapacity = exactSum(exactProduct(spotQuoteNotional, leverage), contractQuoteNotional);
+  } catch (error) {
+    throw failure('BALANCE_UNAVAILABLE', accountSubject('okx', symbol, 'sharedBalance'),
+      error instanceof QuantityNormalizationError ? error.expected : 'exact shared OKX USDT capacity calculation',
+      error instanceof QuantityNormalizationError ? error.actual : safeFailureCategory(error), { cause: error });
+  }
+  if (sharedCapacity.lt(requiredCapacity)) {
+    throw failure('BALANCE_INSUFFICIENT', accountSubject('okx', symbol, 'sharedBalance'),
+      `shared OKX USDT capacity at least ${requiredCapacity.toString()}`,
+      `spotFreeUsdt=${spotFreeUsdt.toString()}; contractFreeUsdt=${contractFreeUsdt.toString()}; `
+      + `sharedFreeUsdt=${sharedFreeUsdt.toString()}; spotQuoteNotional=${spotQuoteNotional.toString()}; `
+      + `contractQuoteNotional=${contractQuoteNotional.toString()}; leverage=${leverage.toString()}; `
+      + `sharedCapacity=${sharedCapacity.toString()}; requiredCapacity=${requiredCapacity.toString()}`);
+  }
+}
+
 function validateNotional(
   quantity: Decimal,
   price: Decimal,
@@ -1022,6 +1055,10 @@ export class PreflightService {
       request.contractExchangeId,
       request.symbol
     );
+    if (request.spotExchangeId === 'okx' && request.contractExchangeId === 'okx') {
+      assertSufficientSharedOkxBalance(request.symbol, spotFreeUsdt, contractFreeUsdt,
+        spotQuoteNotional, contractQuoteNotional, confirmed.leverage);
+    }
 
     const spotMarket = completeMarket(
       spotSnapshot.identity,

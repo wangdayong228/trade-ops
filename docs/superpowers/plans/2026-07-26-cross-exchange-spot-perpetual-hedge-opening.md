@@ -1,5 +1,9 @@
 # Cross-Exchange Spot–Perpetual Hedge Opening Implementation Plan
 
+## 适用性补充（2026-10-19）
+
+本计划保留历史实施记录。[已批准的同交易所对冲设计](../specs/2026-10-18-same-exchange-hedging-design.md) 及[实施计划](2026-10-19-same-exchange-hedging.md) 替代其中“两腿必须来自不同交易所”的限制及其独立资金账户假设，适用于单次与循环的全部执行模式。OKX 同所检查共享资金合计，Bitget 要求经典合约余额来源并分别检查两账户；订单角色、市场身份、完全对账、确认和恢复规则继续适用。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Build an operator-confirmed service that buys spot and opens an equal USDT-margined perpetual short across user-selected exchanges in concurrent, contract-first, or spot-first mode.

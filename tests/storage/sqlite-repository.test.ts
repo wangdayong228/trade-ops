@@ -236,6 +236,29 @@ function preflight(
   };
 }
 
+for (const exchangeId of ['bitget', 'okx']) {
+  test(`same-exchange ${exchangeId} preflight persists and reloads with distinct market identities`, t => {
+    const directory = mkdtempSync(join(tmpdir(), 'trade-ops-same-exchange-storage-'));
+    const databasePath = join(directory, 'synthetic.sqlite');
+    let database = new Database(databasePath);
+    t.after(() => { if (database.open) database.close(); rmSync(directory, { recursive: true, force: true }); });
+    const preview = preflight({ spotExchangeId: exchangeId, contractExchangeId: exchangeId,
+      spotFreeUsdt: '100000', contractFreeUsdt: '100000' });
+    preview.spotMarket.exchangeId = exchangeId;
+    preview.contractMarket.exchangeId = exchangeId;
+    const pending = new SqliteStrategyRepository(database).createPending(preview);
+    database.close();
+    database = new Database(databasePath);
+    const restored = new SqliteStrategyRepository(database).getStrategy(pending.id);
+    assert.deepEqual(restored.preflight, preview);
+    assert.equal(restored.spotExchangeId, exchangeId);
+    assert.equal(restored.contractExchangeId, exchangeId);
+    assert.equal(restored.preflight.spotMarket.kind, 'spot');
+    assert.equal(restored.preflight.contractMarket.kind, 'swap');
+    assert.equal(restored.state, 'PENDING_CONFIRMATION');
+  });
+}
+
 function setup(t: TestContext): {
   database: Database.Database;
   repository: SqliteStrategyRepository;

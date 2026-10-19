@@ -4367,6 +4367,38 @@ test('operator UI admits only one confirmation request across a double click', a
   assert.equal(browser.element('operator-message').children.at(-1)?.href,'/?id=strategy-browser-1#task-detail');
 });
 
+for (const exchangeId of ['bitget', 'okx']) {
+  test(`operator UI restores a same-exchange ${exchangeId} pending strategy without auto-authorizing it`, async () => {
+    const browser = await browserHarness();
+    const strategyId = '123e4567-e89b-42d3-a456-426614174030';
+    const status = browserStatusResponse();
+    const preflight = status.preflight as Record<string, unknown>;
+    Object.assign(status.strategy as Record<string, unknown>, {
+      id: strategyId, state: 'PENDING_CONFIRMATION', spotExchangeId: exchangeId, contractExchangeId: exchangeId
+    });
+    Object.assign(preflight, { spotExchangeId: exchangeId, contractExchangeId: exchangeId,
+      spotFreeUsdt: '100000', contractFreeUsdt: '100000' });
+    (preflight.spotMarket as Record<string, unknown>).exchangeId = exchangeId;
+    (preflight.contractMarket as Record<string, unknown>).exchangeId = exchangeId;
+    browser.element('resume-strategy-id').value = strategyId;
+    browser.setFetch(async url => {
+      assert.equal(url, `/api/hedges/${strategyId}`);
+      return browserResponse(200, status);
+    });
+    await browser.element('resume-form').emit('submit');
+    assert.equal(browser.element('strategy-id').textContent, strategyId);
+    assert.equal(browser.element('strategy-state').textContent, 'PENDING_CONFIRMATION');
+    assert.equal(browser.element('spot-exchange').value, exchangeId);
+    assert.equal(browser.element('contract-exchange').value, exchangeId);
+    assert.equal(browser.element('risk-ack').checked, false);
+    assert.equal(browser.element('confirm-button').disabled, true);
+    browser.element('risk-ack').checked = true;
+    await browser.element('risk-ack').emit('change');
+    assert.equal(browser.element('confirm-button').disabled, false);
+    assert.equal(browser.fetchCalls.filter(call => call.url.endsWith('/confirm')).length, 0);
+  });
+}
+
 test('operator UI loads an EXECUTING strategy for observation without confirmation', async () => {
   const browser = await browserHarness();
   const strategyId = '123e4567-e89b-42d3-a456-426614174000';
@@ -5259,11 +5291,11 @@ test('operator UI rejects an invalid or internally inconsistent loaded strategy'
       }
     },
     {
-      name: 'loaded exchanges are equal',
+      name: 'same-exchange contract market identity mismatches its leg',
       expected: [
-        /preflight\.(?:spotExchangeId|contractExchangeId)/u,
-        /不同|different/iu,
-        /bitget/u
+        /preflight\.contractMarket\.exchangeId/u,
+        /bitget/u,
+        /okx/u
       ],
       mutate(body: Record<string, unknown>): void {
         Object.assign(body.preflight as Record<string, unknown>, {
