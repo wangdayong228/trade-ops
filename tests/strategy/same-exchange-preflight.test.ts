@@ -124,10 +124,10 @@ test('OKX same-exchange fails closed with the required precision when the sum ex
 });
 
 test('Bitget same-exchange funds remain in separate spot and contract pools', async () => {
-  const result = await fixture('bitget', { spotBalance: '100', swapBalance: '60' }).run();
-  assert.equal(result.spotFreeUsdt, '100');
+  const result = await fixture('bitget', { spotBalance: '100.5', swapBalance: '60' }).run();
+  assert.equal(result.spotFreeUsdt, '100.5');
   assert.equal(result.contractFreeUsdt, '60');
-  for (const options of [{ spotBalance: '99.99', swapBalance: '200' }, { spotBalance: '200', swapBalance: '59.99' }]) {
+  for (const options of [{ spotBalance: '100.49', swapBalance: '200' }, { spotBalance: '200', swapBalance: '59.99' }]) {
     await assert.rejects(fixture('bitget', options).run(), failure('BALANCE_INSUFFICIENT', 'balance'));
   }
 });

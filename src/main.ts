@@ -28,6 +28,7 @@ import { loadEnvironmentFile } from './config/environment-loader.js';
 import type { ExchangeCredentials } from './config/exchange-credentials.js';
 import { loadExchangeCredentials } from './config/exchange-credentials.js';
 import { fundingRateSyncIntervalMs } from './config/funding-rate-config.js';
+import { bitgetSpotProtectionPercent } from './config/spot-protection-config.js';
 import { RuntimeStatus } from './operations/runtime-status.js';
 import {
   createTradeOpsError,
@@ -88,6 +89,7 @@ export interface RuntimeConfig {
   readonly exchangeIds: readonly ConfiguredExchangeId[];
   readonly credentials: ReadonlyMap<ConfiguredExchangeId, ExchangeCredentials>;
   readonly fundingRateSyncIntervalMs: number;
+  readonly bitgetSpotProtectionPercent: string;
   readonly databasePath: string;
   readonly host: '127.0.0.1' | '::1';
   readonly port: number;
@@ -183,6 +185,7 @@ export interface RunnableComposition {
     readonly host: '127.0.0.1' | '::1';
     readonly port: number;
     readonly databasePath?: string;
+    readonly bitgetSpotProtectionPercent?: string;
     readonly exchangeIds?: readonly string[];
   };
   readonly monitor: {
@@ -460,6 +463,7 @@ export function loadRuntimeConfig(
   const configuredFundingRateSyncIntervalMs = fundingRateSyncIntervalMs(
     env.FUNDING_RATE_SYNC_INTERVAL_MS
   );
+  const configuredSpotProtectionPercent = bitgetSpotProtectionPercent(env);
   const configuredExchangeIds = exchangeIds(env.TRADING_EXCHANGES);
   const credentials = new Map<
     ConfiguredExchangeId,
@@ -473,6 +477,7 @@ export function loadRuntimeConfig(
     exchangeIds: configuredExchangeIds,
     credentials,
     fundingRateSyncIntervalMs: configuredFundingRateSyncIntervalMs,
+    bitgetSpotProtectionPercent: configuredSpotProtectionPercent,
     databasePath: databasePath(env.TRADING_DATABASE_PATH),
     host: loopbackHost(env.HOST),
     port: canonicalPort(env.PORT)
@@ -686,7 +691,7 @@ export function composeService(
       componentContext('exchange-registry', 'constructed')
     );
     const preflightService = runStartupBoundary(
-      () => new PreflightService(registry, clock),
+      () => new PreflightService(registry, clock, config.bitgetSpotProtectionPercent),
       componentContext('preflight-service', 'constructed')
     );
     const operationalLog = runStartupBoundary(
@@ -882,6 +887,9 @@ export async function startService<T extends RunnableComposition>(
     ...(composition.config.identity === undefined ? {} : composition.config.identity),
     host: composition.config.host,
     port: composition.config.port,
+    ...(composition.config.bitgetSpotProtectionPercent === undefined
+      ? {}
+      : { bitgetSpotProtectionPercent: composition.config.bitgetSpotProtectionPercent }),
     ...(composition.config.databasePath === undefined
       ? {}
       : { databasePath: composition.config.databasePath }),

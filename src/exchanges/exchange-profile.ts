@@ -107,12 +107,6 @@ export interface ExchangeProfile {
   readonly exchangeId: 'bitget' | 'okx';
   balanceParams(kind: 'spot' | 'swap'): Record<string, unknown>;
   buildCreateOrderParams(request: OrderRequest): Record<string, unknown>;
-  prepareSubmissionPrice(
-    request: OrderRequest,
-    exchange: CcxtExchangeLike,
-    exchangeSymbol: string,
-    formattedPrice: string | undefined
-  ): Promise<string | undefined>;
   /**
    * Whether a createOrder failure proves that the exchange did not create this
    * order. Anything not positively recognized must return false.

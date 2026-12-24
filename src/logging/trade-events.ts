@@ -49,7 +49,7 @@ export interface TradeEvent {
   readonly remainingQuoteQuantity?: string;
   readonly price?: string;
   readonly averagePrice?: string | null;
-  readonly timeInForce?: 'GTC';
+  readonly timeInForce?: 'GTC' | 'FOK';
   readonly positionSide?: 'SHORT';
   readonly marginMode?: 'isolated' | 'cross';
   readonly status: StrategyOrderStatus;

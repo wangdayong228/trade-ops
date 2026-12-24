@@ -328,15 +328,6 @@ export class OkxProfile implements ExchangeProfile {
     return params;
   }
 
-  async prepareSubmissionPrice(
-    _request: OrderRequest,
-    _exchange: CcxtExchangeLike,
-    _exchangeSymbol: string,
-    formattedPrice: string | undefined
-  ): Promise<string | undefined> {
-    return formattedPrice;
-  }
-
   isDefiniteOrderRejection(error: unknown, request: OrderRequest): boolean {
     const results = ownDataArray(exchangeErrorResponse(this.exchangeId, error)?.data);
     if (results?.length !== 1) return false;

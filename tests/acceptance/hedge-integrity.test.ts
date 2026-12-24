@@ -14,7 +14,7 @@ for (const spotId of ['bitget','okx'] as const) for (const deficit of ['spot','s
   const service=composeService({env:SYNTHETIC_DEMO_ENV,databaseFactory:()=>db,gatewayFactory:id=>id===gateways.spot.exchangeId?gateways.spot:gateways.contract,clock:()=>new Date(LOOP_NOW),logger:false});
   t.after(async()=>{service.hedgeLoopService.beginShutdown();await service.hedgeLoopService.stop();await service.monitor.stop();await service.server.close();db.close();});
   const baseSnapshot=ledger.controls.snapshot;
-  ledger.controls.snapshot=(request,id)=>request.type==='limit'
+  ledger.controls.snapshot=(request,id)=>request.timeInForce==='GTC'
    ? partialLoopFill(baseSnapshot(request,id),'0.1','open')
    : partialLoopFill(baseSnapshot(request,id),request.kind===deficit?'0.6':'1');
   const created=await service.hedgeLoopService.create({...LOOP_INPUT,spotExchangeId:spotId,contractExchangeId:gateways.contract.exchangeId});
@@ -37,10 +37,10 @@ for (const spotId of ['bitget','okx'] as const) for (const deficit of ['spot','s
   await assert.rejects(service.hedgeLoopService.advance(id));
   assert.deepEqual(ids(),initial);assert.notEqual(service.repository.getLoop(id).batches[0]!.strategy.state,'HEDGED');
   service.repository.attachOrderSnapshot=attach;service.repository.recordLoopBlock=block;
-  // Preserve response loss while allowing recovery of the original two market orders and the one GTC.
+  // Preserve response loss while allowing recovery of the original two first orders and the one GTC.
   for(let scan=0;scan<4&&requests().length<3;scan++)await service.monitor.recover();
   assert.equal(requests().length,3);
-  const gtc=requests().find(r=>r.type==='limit')!;
+  const gtc=requests().find(r=>r.timeInForce==='GTC')!;
   assert.equal(gtc.kind,deficit);assert.equal(gtc.side,deficit==='spot'?'buy':'sell');assert.equal(gtc.baseQuantity,'0.4');
   const originalIds=ids();
   ledger.controls.hidden=true;
@@ -50,7 +50,7 @@ for (const spotId of ['bitget','okx'] as const) for (const deficit of ['spot','s
   ledger.controls.hidden=false;ledger.controls.loseCreateResponse=false;
   for(let scan=0;scan<4;scan++)await Promise.allSettled([service.monitor.recover(),service.hedgeLoopService.recover(),service.hedgeLoopService.confirm(id)]);
   const pending=service.repository.getLoop(id);assert.equal(pending.batches.length,1);assert.equal(pending.batches[0]!.strategy.state,'WAITING_HEDGE');
-  assert.equal(requests().filter(r=>r.type==='limit').length,1);assert.deepEqual(ids(),originalIds);
+  assert.equal(requests().filter(r=>r.timeInForce==='GTC').length,1);assert.deepEqual(ids(),originalIds);
   const amounts=(kind:'spot'|'swap')=>pending.batches[0]!.orders.filter(o=>o.request.kind===kind).reduce((sum,o)=>sum.plus(o.snapshot!.filledBaseQuantity),new Decimal(0)).toFixed();
   assert.deepEqual([amounts('spot'),amounts('swap')],deficit==='swap'?['1','0.7']:['0.7','1']);
   assert.equal(new Decimal(amounts('spot')).minus(amounts('swap')).abs().toFixed(),'0.3');

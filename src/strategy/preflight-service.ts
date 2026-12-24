@@ -1,5 +1,7 @@
 import { Decimal } from 'decimal.js';
+import { DEFAULT_BITGET_SPOT_PROTECTION_PERCENT } from '../config/spot-protection-config.js';
 import { decimal } from '../domain/decimal.js';
+import { spotProtectionMultiplier } from '../domain/protected-spot-order.js';
 import type { ErrorEvidence } from '../errors/error-evidence.js';
 import {
   QuantityNormalizationError,
@@ -880,7 +882,8 @@ function completeMarket(
 export class PreflightService {
   constructor(
     private readonly registry: ExchangeRegistry,
-    private readonly clock: () => Date = () => new Date()
+    private readonly clock: () => Date = () => new Date(),
+    private readonly bitgetSpotProtectionPercent: string = DEFAULT_BITGET_SPOT_PROTECTION_PERCENT
   ) {}
 
   async run(
@@ -1021,9 +1024,15 @@ export class PreflightService {
       request.symbol,
       'spot'
     );
+    // A protected Bitget buy can lock funds up to its highest acceptable price.
     assertSufficientBalance(
       spotFreeUsdt,
-      spotQuoteNotional,
+      request.spotExchangeId === 'bitget'
+        ? exactProduct(
+            spotQuoteNotional,
+            decimal(spotProtectionMultiplier(this.bitgetSpotProtectionPercent))
+          )
+        : spotQuoteNotional,
       request.spotExchangeId,
       request.symbol
     );

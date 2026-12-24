@@ -45,6 +45,7 @@ import {
   type StrategyRepository
 } from '../../src/storage/strategy-repository.js';
 import { FakeExchangeGateway } from '../support/fake-exchange-gateway.js';
+import { planLegacySpotOrder } from '../support/legacy-quote-order.js';
 
 const SYMBOL = 'BTC/USDT';
 const LOCAL_HEADERS = {
@@ -232,6 +233,7 @@ function preflight(
 }
 
 interface Fixture {
+  readonly database: Database.Database;
   readonly server: FastifyInstance;
   readonly repository: SqliteStrategyRepository;
   readonly preflightInputs: PreflightInput[];
@@ -301,6 +303,7 @@ function setup(
   });
   return {
     server,
+    database,
     repository: baseRepository,
     preflightInputs,
     confirmationInputs,
@@ -396,9 +399,10 @@ function requestFor(
       return {
         ...common,
         kind: 'spot',
-        type: 'market',
+        type: 'limit',
         side: 'buy',
-        quoteBudget: '60000'
+        price: '60300',
+        timeInForce: 'FOK'
       };
     case 'CONTRACT_MARKET':
       return {
@@ -430,6 +434,19 @@ function requestFor(
         marginMode: 'isolated'
       };
   }
+}
+
+/** The first Bitget spot order as versions before the FOK change saved it. */
+function legacySpotRequest(strategyId: string, baseQuantity: string, quoteBudget: string): OrderRequest {
+  return {
+    symbol: SYMBOL,
+    baseQuantity,
+    clientOrderId: makeClientOrderId(strategyId, 'SPOT_MARKET'),
+    kind: 'spot',
+    type: 'market',
+    side: 'buy',
+    quoteBudget
+  };
 }
 
 function snapshotFor(
@@ -619,7 +636,9 @@ function browserOrderResponse(
   orderId = '223e4567-e89b-42d3-a456-426614174000',
   baseQuantity = '1'
 ): Record<string, unknown> {
-  const request = requestFor(strategyId, role, baseQuantity);
+  const request = role === 'SPOT_MARKET'
+    ? legacySpotRequest(strategyId, baseQuantity, '60000')
+    : requestFor(strategyId, role, baseQuantity);
   // Browser fixtures retain the historical base-basis response contract unless a test opts into quote data.
   delete request.quoteBudget;
   const exchangeId = role.startsWith('SPOT_') ? 'bitget' : 'okx';
@@ -3194,14 +3213,11 @@ test('status uses only latest snapshots and preserves exact high precision fills
 });
 
 test('status projects quote-budget requests and quote-basis snapshots explicitly', async (t) => {
-  const { server, repository } = setup(t);
+  const { server, repository, database } = setup(t);
   const strategy = repository.createPending(preflight());
   assert.equal(repository.claimForExecution(strategy.id), true);
-  const request: OrderRequest = {
-    ...requestFor(strategy.id, 'SPOT_MARKET', '1'),
-    quoteBudget: '600'
-  };
-  const order = repository.planOrder(strategy.id, 'SPOT_MARKET', request);
+  const request = legacySpotRequest(strategy.id, '1', '600');
+  const order = planLegacySpotOrder(database, repository, strategy.id, request);
   const snapshot: OrderSnapshot = {
     exchangeId: 'bitget',
     exchangeOrderId: 'bitget-quote-order-1',
@@ -3252,14 +3268,10 @@ test('status and operator UI preserve a budgeted over-target fill and definite z
   const f = setup(t);
   const strategy = f.repository.createPending(preflight({ mode: 'CONCURRENT' }));
   assert.equal(f.repository.claimForExecution(strategy.id), true);
-  const spotRequest = { ...requestFor(strategy.id, 'SPOT_MARKET', '1'), quoteBudget: '600' };
+  const spotRequest = legacySpotRequest(strategy.id, '1', '600');
   const contractRequest = requestFor(strategy.id, 'CONTRACT_MARKET', '1');
-  const [spot, contract] = f.repository.planOrdersAtomically(strategy.id, [
-    { role: 'SPOT_MARKET', request: spotRequest },
-    { role: 'CONTRACT_MARKET', request: contractRequest }
-  ]);
-  assert.ok(spot);
-  assert.ok(contract);
+  const spot = planLegacySpotOrder(f.database, f.repository, strategy.id, spotRequest);
+  const contract = f.repository.planOrder(strategy.id, 'CONTRACT_MARKET', contractRequest);
   f.repository.attachOrderSnapshot(spot.id, snapshotFor(spotRequest, 'bitget', {
     filledBaseQuantity: '1.2', averagePrice: '500', status: 'closed'
   }));
@@ -3295,8 +3307,8 @@ test('status refuses persisted budget and GTC residual conflicts without writes 
       subtest.after(() => database.close());
       const strategy = repository.createPending(preflight({ mode: 'SPOT_FIRST' }));
       assert.equal(repository.claimForExecution(strategy.id), true);
-      const spotRequest = { ...requestFor(strategy.id, 'SPOT_MARKET', '1'), quoteBudget: '600' };
-      const spot = repository.planOrder(strategy.id, 'SPOT_MARKET', spotRequest);
+      const spotRequest = legacySpotRequest(strategy.id, '1', '600');
+      const spot = planLegacySpotOrder(database, repository, strategy.id, spotRequest);
       repository.attachOrderSnapshot(spot.id, snapshotFor(spotRequest, 'bitget', {
         filledBaseQuantity: '1.2', averagePrice: '500', status: 'closed'
       }));
@@ -4733,12 +4745,12 @@ test('operator UI preserves a quote-basis fill with unavailable average evidence
 });
 
 test('operator UI loads and refreshes actual untradable residual failures from HTTP', async (t) => {
-  const { server, repository } = setup(t);
+  const { server, repository, database } = setup(t);
   const preview = preflight({ mode: 'SPOT_FIRST' });
   const strategyId = repository.createPending(preview).id;
   assert.equal(repository.claimForExecution(strategyId), true);
-  const request = requestFor(strategyId, 'SPOT_MARKET', '1');
-  const order = repository.planOrder(strategyId, 'SPOT_MARKET', request);
+  const request = legacySpotRequest(strategyId, '1', '60000');
+  const order = planLegacySpotOrder(database, repository, strategyId, request);
   const snapshot = snapshotFor(request, 'bitget', {
     filledBaseQuantity: '1.0005', averagePrice: '59970.014992503748125937', status: 'closed'
   });
@@ -4842,6 +4854,7 @@ for (const largerRole of ['SPOT_MARKET', 'CONTRACT_MARKET'] as const) {
         assert.equal(browser.element('spot-actual-fill').textContent, body.actualFills.spotBuyBaseQuantity);
         assert.equal(browser.element('contract-actual-fill').textContent, body.actualFills.contractShortBaseQuantity);
         assert.equal(browser.element('unmatched-quantity').textContent, fullyFilled ? '0' : '0.3');
+        assert.match(browser.element('spot-order-ids').children[0]?.textContent ?? '', /FOK 限价 60300 USDT/u);
         assert.equal(browser.element('refresh-button').disabled, false);
       }
       browser.element('risk-ack').checked = true;

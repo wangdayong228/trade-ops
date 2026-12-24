@@ -5,11 +5,13 @@ import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import Database from 'better-sqlite3';
 import type { HedgeLoopInput } from '../../src/domain/hedge-loop.js';
-import type { ExecutionMode } from '../../src/domain/types.js';
+import { makeClientOrderId } from '../../src/domain/client-order-id.js';
+import type { ExecutionMode, OrderRequest } from '../../src/domain/types.js';
 import { projectTradeOpsError, TradeOpsError } from '../../src/errors/trade-ops-error.js';
 import { composeService } from '../../src/main.js';
 import { SQLITE_V3_SCHEMA_METADATA, SQLITE_V3_STRATEGIES_TABLE, SQLITE_STRATEGY_ORDERS_TABLE, SQLITE_ORDER_EVENTS_TABLE } from '../../src/storage/schema.js';
 import { deferred, installLoopOrderLedger, loopGateways, LOOP_INPUT, LOOP_NOW, partialLoopFill } from '../support/hedge-loop-fixture.js';
+import { planLegacySpotOrder } from '../support/legacy-quote-order.js';
 
 const HEADERS = { host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000' } as const;
 // Only these synthetic values reach composeService; no process.env or .env is read.
@@ -149,40 +151,46 @@ for (const spotExchangeId of ['okx', 'bitget'] as const) {
       assert.equal(contractMarket.contractSize, '0.001');
       assert.equal(f.contract.createdRequests[0]!.baseQuantity, '1', '1000 contracts of 0.001 BTC are 1 BTC');
       if (spotExchangeId === 'bitget') {
-        for (const order of f.orders.values()) if (order.kind === 'spot' && order.type === 'market') {
-          assert.equal(order.quantityBasis, 'quote');
-          if (order.quantityBasis !== 'quote') assert.fail('Bitget market buy must use a quote snapshot');
-          assert.equal(order.requestedQuoteQuantity, '100');
-          assert.equal(order.filledQuoteQuantity, '100');
-          assert.equal(order.remainingQuoteQuantity, '0');
+        for (const request of f.spot.createdRequests.filter(request => request.timeInForce !== 'GTC')) {
+          assert.deepEqual([request.type, request.timeInForce, request.price, request.baseQuantity, request.quoteBudget],
+            ['limit', 'FOK', '100.5', '1', undefined]);
         }
       }
     });
   }
 }
 
-for (const mode of ['CONCURRENT', 'SPOT_FIRST'] as const) test(`${mode} counts legal quote-budget excess from actual base fills`, async t => {
+for (const mode of ['CONCURRENT', 'SPOT_FIRST'] as const) test(`${mode} counts legacy quote-budget excess from actual base fills without resending`, async t => {
   const f = await fixture(t, 'bitget');
   const id = await f.create({ totalBaseQuantity: '1', mode });
-  const make = f.controls.snapshot;
-  f.controls.snapshot = (request, exchangeId) => request.kind === 'spot'
-    ? { ...make(request, exchangeId), filledBaseQuantity: '1.1', averagePrice: '90' }
-    : make(request, exchangeId);
   await f.confirm(id);
-  await finish(f, id);
+  const child = f.current.repository.getLoop(id).batches[0]!.strategy;
+  const spotRequest: OrderRequest = { symbol: child.symbol, kind: 'spot', type: 'market', side: 'buy', baseQuantity: '1',
+    quoteBudget: '100', clientOrderId: makeClientOrderId(child.id, 'SPOT_MARKET') };
+  planLegacySpotOrder(f.current.database, f.current.repository, child.id, spotRequest);
+  const { requestedBaseQuantity: _requested, remainingBaseQuantity: _remaining, ...fill } = f.controls.snapshot(spotRequest, 'bitget');
   // Independent budget: 1 BTC * reference 100 USDT = 100 USDT;
   // actual 1.1 BTC * execution 90 = 99 USDT, leaving 1 USDT unspent.
-  const spot = [...f.orders.values()].find(order => order.kind === 'spot')!;
-  assert.equal(spot.quantityBasis, 'quote');
-  if (spot.quantityBasis !== 'quote') assert.fail('expected quote basis');
-  assert.deepEqual([spot.requestedQuoteQuantity, spot.filledQuoteQuantity, spot.remainingQuoteQuantity], ['100', '99', '1']);
+  f.orders.set(spotRequest.clientOrderId, { ...fill, quantityBasis: 'quote', requestedBaseQuantity: null, remainingBaseQuantity: null,
+    filledBaseQuantity: '1.1', averagePrice: '90', requestedQuoteQuantity: '100', filledQuoteQuantity: '99', remainingQuoteQuantity: '1' });
+  if (mode === 'CONCURRENT') {
+    const { marginMode } = child.preflight.accountSettings;
+    assert.ok(marginMode !== 'unknown');
+    const contractRequest: OrderRequest = { symbol: child.symbol, kind: 'swap', type: 'market', side: 'sell', baseQuantity: '1',
+      positionSide: 'SHORT', marginMode, clientOrderId: makeClientOrderId(child.id, 'CONTRACT_MARKET') };
+    f.current.repository.planOrder(child.id, 'CONTRACT_MARKET', contractRequest);
+    f.orders.set(contractRequest.clientOrderId, f.controls.snapshot(contractRequest, 'okx'));
+  }
+  await finish(f, id);
   const body = await f.status(id);
   assert.equal(body.loop.state, 'COMPLETED');
   assert.equal(body.progress.completedBaseQuantity, '1.1');
   assert.equal(body.progress.excessBaseQuantity, '0.1');
   assert.equal(body.progress.remainingBaseQuantity, '0');
-  assert.deepEqual(f.contract.createdRequests.map(request => request.baseQuantity), mode === 'CONCURRENT' ? ['1', '0.1'] : ['1.1']);
-  assertIds(f, id, 1, mode === 'CONCURRENT' ? 3 : 2);
+  assert.deepEqual(f.requests().map(request => [request.kind, request.baseQuantity]), [['swap', mode === 'CONCURRENT' ? '0.1' : '1.1']]);
+  const [batch, ...others] = f.current.repository.getLoop(id).batches;
+  assert.equal(others.length, 0);
+  assert.equal(batch!.orders.length, mode === 'CONCURRENT' ? 3 : 2);
 });
 
 test('untradeable residual stops below the goal without inventing a completed round', async t => {

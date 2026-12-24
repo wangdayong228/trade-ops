@@ -11,6 +11,7 @@ import { SqliteStrategyRepository } from '../../src/storage/sqlite-strategy-repo
 import { HedgeCoordinator } from '../../src/strategy/hedge-coordinator.js';
 import { HedgeReconciliation } from '../../src/strategy/hedge-reconciliation.js';
 import { FakeExchangeGateway } from '../support/fake-exchange-gateway.js';
+import { planLegacySpotOrder } from '../support/legacy-quote-order.js';
 import {SqliteHedgeMonitoringRepository} from '../../src/storage/sqlite-hedge-monitoring-repository.js';
 import {HedgeMonitoring} from '../../src/monitoring/hedge-monitoring.js';
 
@@ -32,12 +33,10 @@ function setup(mode: ExecutionMode, actualBase = '0.012') {
   const transport = adapter as unknown as CcxtExchangeLike;
   transport.loadMarkets = async () => ({ [SYMBOL]: ccxtMarket });
   transport.fetchTicker = async () => ({ ask: '60000', last: '60000' });
-  let clientId = '';
   const submissions: Record<string, unknown>[] = [];
   transport.createOrder = async (symbol, type, side, amount, price, params) => {
-    clientId = String(params.clientOrderId);
     submissions.push(adapter.createOrderRequest(symbol, type, side, amount, price, params));
-    return adapter.parseOrder({ orderId: 'spot-1', clientOid: clientId }, adapter.market(SYMBOL)) as unknown as CcxtOrder;
+    return adapter.parseOrder({ orderId: 'spot-1', clientOid: params.clientOrderId }, adapter.market(SYMBOL)) as unknown as CcxtOrder;
   };
   const raw: Record<string, unknown> = {
     symbol: 'BTCUSDT', orderId: 'spot-1',
@@ -45,7 +44,6 @@ function setup(mode: ExecutionMode, actualBase = '0.012') {
     priceAvg: '50000', baseVolume: actualBase, quoteVolume: '600',
     cTime: String(clock().getTime()), uTime: String(clock().getTime())
   };
-  transport.fetchOrder = async () => adapter.parseOrder({ ...raw, clientOid: clientId || 'offline-client' }, adapter.market(SYMBOL)) as unknown as CcxtOrder;
   const spot = new CcxtExchangeGateway('bitget', transport);
   const contract = new FakeExchangeGateway('okx');
   contract.accountSettings = { marginMode: 'cross', positionMode: 'hedged', leverage: '2' };
@@ -66,6 +64,7 @@ function setup(mode: ExecutionMode, actualBase = '0.012') {
     riskAcknowledgementRequired: true, createdAt: clock().toISOString()
   });
   repository.confirmPreflight(pending);
+  transport.fetchOrder = async () => adapter.parseOrder({ ...raw, clientOid: makeClientOrderId(pending.id, 'SPOT_MARKET') }, adapter.market(SYMBOL)) as unknown as CcxtOrder;
   const registry = new ExchangeRegistry(new Map<string, ExchangeGateway>([['bitget', spot], ['okx', contract]]));
   const monitoring=new HedgeMonitoring(repository,new SqliteHedgeMonitoringRepository(database,()=>clock().toISOString()),()=>clock().toISOString());
   const reconciliation = new HedgeReconciliation(registry, repository,undefined,undefined,monitoring.observe);
@@ -80,21 +79,6 @@ function setup(mode: ExecutionMode, actualBase = '0.012') {
   }
   return { database, repository, pending, coordinator, reconciliation, contract, contractFill, submissions, spot, transport, raw,monitoring };
 }
-
-test('quote preparation persists the exact budget and submission returns identifiers without invented fills', async (t) => {
-  const context = setup('SPOT_FIRST');
-  t.after(() => context.database.close());
-  const request: OrderRequest = { symbol: SYMBOL, kind: 'spot', type: 'market', side: 'buy', baseQuantity: '0.01', clientOrderId: 'offline-client' };
-  const preparer = context.spot as unknown as { prepareOrder(request: OrderRequest): Promise<OrderRequest> };
-  const prepared = await preparer.prepareOrder(request);
-  assert.equal((prepared as unknown as Record<string, unknown>).quoteBudget, '600');
-  context.transport.fetchTicker = async () => { throw new Error('submission must use the persisted budget'); };
-  const receipt = await context.spot.createOrder(prepared);
-  assert.equal(receipt.exchangeOrderId, 'spot-1');
-  assert.equal('filledBaseQuantity' in receipt, false);
-  assert.equal('remainingBaseQuantity' in receipt, false);
-  assert.equal(context.submissions[0]?.size, '600');
-});
 
 for (const [status, base, spent] of [['live', '0', '0'], ['partially_filled', '0.006', '300'], ['canceled', '0.006', '300'], ['filled', '0.008', '600']] as const) {
   test(`quote snapshot keeps independent base and quote amounts for ${status} ${base}`, async (t) => {
@@ -127,24 +111,27 @@ for (const invalid of [
 }
 
 for (const mode of ['SPOT_FIRST', 'CONCURRENT'] as const) {
-  test(`${mode} hedges actual Bitget base fills above the estimated target using a persisted quote budget`, async (t) => {
+  test(`${mode} recovers a legacy quote order and hedges its actual fill above the target without resending`, async (t) => {
     const context = setup(mode);
     t.after(() => context.database.close());
-    if (mode === 'CONCURRENT') context.contract.createResults.push(context.contractFill('CONTRACT_MARKET', '0.01'));
+    planSpot(context);
+    if (mode === 'CONCURRENT') {
+      context.repository.planOrder(context.pending.id, 'CONTRACT_MARKET', {
+        symbol: SYMBOL, kind: 'swap', type: 'market', side: 'sell', baseQuantity: '0.01', positionSide: 'SHORT', marginMode: 'cross',
+        clientOrderId: makeClientOrderId(context.pending.id, 'CONTRACT_MARKET')
+      });
+      context.contract.seedObservedOrder(context.contractFill('CONTRACT_MARKET', '0.01'));
+    }
     const residual = mode === 'SPOT_FIRST' ? '0.012' : '0.002';
     context.contract.createResults.push(context.contractFill('CONTRACT_HEDGE_GTC', residual));
     await context.coordinator.confirmAndExecute(context.pending.id);
     assert.equal(context.repository.getStrategy(context.pending.id).state, 'HEDGED');
-    assert.equal(context.submissions.length, 1);
-    assert.equal(context.submissions[0]?.size, '600');
-    const saved = context.repository.listOrders(context.pending.id);
-    const spot = saved.find(({ role }) => role === 'SPOT_MARKET')!;
-    assert.equal((spot.request as unknown as Record<string, unknown>).quoteBudget, '600');
+    const spot = context.repository.listOrders(context.pending.id).find(({ role }) => role === 'SPOT_MARKET')!;
+    assert.deepEqual(spot.request, spotRequest(context.pending.id));
     assert.equal(spot.snapshot?.filledBaseQuantity, '0.012');
-    assert.equal(context.contract.createdRequests.at(-1)?.baseQuantity, residual);
     await context.coordinator.confirmAndExecute(context.pending.id);
-    assert.equal(context.submissions.length, 1);
-    assert.equal(context.contract.createdRequests.length, mode === 'SPOT_FIRST' ? 1 : 2);
+    assert.equal(context.submissions.length, 0);
+    assert.deepEqual(context.contract.createdRequests.map(({ baseQuantity }) => baseQuantity), [residual]);
     const detail=context.monitoring.detail(context.pending.id);
     assert.equal(detail.integrityVerified,true);assert.equal(detail.quantities.spotBase,'0.012');assert.equal(detail.quantities.contractBase,'0.012');
     assert.equal(detail.units.contractSize,'0.001');assert.equal(detail.targetBase,'0.01');
@@ -154,12 +141,16 @@ for (const mode of ['SPOT_FIRST', 'CONCURRENT'] as const) {
 
 test('monitoring preserves exact below-target quote fills and validates completeness independently of the target',async t=>{
   const c=setup('SPOT_FIRST','0.008');t.after(()=>c.database.close());
-  c.raw.priceAvg='75000';c.contract.createResults.push(c.contractFill('CONTRACT_HEDGE_GTC','0.008'));
+  planSpot(c);c.raw.priceAvg='75000';c.contract.createResults.push(c.contractFill('CONTRACT_HEDGE_GTC','0.008'));
   await c.coordinator.confirmAndExecute(c.pending.id);
   const detail=c.monitoring.detail(c.pending.id);
   assert.equal(detail.integrityVerified,true);assert.equal(detail.targetBase,'0.01');assert.equal(detail.quantities.spotBase,'0.008');assert.equal(detail.quantities.matchingPercent,'100.00');
 });
 
+/** Restores the order an older version had saved; nothing in this file may submit it again. */
+function planSpot(c: ReturnType<typeof setup>) {
+  return planLegacySpotOrder(c.database, c.repository, c.pending.id, spotRequest(c.pending.id));
+}
 function spotRequest(strategyId: string, quoteBudget: string | undefined = '600'): OrderRequest {
   return { symbol: SYMBOL, kind: 'spot', type: 'market', side: 'buy', baseQuantity: '0.01', clientOrderId: makeClientOrderId(strategyId, 'SPOT_MARKET'), ...(quoteBudget === undefined ? {} : { quoteBudget }) };
 }
@@ -170,16 +161,9 @@ function hedgeRequest(strategyId: string, baseQuantity = '0.012'): OrderRequest 
   return { symbol: SYMBOL, kind: 'swap', type: 'limit', side: 'sell', baseQuantity, clientOrderId: makeClientOrderId(strategyId, 'CONTRACT_HEDGE_GTC'), price: '50000', timeInForce: 'GTC', positionSide: 'SHORT', marginMode: 'cross' };
 }
 
-test('new Bitget market plans require a prepared budget', (t) => {
-  const c = setup('SPOT_FIRST'); t.after(() => c.database.close());
-  const request = spotRequest(c.pending.id); delete request.quoteBudget;
-  assert.throws(() => c.repository.planOrder(c.pending.id, 'SPOT_MARKET', request), /quote.*budget/i);
-  assert.equal(c.repository.listOrders(c.pending.id).length, 0);
-});
-
 test('quote snapshots round trip and reject budget changes, base reversion and fill regression', (t) => {
   const c = setup('SPOT_FIRST'); t.after(() => c.database.close());
-  const order = c.repository.planOrder(c.pending.id, 'SPOT_MARKET', spotRequest(c.pending.id));
+  const order = planSpot(c);
   const partial = quoteFill(c.pending.id, { status: 'open', filledBaseQuantity: '0.006', filledQuoteQuantity: '300', remainingQuoteQuantity: '300' });
   assert.equal(c.repository.attachOrderSnapshot(order.id, partial), 'attached');
   assert.equal(c.repository.attachOrderSnapshot(order.id, partial), 'unchanged');
@@ -194,7 +178,7 @@ test('quote snapshots round trip and reject budget changes, base reversion and f
 
 test('legacy request and base events can promote once to remote quote evidence without rewriting history', (t) => {
   const c = setup('SPOT_FIRST'); t.after(() => c.database.close());
-  const order = c.repository.planOrder(c.pending.id, 'SPOT_MARKET', spotRequest(c.pending.id));
+  const order = planSpot(c);
   const request = { ...order.request }; delete request.quoteBudget;
   c.database.prepare('UPDATE strategy_orders SET request_json = ? WHERE id = ?').run(JSON.stringify(request), order.id);
   const old: OrderSnapshot = { exchangeId: 'bitget', exchangeOrderId: 'spot-1', clientOrderId: order.clientOrderId, symbol: SYMBOL, kind: 'spot', type: 'market', side: 'buy', requestedBaseQuantity: '0.01', filledBaseQuantity: '0.006', remainingBaseQuantity: '0.004', averagePrice: '50000', status: 'open', updatedAt: clock().toISOString() };
@@ -225,7 +209,7 @@ for (const bad of [
 ]) {
   test(`storage rejects inconsistent quote evidence ${JSON.stringify(bad)}`, (t) => {
     const c = setup('SPOT_FIRST'); t.after(() => c.database.close());
-    const order = c.repository.planOrder(c.pending.id, 'SPOT_MARKET', spotRequest(c.pending.id));
+    const order = planSpot(c);
     assert.throws(() => c.repository.attachOrderSnapshot(order.id, { ...quoteFill(c.pending.id), ...bad } as OrderSnapshot));
     assert.equal(c.repository.listOrderEvents(order.id).length, 0);
   });
@@ -235,7 +219,7 @@ for (const proof of ['missing', 'open', 'wrong-quantity', 'duplicate', 'valid'] 
   test(`GTC quantity above preflight target requires exact terminal market proof: ${proof}`, (t) => {
     const c = setup('SPOT_FIRST'); t.after(() => c.database.close());
     if (proof !== 'missing') {
-      const spot = c.repository.planOrder(c.pending.id, 'SPOT_MARKET', spotRequest(c.pending.id));
+      const spot = planSpot(c);
       c.repository.attachOrderSnapshot(spot.id, quoteFill(c.pending.id, proof === 'open' ? { status: 'open' } : {}));
     }
     const plan = () => c.repository.planOrder(c.pending.id, 'CONTRACT_HEDGE_GTC', hedgeRequest(c.pending.id, proof === 'wrong-quantity' ? '0.013' : '0.012'));
@@ -254,18 +238,10 @@ for (const uTime of [undefined, 'NaN', '-1', '1.5', '9007199254740992', '9999999
   });
 }
 
-test('concurrent preparation failure persists no partial plans and submits neither leg', async (t) => {
-  const c = setup('CONCURRENT'); t.after(() => c.database.close());
-  c.transport.fetchTicker = async () => ({ ask: '0' });
-  await assert.rejects(c.coordinator.confirmAndExecute(c.pending.id));
-  assert.equal(c.repository.listOrders(c.pending.id).length, 0);
-  assert.equal(c.submissions.length, 0);
-  assert.equal(c.contract.createdRequests.length, 0);
-});
-
 for (const amount of ['0.008', '0.01']) {
   test(`spot first hedges actual quote base fill ${amount} below or equal to target`, async (t) => {
     const c = setup('SPOT_FIRST', amount); t.after(() => c.database.close());
+    planSpot(c);
     c.contract.createResults.push(c.contractFill('CONTRACT_HEDGE_GTC', amount));
     await c.coordinator.confirmAndExecute(c.pending.id);
     assert.equal(c.repository.getStrategy(c.pending.id).state, 'HEDGED');
@@ -275,6 +251,7 @@ for (const amount of ['0.008', '0.01']) {
 
 test('untradable actual quote residual terminates without rounding away exposure', async (t) => {
   const c = setup('SPOT_FIRST', '0.0125'); t.after(() => c.database.close());
+  planSpot(c);
   await c.coordinator.confirmAndExecute(c.pending.id);
   const strategy = c.repository.getStrategy(c.pending.id);
   assert.equal(strategy.state, 'HEDGE_INCOMPLETE');
@@ -284,7 +261,7 @@ test('untradable actual quote residual terminates without rounding away exposure
 
 test('persisted prepared plan with unknown submission recovers by query without preparing or resending', async (t) => {
   const c = setup('SPOT_FIRST'); t.after(() => c.database.close());
-  c.repository.planOrder(c.pending.id, 'SPOT_MARKET', spotRequest(c.pending.id));
+  planSpot(c);
   c.transport.fetchOrder = async () => {
     const adapter = new bitget(); adapter.setMarkets([ccxtMarket as never]);
     return adapter.parseOrder({ ...c.raw, clientOid: makeClientOrderId(c.pending.id, 'SPOT_MARKET') }, adapter.market(SYMBOL)) as unknown as CcxtOrder;
@@ -293,23 +270,6 @@ test('persisted prepared plan with unknown submission recovers by query without 
   c.contract.createResults.push(c.contractFill('CONTRACT_HEDGE_GTC', '0.012'));
   await c.coordinator.confirmAndExecute(c.pending.id);
   assert.equal(c.repository.getStrategy(c.pending.id).state, 'HEDGED');
-  assert.equal(c.submissions.length, 0);
-});
-
-for (const formatted of ['0', '-1', 'NaN', '601', '0.5']) {
-  test(`quote budget preparation rejects invalid or untradable quantization ${formatted} before saving`, async (t) => {
-    const c = setup('CONCURRENT'); t.after(() => c.database.close());
-    c.transport.costToPrecision = () => formatted;
-    await assert.rejects(c.coordinator.confirmAndExecute(c.pending.id));
-    assert.equal(c.repository.listOrders(c.pending.id).length, 0);
-    assert.equal(c.submissions.length + c.contract.createdRequests.length, 0);
-  });
-}
-
-test('unsafe pinned tick formatting cannot increase a quote budget beyond Number precision', async (t) => {
-  const c = setup('SPOT_FIRST'); t.after(() => c.database.close());
-  const budget = '9007199254740993.01';
-  await assert.rejects(c.spot.prepareOrder({ ...spotRequest(c.pending.id), quoteBudget: budget }), /precision increased/);
   assert.equal(c.submissions.length, 0);
 });
 
@@ -324,7 +284,7 @@ test('a tiny partial quote fill preserves the exact unspent budget through stora
   c.raw.status = 'partially_filled';
   c.raw.baseVolume = `0.${'0'.repeat(54)}2`;
   c.raw.quoteVolume = '0.00000000000000000000000000000000000000000000000001';
-  const order = c.repository.planOrder(c.pending.id, 'SPOT_MARKET', spotRequest(c.pending.id));
+  const order = planSpot(c);
   const parser = new bitget();
   parser.setMarkets([ccxtMarket as never]);
   c.transport.fetchOrder = async () => parser.parseOrder(
@@ -343,7 +303,7 @@ test('a tiny partial quote fill preserves the exact unspent budget through stora
 
 test('quote-only amount changes remain distinct evidence and replay in order', (t) => {
   const c = setup('SPOT_FIRST'); t.after(() => c.database.close());
-  const order = c.repository.planOrder(c.pending.id, 'SPOT_MARKET', spotRequest(c.pending.id));
+  const order = planSpot(c);
   const partial = quoteFill(c.pending.id, { status: 'open', filledBaseQuantity: '0.006', filledQuoteQuantity: '300', remainingQuoteQuantity: '300' });
   c.repository.attachOrderSnapshot(order.id, partial);
   c.repository.attachOrderSnapshot(order.id, { ...partial, filledQuoteQuantity: '301', remainingQuoteQuantity: '299' });
@@ -352,13 +312,14 @@ test('quote-only amount changes remain distinct evidence and replay in order', (
 });
 
 for (const failure of ['budget-mismatch', 'query-failure'] as const) {
-  test(`successful receipt with ${failure} remains pending across retries without another submission`, async (t) => {
+  test(`legacy order with ${failure} remains pending across retries without a submission`, async (t) => {
     const c = setup('SPOT_FIRST'); t.after(() => c.database.close());
+    planSpot(c);
     if (failure === 'budget-mismatch') c.raw.size = '601';
     else c.transport.fetchOrder = async () => { throw new Error('synthetic lookup unavailable'); };
     await c.coordinator.confirmAndExecute(c.pending.id);
     await c.coordinator.confirmAndExecute(c.pending.id);
-    assert.equal(c.submissions.length, 1);
+    assert.equal(c.submissions.length, 0);
     assert.equal(c.repository.getStrategy(c.pending.id).state, 'EXECUTING');
     assert.equal(c.repository.listOrders(c.pending.id)[0]?.snapshot, null);
     assert.equal(c.contract.createdRequests.length, 0);
@@ -367,7 +328,7 @@ for (const failure of ['budget-mismatch', 'query-failure'] as const) {
 
 test('legacy request recovers through the pinned parser using remote budget without resending', async (t) => {
   const c = setup('SPOT_FIRST'); t.after(() => c.database.close());
-  const order = c.repository.planOrder(c.pending.id, 'SPOT_MARKET', spotRequest(c.pending.id));
+  const order = planSpot(c);
   const request = { ...order.request }; delete request.quoteBudget;
   c.database.prepare('UPDATE strategy_orders SET request_json = ? WHERE id = ?').run(JSON.stringify(request), order.id);
   const adapter = new bitget(); adapter.setMarkets([ccxtMarket as never]);
@@ -383,7 +344,7 @@ test('legacy request recovers through the pinned parser using remote budget with
 
 test('GTC proof rejects a hedge in the surplus direction even below preflight target', (t) => {
   const c = setup('SPOT_FIRST'); t.after(() => c.database.close());
-  const spot = c.repository.planOrder(c.pending.id, 'SPOT_MARKET', spotRequest(c.pending.id));
+  const spot = planSpot(c);
   c.repository.attachOrderSnapshot(spot.id, quoteFill(c.pending.id));
   assert.throws(() => c.repository.planOrder(c.pending.id, 'SPOT_HEDGE_GTC', {
     symbol: SYMBOL, kind: 'spot', type: 'limit', side: 'buy', baseQuantity: '0.001', price: '50000', timeInForce: 'GTC', clientOrderId: makeClientOrderId(c.pending.id, 'SPOT_HEDGE_GTC')
@@ -393,6 +354,7 @@ test('GTC proof rejects a hedge in the surplus direction even below preflight ta
 test('terminal zero quote fills fail with NO_FILL and leave the unspent budget visible', async (t) => {
   const c = setup('SPOT_FIRST', '0'); t.after(() => c.database.close());
   c.raw.quoteVolume = '0';
+  planSpot(c);
   await c.coordinator.confirmAndExecute(c.pending.id);
   const strategy = c.repository.getStrategy(c.pending.id);
   assert.equal(strategy.state, 'FAILED');
@@ -405,6 +367,7 @@ test('terminal zero quote fills fail with NO_FILL and leave the unspent budget v
 
 test('canceled quote order hedges its actual partial fill while retaining unspent quote', async (t) => {
   const c = setup('SPOT_FIRST', '0.006'); t.after(() => c.database.close());
+  planSpot(c);
   Object.assign(c.raw, { status: 'canceled', quoteVolume: '300' });
   c.contract.createResults.push(c.contractFill('CONTRACT_HEDGE_GTC', '0.006'));
   await c.coordinator.confirmAndExecute(c.pending.id);
@@ -417,7 +380,7 @@ test('canceled quote order hedges its actual partial fill while retaining unspen
 
 test('persisted GTC requests cannot bypass the market residual check on read', (t) => {
   const c = setup('SPOT_FIRST'); t.after(() => c.database.close());
-  const spot = c.repository.planOrder(c.pending.id, 'SPOT_MARKET', spotRequest(c.pending.id));
+  const spot = planSpot(c);
   c.repository.attachOrderSnapshot(spot.id, quoteFill(c.pending.id));
   const hedge = c.repository.planOrder(c.pending.id, 'CONTRACT_HEDGE_GTC', hedgeRequest(c.pending.id));
   c.database.prepare('UPDATE strategy_orders SET request_json = ? WHERE id = ?').run(JSON.stringify({ ...hedge.request, baseQuantity: '0.013' }), hedge.id);
@@ -426,7 +389,7 @@ test('persisted GTC requests cannot bypass the market residual check on read', (
 
 test('quote timestamp-only advances prevent a later stale terminal fill from authorizing a hedge', async (t) => {
   const c = setup('SPOT_FIRST'); t.after(() => c.database.close());
-  const order = c.repository.planOrder(c.pending.id, 'SPOT_MARKET', spotRequest(c.pending.id));
+  const order = planSpot(c);
   const first = quoteFill(c.pending.id, { status: 'open', filledBaseQuantity: '0', filledQuoteQuantity: '0', remainingQuoteQuantity: '600' });
   c.repository.attachOrderSnapshot(order.id, first);
   const newer = { ...first, updatedAt: '2026-10-15T00:02:00.000Z' };

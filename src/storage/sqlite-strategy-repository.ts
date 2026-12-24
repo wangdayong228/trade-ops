@@ -12,6 +12,7 @@ import { randomUUID } from 'node:crypto';
 import Database from 'better-sqlite3';
 import { Decimal } from 'decimal.js';
 import { makeClientOrderId } from '../domain/client-order-id.js';
+import { isProtectedSpotOrder } from '../domain/protected-spot-order.js';
 import type {
   AccountSettings,
   ExecutionMode,
@@ -798,10 +799,10 @@ function publicOrderRequest(value: unknown, context: string): OrderRequest {
     request.price = decimalValue(object.price, `${context} price`, false);
   }
   if (Object.prototype.hasOwnProperty.call(object, 'timeInForce')) {
-    if (object.timeInForce !== 'GTC') {
-      return invalid(context, `contains unsupported time in force; expected GTC; actual ${diagnosticValue(object.timeInForce)}`);
+    if (object.timeInForce !== 'GTC' && object.timeInForce !== 'FOK') {
+      return invalid(context, `contains unsupported time in force; expected GTC or FOK; actual ${diagnosticValue(object.timeInForce)}`);
     }
-    request.timeInForce = 'GTC';
+    request.timeInForce = object.timeInForce;
   }
   if (Object.prototype.hasOwnProperty.call(object, 'positionSide')) {
     if (object.positionSide !== 'SHORT') {
@@ -888,7 +889,13 @@ function validatedRequestForRole(
   if (request.side !== expected.side) {
     return invalid(prefix, `request side does not match order role ${role}; expected ${expected.side}; actual ${request.side}`);
   }
-  if (request.type !== expected.type) {
+  // Bitget history also holds market orders written before the protected form.
+  const bitgetSpotFirst = expected.exchangeId === 'bitget' && role === 'SPOT_MARKET';
+  const protectedSpot = bitgetSpotFirst && isProtectedSpotOrder(request);
+  if (bitgetSpotFirst && !protectedSpot && !(persisted && request.type === 'market')) {
+    return invalid(prefix, `Bitget spot order requires a protected FOK limit request without quote budget; actual type=${request.type}, timeInForce=${diagnosticValue(request.timeInForce)}, price=${diagnosticValue(request.price)}, quoteBudget=${diagnosticValue(request.quoteBudget)}`);
+  }
+  if (!protectedSpot && request.type !== expected.type) {
     return invalid(
       prefix,
       role.endsWith('_MARKET')
@@ -905,6 +912,7 @@ function validatedRequestForRole(
   }
   if (
     !isHedge
+    && !protectedSpot
     && (
       request.timeInForce !== undefined
       || request.price !== undefined
@@ -941,12 +949,8 @@ function validatedRequestForRole(
   ) {
     return invalid(prefix, `request quantity exceeds strategy quantity; expected at most ${strategy.effectiveBaseQuantity}; actual ${request.baseQuantity}`);
   }
-  const isQuoteBuy = expected.exchangeId === 'bitget' && role === 'SPOT_MARKET';
-  if (request.quoteBudget !== undefined && !isQuoteBuy) {
+  if (request.quoteBudget !== undefined && !bitgetSpotFirst) {
     return invalid(prefix, `quote budget requires Bitget spot market buy; actual exchange=${expected.exchangeId}, role=${role}`);
-  }
-  if (!persisted && isQuoteBuy && request.quoteBudget === undefined) {
-    return invalid(prefix, 'quote budget: expected prepared positive quote budget; actual missing');
   }
   if (request.clientOrderId !== makeClientOrderId(strategy.id, role)) {
     return invalid(prefix, `client order id does not match saved role ${role}; expected ${makeClientOrderId(strategy.id, role)}; actual ${request.clientOrderId}`);

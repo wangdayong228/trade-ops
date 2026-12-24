@@ -55,11 +55,8 @@ export function auditCase(local: LocalCase, remote: RemoteOrderFact[], submissio
       check(observed.positionSide === 'short', 'remote position side', 'opening short', observed.positionSide ?? 'missing');
     }
     check(sent.marketId === market.marketId && sent.side === order.request.side && sent.type === order.request.type, 'submission identity fields', `${market.marketId}/${order.request.side}/${order.request.type}`, `${sent.marketId}/${sent.side}/${sent.type}`);
-    const expectedQuantity = order.exchangeId === 'bitget' && order.request.kind === 'spot' && order.request.type === 'market'
-      ? order.request.quoteBudget!
-      : order.exchangeId === 'okx' && order.request.kind === 'swap'
-        ? new Decimal(order.request.baseQuantity).div(market.contractSize).toString() : order.request.baseQuantity;
-    check(expectedQuantity !== undefined, 'submission quantity basis', 'persisted quote budget or base amount', 'missing');
+    const expectedQuantity = order.exchangeId === 'okx' && order.request.kind === 'swap'
+      ? new Decimal(order.request.baseQuantity).div(market.contractSize).toString() : order.request.baseQuantity;
     equalDecimal(sent.quantity, expectedQuantity, `submission quantity ${key}`);
     if (order.request.type === 'limit') {
       check(sent.price !== null, 'submission price', 'limit price', 'missing');

@@ -48,10 +48,10 @@ export interface OrderRequest {
   type: OrderType;
   side: OrderSide;
   baseQuantity: string;
-  /** Exact USDT budget, fixed before a Bitget spot market buy is submitted. */
+  /** USDT budget of a Bitget spot market buy; only in orders saved by older versions. */
   quoteBudget?: string;
   price?: string;
-  timeInForce?: 'GTC';
+  timeInForce?: 'GTC' | 'FOK';
   clientOrderId: string;
   positionSide?: 'SHORT';
   marginMode?: 'isolated' | 'cross';

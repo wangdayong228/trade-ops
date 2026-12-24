@@ -98,39 +98,6 @@ export class BitgetProfile implements ExchangeProfile {
     return params;
   }
 
-  async prepareSubmissionPrice(
-    request: OrderRequest,
-    exchange: CcxtExchangeLike,
-    exchangeSymbol: string,
-    formattedPrice: string | undefined
-  ): Promise<string | undefined> {
-    const needsConversionPrice = request.kind === 'spot'
-      && request.type === 'market'
-      && request.side === 'buy';
-    if (!needsConversionPrice) {
-      return formattedPrice;
-    }
-
-    const ticker = await exchange.fetchTicker(exchangeSymbol);
-    const referencePrice = finitePositive(ticker.ask)
-      ?? finitePositive(ticker.last);
-    if (referencePrice === null) {
-      throw new Error(
-        `Bitget spot market buy requires a finite positive ticker ask or last; actual ask=${diagnosticValue(ticker.ask)}, last=${diagnosticValue(ticker.last)}`
-      );
-    }
-    const formatted = exchange.priceToPrecision(
-      exchangeSymbol,
-      referencePrice as unknown as number
-    );
-    if (finitePositive(formatted) === null) {
-      throw new Error(
-        `Bitget spot market buy conversion price is not finite and positive; actual formatted=${diagnosticValue(formatted)}`
-      );
-    }
-    return formatted;
-  }
-
   isDefiniteOrderRejection(error: unknown, _request: OrderRequest): boolean {
     // Bitget rejections carry no clientOid; the thrown error is the only link.
     const response = exchangeErrorResponse(this.exchangeId, error);

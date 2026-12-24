@@ -5,13 +5,13 @@ const modulePath = '../../src/demo-test/accounting.js';
 function fixture() {
   const market = { marketId: 'ETH-USDT-SWAP', contractSize: '0.001' };
   const orders = [
-    { role: 'SPOT_MARKET', exchangeId: 'bitget', clientOrderId: 's', exchangeOrderId: '1', request: { kind: 'spot', side: 'buy', type: 'market', baseQuantity: '1', quoteBudget: '100' }, snapshot: { status: 'closed', filledBaseQuantity: '1' } },
+    { role: 'SPOT_MARKET', exchangeId: 'bitget', clientOrderId: 's', exchangeOrderId: '1', request: { kind: 'spot', side: 'buy', type: 'limit', baseQuantity: '1', price: '100.5', timeInForce: 'FOK' }, snapshot: { status: 'closed', filledBaseQuantity: '1' } },
     { role: 'CONTRACT_MARKET', exchangeId: 'okx', clientOrderId: 'c', exchangeOrderId: '2', request: { kind: 'swap', side: 'sell', type: 'market', baseQuantity: '0.6' }, snapshot: { status: 'closed', filledBaseQuantity: '0.6' } },
     { role: 'CONTRACT_HEDGE_GTC', exchangeId: 'okx', clientOrderId: 'g', exchangeOrderId: '3', request: { kind: 'swap', side: 'sell', type: 'limit', baseQuantity: '0.4', price: '100' }, snapshot: { status: 'closed', filledBaseQuantity: '0.4' } }
   ];
   const local = { id: 'task', state: 'HEDGED', spotMarket: { marketId: 'ETHUSDT', contractSize: '1' }, contractMarket: market, orders };
   const remote = orders.map((o, i) => ({ exchangeId: o.exchangeId, clientOrderId: o.clientOrderId, exchangeOrderId: o.exchangeOrderId, marketId: i === 0 ? 'ETHUSDT' : market.marketId, kind: o.request.kind, positionSide: i === 0 ? 'spot' : 'short', side: o.request.side, type: o.request.type, status: 'closed', filledBase: o.snapshot.filledBaseQuantity, fills: [{ id: `fill${i}`, exchangeId: o.exchangeId, kind: o.request.kind, orderId: o.exchangeOrderId, baseCurrency: 'ETH', base: o.snapshot.filledBaseQuantity, quote: String(Number(o.snapshot.filledBaseQuantity) * 100), fees: [{ currency: i === 0 ? 'ETH' : 'USDT', delta: i === 0 ? '-0.001' : '-0.02' }] }] }));
-  const submissions = orders.map((o, i) => ({ exchangeId: o.exchangeId, clientOrderId: o.clientOrderId, marketId: i === 0 ? 'ETHUSDT' : market.marketId, side: o.request.side, type: o.request.type, positionSide: i === 0 ? null : 'short', quantity: ['100', '600', '400'][i], price: i === 2 ? '100' : null }));
+  const submissions = orders.map((o, i) => ({ exchangeId: o.exchangeId, clientOrderId: o.clientOrderId, marketId: i === 0 ? 'ETHUSDT' : market.marketId, side: o.request.side, type: o.request.type, positionSide: i === 0 ? null : 'short', quantity: ['1', '600', '400'][i], price: ['100.5', null, '100'][i] }));
   return { local, remote, submissions };
 }
 

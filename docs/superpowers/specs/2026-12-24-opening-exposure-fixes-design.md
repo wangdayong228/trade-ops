@@ -2,7 +2,7 @@
 
 日期：2026-12-24
 
-状态：三个缺陷逐个征得用户同意、逐个实现，进度见第 9 节。未获同意的部分不修改实现代码。
+状态：三个缺陷均已征得用户同意并实现，见第 9 节。模拟盘确认事项见第 8 节末尾，尚未完成。
 
 ## 1. 目标与范围
 
@@ -110,7 +110,7 @@ Bitget 官方现货下单文档写明：限价单的 `size` 是基础币数量�
 - `P = floor(ask × (1 + r), priceStep)`，`ask` 缺失时沿用现有规则使用 `last`。
 - `r` 是保护幅度，由环境变量配置，默认 0.5%，见下表。`P` 是最高可接受买价，实际成交价由盘口决定，不应高于 `P`。
 - 用精确十进制计算；`P` 必须为正、对齐 `priceStep` 且不低于参考价，否则本批零提交。
-- `prepareOrder` 计算 `P`，协调器将其随订单计划落库；提交时使用已落库价格，不重新取价。
+- 网关 `prepareOrder` 把协调器的市价首单转换为 FOK 限价单并计算 `P`，协调器将结果随订单计划落库；协调器的 `marketRequest` 不变。提交时使用已落库价格，不重新取价。
 - `CONCURRENT` 继续先准备两份请求，再一次保存两个计划。准备失败时两腿都不提交。
 
 保护幅度配置：
@@ -147,7 +147,7 @@ Bitget 官方现货下单文档写明：限价单的 `size` 是基础币数量�
 
 - 已落库的 `market + quoteBudget` 订单、没有预算的更早订单及其报价币快照继续按原规则读取、查回和展示。
 - 两种表示不得混用：FOK 请求只接收基础币快照，旧报价币请求只接收报价币快照。
-- 新建订单计划只接受 FOK 形式。重启恢复仍只查询，不重发旧订单，也不把旧订单改写为新形式。
+- 新建订单计划只接受 FOK 形式，网关也拒绝提交旧形式；提交旧预算单的代码已删除，只保留读取和查回。重启恢复仍只查询，不重发旧订单，也不把旧订单改写为新形式。
 
 ## 5. 缺陷 B：以交易所真实步长为准
 
@@ -207,17 +207,17 @@ Bitget 官方现货下单文档写明：限价单的 `size` 是基础币数量�
 
 | 位置 | 改动 |
 | --- | --- |
-| `src/domain/types.ts`、`src/logging/trade-events.ts` | FOK 类型；拒单事件（已完成） |
-| `src/strategy/hedge-coordinator.ts` | `marketRequest` 生成新首单；`submitNew` 区分拒单原因（已完成） |
-| `src/exchanges/ccxt-exchange-gateway.ts`、`exchange-gateway.ts`、`profiles/*` | 保护价准备、FOK 提交；拒单判定（已完成） |
-| `src/config/`（新增保护幅度配置模块）、`src/config/exchange-environment.ts`（模拟盘变量白名单）、`src/main.ts`、`.env.example`、`.env.demo.example` | 读取、校验、注入和说明保护幅度 |
+| `src/domain/types.ts`、`src/logging/trade-events.ts` | FOK 类型；拒单事件 |
+| `src/strategy/hedge-coordinator.ts` | `submitNew` 区分拒单原因 |
+| `src/exchanges/ccxt-exchange-gateway.ts`、`exchange-gateway.ts`、`profiles/*` | 保护价准备、FOK 提交；拒单判定；删除旧预算单的准备和提交 |
+| `src/domain/protected-spot-order.ts`（新增：保护价计算与 FOK 形式判定）、`src/config/spot-protection-config.ts`（新增）、`src/config/exchange-environment.ts`（模拟盘变量白名单）、`src/main.ts`、`.env.example`、`.env.demo.example` | 读取、校验、注入和说明保护幅度 |
 | `src/strategy/preflight-service.ts` | Bitget 现货资金检查 |
-| `src/strategy/hedge-reconciliation.ts` | 删除整数张条件（已完成） |
+| `src/strategy/hedge-reconciliation.ts` | 删除整数张条件 |
 | `src/strategy/hedge-loop-evidence.ts`、`src/storage/sqlite-strategy-repository.ts`、`public/app.js` | `SPOT_MARKET` 同时接受新旧两种合法形式，并校验互斥 |
-| `src/http/server.ts`、`public/hedges.js` | 展示 FOK 限价；旧预算展示保留。“确认未提交”改为“确认交易所未创建订单”（已完成） |
+| `src/http/server.ts`、`public/hedges.js` | 展示 FOK 限价；旧预算展示保留。“确认未提交”改为“确认交易所未创建订单” |
 | `src/demo-test/accounting.ts` | 按新请求核对提交数量和价格 |
-| `tests/support/fake-exchange-gateway.ts` | `quantizePrice` 默认按 `priceStep` 取整。拒单改用真实 CCXT 适配器加模拟 HTTP 响应测试，见 `tests/support/offline-ccxt-exchange.ts` |
-| `README.md` | 保护幅度配置、下单方式、资金要求、零成交行为和新事件 |
+| `tests/support/fake-exchange-gateway.ts` | `prepareOrder` 按 `priceStep` 生成 FOK 请求，`createOrder` 拒绝旧形式；旧订单由 `tests/support/legacy-quote-order.ts` 直接写入临时库。拒单改用真实 CCXT 适配器加模拟 HTTP 响应测试，见 `tests/support/offline-ccxt-exchange.ts` |
+| `README.md`、`docs/usage/` | 保护幅度配置、下单方式、资金要求、零成交行为和新事件 |
 
 ## 8. 验收矩阵
 
@@ -255,8 +255,8 @@ Bitget 官方现货下单文档写明：限价单的 `size` 是基础币数量�
 | --- | --- | --- | --- |
 | B | 取消整数张要求，按交易所真实步长判断 | 用户同意，2026-12-24 | 已实现 |
 | C | 按第 6 节白名单识别拒单，其余保持不确定；单边被拒不自动补单 | 用户同意，2026-12-24 | 已实现 |
-| A | Bitget 现货首单改为 FOK 限价，接受第 4.5 节的零成交行为 | 建议 | 待用户同意 |
-| A | 保护幅度由环境变量配置，默认 0.5%，范围 0% 到 5%。默认值和上限没有真实盘口数据支撑，可在模拟盘后调整 | 建议；用户 2026-12-24 询问是否可配置后，由代码常量改为此方案 | 待用户同意 |
+| A | Bitget 现货首单改为 FOK 限价，接受第 4.5 节的零成交行为 | 用户同意，2026-12-24 | 已实现 |
+| A | 保护幅度由环境变量配置，默认 0.5%，范围 0% 到 5%。默认值和上限没有真实盘口数据支撑，可在模拟盘后调整 | 建议；用户 2026-12-24 询问是否可配置后，由代码常量改为此方案，同日同意 | 已实现 |
 
 并发时一腿成交、另一腿被拒，仍不自动补 GTC，写 `HEDGE_INCOMPLETE / INCONSISTENT_ORDER_STATE`。这是用户 2026-09-05 的决定，本文沿用。
 

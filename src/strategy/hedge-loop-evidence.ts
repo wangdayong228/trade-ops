@@ -1,4 +1,5 @@
 import { Decimal } from 'decimal.js';
+import { isProtectedSpotOrder } from '../domain/protected-spot-order.js';
 import { diagnosticValue } from '../errors/error-evidence.js';
 import { createTradeOpsError } from '../errors/trade-ops-error.js';
 import type { StrategyOrderRecord, StrategyRecord } from '../storage/strategy-repository.js';
@@ -95,9 +96,11 @@ export function hedgedBaseQuantity(strategy: Readonly<StrategyRecord>, orders: r
     if (order.exchangeId !== expectedExchange) {
       return invalid(strategy, `${field}.role.exchangeId`, expectedExchange, order.exchangeId);
     }
+    const protectedSpot = order.role === 'SPOT_MARKET'
+      && order.exchangeId === 'bitget' && isProtectedSpotOrder(order.request);
     const roleIdentity = {
       symbol: strategy.symbol, kind: spot ? 'spot' : 'swap',
-      type: market ? 'market' : 'limit', side: spot ? 'buy' : 'sell'
+      type: market && !protectedSpot ? 'market' : 'limit', side: spot ? 'buy' : 'sell'
     };
     for (const key of ['symbol', 'kind', 'type', 'side'] as const) {
       if (order.request[key] !== roleIdentity[key]) {
