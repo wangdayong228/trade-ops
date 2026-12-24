@@ -10,7 +10,8 @@ import { decimal } from '../../src/domain/decimal.js';
 import { protectedSpotPrice } from '../../src/domain/protected-spot-order.js';
 import {
   NoOrderSubmittedError,
-  type ExchangeGateway
+  type ExchangeGateway,
+  type ReferencePrices
 } from '../../src/exchanges/exchange-gateway.js';
 
 export interface FakeMarketLoadOptions {
@@ -35,7 +36,7 @@ export interface FakeLoadedMarketSnapshot {
   notionalRules(): Readonly<Pick<MarketRules,
     'minQuoteNotional' | 'maxQuoteNotional'>>;
   fetchAccountSettings(): Promise<AccountSettings>;
-  fetchLastPrice(): Promise<string>;
+  fetchReferencePrices(): Promise<ReferencePrices>;
 }
 
 function marketKey(symbol: string, kind: MarketKind): string {
@@ -142,6 +143,8 @@ function validateFetchSnapshot(
 export class FakeExchangeGateway implements ExchangeGateway {
   readonly markets = new Map<string, MarketRules>();
   readonly lastPrices = new Map<string, string>();
+  /** Bitget-style asks; a missing entry falls back to the last price. */
+  readonly askPrices = new Map<string, string>();
   readonly quantizedPrices = new Map<string, string>();
   readonly balanceRequests: Array<{
     asset: 'USDT';
@@ -244,7 +247,10 @@ export class FakeExchangeGateway implements ExchangeGateway {
           : { maxQuoteNotional: captured.maxQuoteNotional })
       }),
       fetchAccountSettings: () => this.fetchAccountSettings(captured.symbol),
-      fetchLastPrice: () => this.fetchLastPrice(captured.symbol, captured.kind)
+      fetchReferencePrices: async () => {
+        const last = await this.fetchLastPrice(captured.symbol, captured.kind);
+        return { last, buy: this.askPrices.get(marketKey(captured.symbol, captured.kind)) ?? last };
+      }
     };
   }
 
@@ -281,7 +287,8 @@ export class FakeExchangeGateway implements ExchangeGateway {
       throw new Error('new orders cannot carry a quote budget');
     }
     if (!isBitgetSpotMarketBuy(this.exchangeId, request)) return { ...request };
-    const reference = await this.fetchLastPrice(request.symbol, request.kind);
+    const last = await this.fetchLastPrice(request.symbol, request.kind);
+    const reference = this.askPrices.get(marketKey(request.symbol, request.kind)) ?? last;
     const priceStep = this.markets.get(marketKey(request.symbol, request.kind))?.priceStep ?? '0.01';
     return {
       ...request, type: 'limit', timeInForce: 'FOK',

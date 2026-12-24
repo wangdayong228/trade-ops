@@ -32,12 +32,19 @@ export type MarketQuantityRules = Pick<MarketRules,
 export type MarketNotionalRules = Pick<MarketRules,
   'minQuoteNotional' | 'maxQuoteNotional'>;
 
+/** Prices taken from one ticker read. */
+export interface ReferencePrices {
+  readonly last: string;
+  /** What a protected first spot order starts from: the ask, or last without a usable ask. */
+  readonly buy: string;
+}
+
 export interface LoadedMarketSnapshot {
   readonly identity: Readonly<MarketIdentity>;
   quantityRules(): Readonly<MarketQuantityRules>;
   notionalRules(): Readonly<MarketNotionalRules>;
   fetchAccountSettings(): Promise<AccountSettings>;
-  fetchLastPrice(): Promise<string>;
+  fetchReferencePrices(): Promise<ReferencePrices>;
 }
 
 export interface ExchangeGateway {

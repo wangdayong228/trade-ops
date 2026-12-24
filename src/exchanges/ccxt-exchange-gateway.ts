@@ -807,6 +807,13 @@ function positiveTickerValue(value: unknown): string | undefined {
   }
 }
 
+/** Shared by preflight and order preparation so both price the same buy. */
+function buyReferencePrice(
+  ticker: Readonly<{ ask?: unknown; last?: unknown }>
+): string | undefined {
+  return positiveTickerValue(ticker.ask) ?? positiveTickerValue(ticker.last);
+}
+
 function baseToCcxtAmount(
   baseQuantity: string,
   contractSize: string
@@ -1308,7 +1315,7 @@ export class CcxtExchangeGateway implements ExchangeGateway {
         captured.exchangeSymbol,
         captured.identity.marketId
       ),
-      fetchLastPrice: async () => {
+      fetchReferencePrices: async () => {
         const ticker = await this.exchange.fetchTicker(captured.exchangeSymbol);
         const value = ticker.last;
         if (value === undefined || value === null || String(value).trim() === '') {
@@ -1323,7 +1330,8 @@ export class CcxtExchangeGateway implements ExchangeGateway {
           );
         }
         try {
-          return decimalString(value, 'ticker reference price');
+          const last = decimalString(value, 'ticker reference price');
+          return { last, buy: buyReferencePrice(ticker) ?? last };
         } catch {
           throw marketError(
             'PRICE_INVALID',
@@ -1449,7 +1457,7 @@ export class CcxtExchangeGateway implements ExchangeGateway {
     const { market, rules } = await this.resolveMarket(request.symbol, request.kind);
     validateBaseAmount(decimalString(request.baseQuantity, 'base quantity'), rules);
     const ticker = await this.exchange.fetchTicker(market.symbol);
-    const reference = positiveTickerValue(ticker.ask) ?? positiveTickerValue(ticker.last);
+    const reference = buyReferencePrice(ticker);
     if (reference === undefined) {
       throw new Error(
         `Bitget spot buy requires a finite positive ticker ask or last; actual ask=${diagnosticValue(ticker.ask)}, last=${diagnosticValue(ticker.last)}`

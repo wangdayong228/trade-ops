@@ -450,7 +450,7 @@ interface SnapshotLike {
     maxQuoteNotional?: string;
   }>;
   fetchAccountSettings(): Promise<AccountSettings>;
-  fetchLastPrice(): Promise<string>;
+  fetchReferencePrices(): Promise<{ last: string; buy: string }>;
 }
 
 interface SnapshotGatewayLike {
@@ -1349,7 +1349,7 @@ test('captures staged market rules and bound readers from one reload', async () 
     minQuoteNotional: '10',
     maxQuoteNotional: '1000'
   });
-  assert.equal(await snapshot.fetchLastPrice(), '60000');
+  assert.equal((await snapshot.fetchReferencePrices()).last, '60000');
   assert.deepEqual(await snapshot.fetchAccountSettings(), {
     marginMode: 'isolated',
     positionMode: 'hedged',
@@ -1433,7 +1433,7 @@ test('bound snapshot readers do not parse malformed later-stage rules', async ()
     leverage: null
   });
   assert.match(evidence?.message ?? '', /hedged=boolean false/);
-  assert.equal(await snapshot.fetchLastPrice(), '60000');
+  assert.equal((await snapshot.fetchReferencePrices()).last, '60000');
   assert.throws(() => snapshot.quantityRules());
   assert.throws(() => snapshot.notionalRules());
   assert.equal(

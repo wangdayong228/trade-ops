@@ -263,6 +263,54 @@ for (const [percent, required] of [[undefined, '100.5'], ['0', '100'], ['1.25', 
   });
 }
 
+for (const [name, ticker, required] of [
+  ['the ask when it is above the last price', { ask: '100.4', last: '100' }, '100.902'],
+  ['the ask when it is below the last price', { ask: '99', last: '100' }, '99.495'],
+  ['the last price when the ask is missing', { last: '100' }, '100.5']
+] as const) {
+  test(`preflight funds cover the submitted limit price based on ${name}`, async () => {
+    const { contract } = loopGateways('bitget');
+    const spot = bitgetSpot({}, 'full');
+    let freeUsdt: string = required;
+    let tickerReads = 0;
+    spot.exchange.fetchBalance = async () => ({ free: { USDT: freeUsdt }, USDT: { free: freeUsdt } });
+    spot.exchange.fetchTicker = async () => { tickerReads++; return ticker; };
+    const service = new PreflightService(new ExchangeRegistry(new Map<string, ExchangeGateway>([['bitget', spot.gateway], ['okx', contract]])), clock);
+    const input = { spotExchangeId: 'bitget', contractExchangeId: 'okx', symbol: LOOP_SYMBOL, mode: 'CONCURRENT', requestedBaseQuantity: '1' } as const;
+    const accepted = await service.run(input);
+    assert.equal(accepted.spotReferencePrice, '100', 'the displayed reference stays the last price');
+    assert.equal(tickerReads, 1, 'both prices come from one ticker');
+    const { price } = await spot.gateway.prepareOrder({ ...marketBuy(), baseQuantity: '1' });
+    assert.ok(Number(price) <= Number(required), `limit ${price} is covered by ${required}`);
+    freeUsdt = String(Number(required) - 0.001);
+    await assert.rejects(service.run(input), (error: unknown) => {
+      const { detail } = withErrorPhase(error as TradeOpsError, 'preflight');
+      assert.equal(detail.code, 'BALANCE_INSUFFICIENT');
+      assert.ok(String(detail.expected).endsWith(` ${required}`), String(detail.expected));
+      return true;
+    });
+  });
+}
+
+for (const percent of ['0.5', '5']) {
+  test(`CONTRACT_FIRST needs no protection margin at ${percent} percent because its spot leg is a GTC order`, async () => {
+    const { spot, contract } = loopGateways('bitget');
+    spot.askPrices.set(`spot:${LOOP_SYMBOL}`, '100.4');
+    const service = new PreflightService(new ExchangeRegistry(new Map([['bitget', spot], ['okx', contract]])), clock, percent);
+    const input = { spotExchangeId: 'bitget', contractExchangeId: 'okx', symbol: LOOP_SYMBOL, requestedBaseQuantity: '1' } as const;
+    spot.freeUsdt = '100';
+    assert.equal((await service.run({ ...input, mode: 'CONTRACT_FIRST' })).spotFreeUsdt, '100');
+    for (const mode of ['SPOT_FIRST', 'CONCURRENT'] as const) await assert.rejects(service.run({ ...input, mode }), /100/u);
+    spot.freeUsdt = '99.99';
+    await assert.rejects(service.run({ ...input, mode: 'CONTRACT_FIRST' }), (error: unknown) => {
+      const { detail } = withErrorPhase(error as TradeOpsError, 'preflight');
+      assert.equal(detail.code, 'BALANCE_INSUFFICIENT');
+      assert.ok(String(detail.expected).endsWith(' 100'), String(detail.expected));
+      return true;
+    });
+  });
+}
+
 test('OKX spot preflight keeps requiring only the reference notional', async () => {
   const { spot, contract } = loopGateways('okx');
   spot.freeUsdt = '100';
