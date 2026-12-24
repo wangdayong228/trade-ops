@@ -1,6 +1,6 @@
 # Trade Ops Codex 与 Cursor 指令
 
-全局行为与工作流遵循 `global-conventions` 及适用 skills；本文仅补充项目约束。
+本文记录本项目的约束。
 
 ## 子代理模型
 
@@ -21,9 +21,3 @@
 - tests 和 process checks 必须使用 fake gateways、临时或 in-memory SQLite、临时 environment values，以及发生在 exchange access 之前的 failure conditions。
 - 可以访问公开官方文档，但 documentation lookup 不得变成 exchange API probe。
 - 任何可能越过该边界的命令必须立即停止。
-
-## 文档职责与实现依据
-
-- `docs/superpowers/` 同时保存历史决策、当前设计和未来设计，文件不因位于该目录就自动生效。
-- 实现的目标行为、范围、边界和验收标准，以本任务适用且已批准的 spec 和 plan 为准；纯机械改动仅按适用 skill 的明确例外处理。若适用范围、批准状态或文档关系不明确，先完成范围裁决再实现。
-- 需求变更时同步相关 spec 和 plan，明确新决策、适用范围及被替代或失效的旧结论。
