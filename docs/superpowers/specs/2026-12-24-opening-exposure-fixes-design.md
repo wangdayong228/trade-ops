@@ -169,7 +169,7 @@ Bitget 官方现货下单文档写明：限价单的 `size` 是基础币数量�
 
 1. 能从异常消息中取出完整的交易所 JSON 响应。CCXT 的消息格式为 `<交易所 ID> <响应正文>`；不读取共享的 `last_http_response`，避免并发请求串用证据。
 2. 错误码在下方白名单内。
-3. OKX 还要求 `data` 恰有一项、`clOrdId` 等于本次 client order ID，且 `ordId` 为空，并以 `sCode` 判定。Bitget 的错误响应不带 clientOid，只能以本次调用抛出的异常关联。
+3. OKX 还要求 `data` 恰有一项、`clOrdId` 等于本次 client order ID，且 `ordId` 为空，并以 `sCode` 判定。Bitget 的错误响应不带 clientOid，只能以本次调用抛出的异常关联，并要求 `data` 为空。
 
 | 交易所 | 白名单 |
 | --- | --- |
@@ -207,16 +207,16 @@ Bitget 官方现货下单文档写明：限价单的 `size` 是基础币数量�
 
 | 位置 | 改动 |
 | --- | --- |
-| `src/domain/types.ts`、`src/logging/trade-events.ts` | FOK 类型；拒单事件 |
-| `src/strategy/hedge-coordinator.ts` | `marketRequest` 生成新首单；`submitNew` 区分拒单原因 |
-| `src/exchanges/ccxt-exchange-gateway.ts`、`exchange-gateway.ts`、`profiles/*` | 保护价准备、FOK 提交、拒单判定 |
+| `src/domain/types.ts`、`src/logging/trade-events.ts` | FOK 类型；拒单事件（已完成） |
+| `src/strategy/hedge-coordinator.ts` | `marketRequest` 生成新首单；`submitNew` 区分拒单原因（已完成） |
+| `src/exchanges/ccxt-exchange-gateway.ts`、`exchange-gateway.ts`、`profiles/*` | 保护价准备、FOK 提交；拒单判定（已完成） |
 | `src/config/`（新增保护幅度配置模块）、`src/config/exchange-environment.ts`（模拟盘变量白名单）、`src/main.ts`、`.env.example`、`.env.demo.example` | 读取、校验、注入和说明保护幅度 |
 | `src/strategy/preflight-service.ts` | Bitget 现货资金检查 |
 | `src/strategy/hedge-reconciliation.ts` | 删除整数张条件（已完成） |
 | `src/strategy/hedge-loop-evidence.ts`、`src/storage/sqlite-strategy-repository.ts`、`public/app.js` | `SPOT_MARKET` 同时接受新旧两种合法形式，并校验互斥 |
-| `src/http/server.ts`、`public/hedges.js` | 展示 FOK 限价；旧预算展示保留 |
+| `src/http/server.ts`、`public/hedges.js` | 展示 FOK 限价；旧预算展示保留。“确认未提交”改为“确认交易所未创建订单”（已完成） |
 | `src/demo-test/accounting.ts` | 按新请求核对提交数量和价格 |
-| `tests/support/fake-exchange-gateway.ts` | `quantizePrice` 默认按 `priceStep` 取整；支持模拟交易所拒单 |
+| `tests/support/fake-exchange-gateway.ts` | `quantizePrice` 默认按 `priceStep` 取整。拒单改用真实 CCXT 适配器加模拟 HTTP 响应测试，见 `tests/support/offline-ccxt-exchange.ts` |
 | `README.md` | 保护幅度配置、下单方式、资金要求、零成交行为和新事件 |
 
 ## 8. 验收矩阵
@@ -254,7 +254,7 @@ Bitget 官方现货下单文档写明：限价单的 `size` 是基础币数量�
 | 缺陷 | 决定 | 来源 | 状态 |
 | --- | --- | --- | --- |
 | B | 取消整数张要求，按交易所真实步长判断 | 用户同意，2026-12-24 | 已实现 |
-| C | 按第 6 节白名单识别拒单，其余保持不确定 | 建议 | 待用户同意 |
+| C | 按第 6 节白名单识别拒单，其余保持不确定；单边被拒不自动补单 | 用户同意，2026-12-24 | 已实现 |
 | A | Bitget 现货首单改为 FOK 限价，接受第 4.5 节的零成交行为 | 建议 | 待用户同意 |
 | A | 保护幅度由环境变量配置，默认 0.5%，范围 0% 到 5%。默认值和上限没有真实盘口数据支撑，可在模拟盘后调整 | 建议；用户 2026-12-24 询问是否可配置后，由代码常量改为此方案 | 待用户同意 |
 

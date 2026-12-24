@@ -72,13 +72,23 @@ export interface ExchangeGateway {
 
 export type NoOrderSubmittedReason =
   | 'UNCLASSIFIED'
-  | 'UNTRADABLE_REQUEST';
+  | 'UNTRADABLE_REQUEST'
+  | 'EXCHANGE_REJECTED';
 
+/**
+ * Proves that the exchange holds no order for this request: either nothing was
+ * sent, or the exchange answered with a definite rejection (EXCHANGE_REJECTED).
+ */
 export class NoOrderSubmittedError extends Error {
   readonly code = 'NO_ORDER_SUBMITTED';
 
   constructor(readonly reason: NoOrderSubmittedReason = 'UNCLASSIFIED', options?: ErrorOptions) {
-    super('order was not submitted', options);
+    super(
+      reason === 'EXCHANGE_REJECTED'
+        ? 'order was rejected by the exchange'
+        : 'order was not submitted',
+      options
+    );
     this.name = 'NoOrderSubmittedError';
   }
 }

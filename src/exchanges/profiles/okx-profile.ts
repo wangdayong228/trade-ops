@@ -15,10 +15,24 @@ import {
   accountFieldEvidence,
   accountSettingsEvidence,
   buildCreateOrderParams,
+  exchangeErrorResponse,
   ownDataArray,
   ownDataProperty,
   type ExchangeProfile
 } from '../exchange-profile.js';
+
+// Codes whose documented meaning proves that this order was not created.
+// Duplicate client IDs, timeouts, rate limits and system errors stay uncertain.
+const DEFINITE_REJECTION_CODES: ReadonlySet<unknown> = new Set([
+  '51005', // above maximum order amount
+  '51006', // price out of limit
+  '51008', // insufficient balance or margin
+  '51020', // below minimum order amount
+  '51121', // not a multiple of the lot size
+  '51131', // insufficient balance
+  '51137', // above the highest buy price
+  '51138' // below the lowest sell price
+]);
 
 function safeLeverageActual(value: unknown): SafeDiagnosticValue {
   if (typeof value === 'number') {
@@ -321,6 +335,15 @@ export class OkxProfile implements ExchangeProfile {
     formattedPrice: string | undefined
   ): Promise<string | undefined> {
     return formattedPrice;
+  }
+
+  isDefiniteOrderRejection(error: unknown, request: OrderRequest): boolean {
+    const results = ownDataArray(exchangeErrorResponse(this.exchangeId, error)?.data);
+    if (results?.length !== 1) return false;
+    const [result] = results;
+    return ownDataProperty(result, 'clOrdId').value === request.clientOrderId
+      && ownDataProperty(result, 'ordId').value === ''
+      && DEFINITE_REJECTION_CODES.has(ownDataProperty(result, 'sCode').value);
   }
 
   clientOrderLookupParams(

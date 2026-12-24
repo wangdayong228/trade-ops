@@ -11,6 +11,10 @@ export const SYSTEM_RISK_CLOCK:RiskClock={wallMs:Date.now,monoMs:()=>performance
 })};
 const readContext=new AsyncLocalStorage<ReadContext>();
 export function withCcxtReadContext<T>(context:ReadContext,operation:()=>Promise<T>):Promise<T>{return readContext.run(context,operation);}
+export interface CcxtHttpExchange {readonly method:string;readonly path:string;readonly query:string;readonly requestBody:string|null;sent:boolean;status:number|null;responseBody:string|null}
+const httpCapture=new AsyncLocalStorage<CcxtHttpExchange[]>();
+/** Collects the HTTP exchanges of one operation, isolated from concurrent ones. Headers are never captured: they carry credentials. */
+export function captureCcxtHttp<T>(exchanges:CcxtHttpExchange[],operation:()=>Promise<T>):Promise<T>{return httpCapture.run(exchanges,operation);}
 export const CCXT_SHARED_BUDGETS:Readonly<Record<string,{limit:number;windowMs:number}>>={
  'bitget:/api/v2/mix/position/all-position':{limit:5,windowMs:1000},
  'bitget:/api/v2/mix/position/adlRank':{limit:5,windowMs:1000},
@@ -92,7 +96,10 @@ export function controlledCcxtFetch(options:{environment?:ExchangeEnvironment;ex
   for(const signal of signals){if(signal.aborted)abort();else signal.addEventListener('abort',abort,{once:true});}
   const timerStop=new AbortController();
   const timer=deadline===undefined?null:clock.sleep(Math.max(0,deadline-clock.monoMs()),timerStop.signal).then(()=>{controller.abort(new Error(`CCXT 请求整体截止失败：deadline=${deadline}ms，当前单调时间 ${clock.monoMs()}ms`));},()=>{});
-  const identity:RequestIdentity={exchangeId:options.exchangeId,accountAlias:options.accountAlias,owner:options.owner,endpoint:new URL(input instanceof Request ? input.url : String(input)).pathname};
+  const url=new URL(input instanceof Request ? input.url : String(input));
+  const identity:RequestIdentity={exchangeId:options.exchangeId,accountAlias:options.accountAlias,owner:options.owner,endpoint:url.pathname};
+  const exchange:CcxtHttpExchange={method:(init?.method??request?.method??'GET').toUpperCase(),path:url.pathname,query:url.search.slice(1),requestBody:typeof init?.body==='string'?init.body:null,sent:false,status:null,responseBody:null};
+  httpCapture.getStore()?.push(exchange);
   let release:(()=>void)|undefined;
   const check=()=>{if(deadline!==undefined&&clock.monoMs()>=deadline)controller.abort(new Error(`CCXT 请求整体截止已到达：${identity.endpoint}`));controller.signal.throwIfAborted();};
   const validateRequest=()=>{
@@ -104,9 +111,11 @@ export function controlledCcxtFetch(options:{environment?:ExchangeEnvironment;ex
    check();validateRequest();
    release=await control.acquire(identity,controller.signal);check();
    validateRequest();
+   exchange.sent=true;
    const response=await transport(input,{...init,redirect:'error',signal:controller.signal});
+   exchange.status=response.status;
    if(response.status===429)control.rateLimited(identity,response.headers.get('retry-after'));
-   const body=await response.text();check();
+   const body=await response.text();exchange.responseBody=body;check();
    if(response.status!==429){try{const parsed=JSON.parse(body) as {code?:unknown};if(options.exchangeId==='okx'&&parsed.code==='50011')control.rateLimited(identity,response.headers.get('retry-after'));}catch{/* CCXT retains responsibility for response parsing and protocol errors. */}}
    return new Response([204,205,304].includes(response.status)?null:body,{status:response.status,statusText:response.statusText,headers:response.headers});
   }finally{

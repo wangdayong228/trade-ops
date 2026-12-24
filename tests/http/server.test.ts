@@ -3281,7 +3281,7 @@ test('status and operator UI preserve a budgeted over-target fill and definite z
   assert.equal(browser.element('effective-quantity').textContent, '1');
   assert.equal(browser.element('spot-actual-fill').textContent, '1.2');
   assert.match(browser.element('spot-order-ids').children[0]?.textContent ?? '', /目标基础币 1.*预算 600 USDT.*基础币剩余量 未知/u);
-  assert.match(browser.element('contract-order-ids').children[0]?.textContent ?? '', /确认未提交/u);
+  assert.match(browser.element('contract-order-ids').children[0]?.textContent ?? '', /确认交易所未创建订单/u);
   assert.equal(f.getConfirmationCount(), 0);
   assert.equal(f.getExecutionCount(), 0);
 });

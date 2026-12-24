@@ -649,3 +649,26 @@ test('diagnostic values distinguish primitives without executing hostile objects
     /object|proxy|unreadable|对象|不可读|不可检查/iu
   );
 });
+
+test('keeps exchange response bodies intact except for configured credential values', async () => {
+  const { redactEvidenceText } = await loadEvidenceModule();
+  const body = '{"code":"43012","msg":"Insufficient balance, sign: BTCUSDT; token=USDT","auth":"none","data":null}';
+  for (const text of [`bitget ${body}`, `InsufficientFunds: okx ${body}\n    at createOrder (file.js:1:1)`]) {
+    assert.equal(redactEvidenceText(text), text);
+    assert.equal(redactEvidenceText(redactEvidenceText(text)), text);
+  }
+  assert.equal(
+    redactEvidenceText('okx {"msg":"echo configured-key sign: BTCUSDT"}', ['configured-key']),
+    'okx {"msg":"echo [Redacted] sign: BTCUSDT"}'
+  );
+});
+
+test('still guesses credentials outside a complete exchange response body', async () => {
+  const { redactEvidenceText } = await loadEvidenceModule();
+  assert.equal(
+    redactEvidenceText('secret=before okx {"msg":"sign: BTCUSDT"} token=after'),
+    'secret=[Redacted] okx {"msg":"sign: BTCUSDT"} token=[Redacted]'
+  );
+  assert.doesNotMatch(redactEvidenceText('okx {"msg":"x", sign: truncated-value'), /truncated-value/u);
+  assert.doesNotMatch(redactEvidenceText('other {"token":"other-value"}'), /other-value/u);
+});

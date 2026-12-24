@@ -1,4 +1,5 @@
 import { isProxy } from 'node:util/types';
+import { ExchangeError } from 'ccxt';
 import type {
   AccountSettings,
   OrderRequest
@@ -80,6 +81,28 @@ export function accountSettingsEvidence(
   });
 }
 
+/**
+ * Reads the response body that CCXT handleErrors embeds as `<exchange id> <body>`.
+ * The adapter's last_http_response is shared by concurrent requests, so it is
+ * never used as evidence for a single order.
+ */
+export function exchangeErrorResponse(
+  exchangeId: string,
+  error: unknown
+): Readonly<Record<string, unknown>> | null {
+  if (!(error instanceof ExchangeError)) return null;
+  const prefix = `${exchangeId} `;
+  if (!error.message.startsWith(prefix)) return null;
+  try {
+    const body: unknown = JSON.parse(error.message.slice(prefix.length));
+    return typeof body === 'object' && body !== null && !Array.isArray(body)
+      ? body as Record<string, unknown>
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 export interface ExchangeProfile {
   readonly exchangeId: 'bitget' | 'okx';
   balanceParams(kind: 'spot' | 'swap'): Record<string, unknown>;
@@ -90,6 +113,11 @@ export interface ExchangeProfile {
     exchangeSymbol: string,
     formattedPrice: string | undefined
   ): Promise<string | undefined>;
+  /**
+   * Whether a createOrder failure proves that the exchange did not create this
+   * order. Anything not positively recognized must return false.
+   */
+  isDefiniteOrderRejection(error: unknown, request: OrderRequest): boolean;
   clientOrderLookupParams(
     clientOrderId: string
   ): Record<string, unknown>;

@@ -170,6 +170,17 @@ Bitget 现货与经典 USDT-FUTURES 合约账户分别检查资金；余额读�
 
 `FAILED` / `HEDGE_INCOMPLETE` 带 `failureCode`（如 `ORDER_SUBMISSION_FAILED`、`NO_FILL`、`HEDGE_ORDER_CANCELED`）。`PREFLIGHT_INVALIDATED` 使用独立的 `preflightFailure` 完整错误详情；它没有订单，也不表示执行阶段失败。结合 stdout 中的交易事件与请求 ID 诊断。
 
+交易所以可识别的错误码明确拒单（例如余额不足、数量或价格超限）时，服务记录 `order_rejected_by_exchange`，按 client order ID 确认查不到订单后写入终态，不会重发：
+
+| 被拒的订单 | 结果 |
+| --- | --- |
+| 首单，且没有任何成交 | `FAILED / ORDER_SUBMISSION_FAILED` |
+| `CONCURRENT` 的一腿，另一腿已成交 | `HEDGE_INCOMPLETE / INCONSISTENT_ORDER_STATE`。**不会自动补单**，已成交的一腿是单边敞口，须人工处理 |
+| `CONCURRENT` 的一腿，另一腿尚未终结 | 保持 `EXECUTING`，等另一腿有结果 |
+| GTC 补单 | `HEDGE_INCOMPLETE / ORDER_SUBMISSION_FAILED`，须人工处理 |
+
+超时、限频、系统异常、重复 client order ID 和未识别的错误码仍按“提交结果不确定”处理，任务保持 `EXECUTING` 并继续查询原订单。若长时间不变，请在交易所核对该 client order ID。
+
 ## 重启后加载已有对冲任务
 
 监控器启动后会立即读取同一 SQLite。操作步骤：
@@ -300,7 +311,7 @@ stdout 中，每个完成的 HTTP 请求只记录一条 `request completed`。�
 
 预检失败不会向 SQLite 写入对冲任务。同步请求失败不会再另写 `unhandled_http_request_failure`。确认返回 `202` 后，该 HTTP 请求的完成日志已经结束；之后的后台执行属于独立边界，异步失败仍记录 `background_confirmation_failed`，应结合界面持久化状态、失败码与订单生命周期事件诊断。
 
-stdout 为逐行 Pino JSON。与订单生命周期相关的事件名包括：`order_planned`、`order_submit_started`、`order_submit_succeeded`、`order_submit_uncertain`、`order_rejected_before_submit`、`order_status_changed`、`order_terminal`。
+stdout 为逐行 Pino JSON。与订单生命周期相关的事件名包括：`order_planned`、`order_submit_started`、`order_submit_succeeded`、`order_submit_uncertain`、`order_rejected_before_submit`、`order_rejected_by_exchange`、`order_status_changed`、`order_terminal`。
 
 ## 界面不可用时的诊断备选
 

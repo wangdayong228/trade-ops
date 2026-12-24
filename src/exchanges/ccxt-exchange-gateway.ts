@@ -1,6 +1,10 @@
 import { readRuntimeIdentity } from '../config/exchange-environment.js';
 import { configureCcxtEnvironment } from './ccxt-environment.js';
-import { controlledCcxtFetch } from './ccxt-request-control.js';
+import {
+  captureCcxtHttp,
+  controlledCcxtFetch,
+  type CcxtHttpExchange
+} from './ccxt-request-control.js';
 import { diagnosticValue } from '../errors/error-evidence.js';
 import { isProxy } from 'node:util/types';
 import { Decimal } from 'decimal.js';
@@ -200,6 +204,36 @@ class UntradableOrderRequestError extends Error {
   constructor(check: string) {
     super(check);
   }
+}
+
+/**
+ * Adds the HTTP request and response of an order submission to its failure. The
+ * original error stays the cause; without any HTTP exchange it is returned as is.
+ */
+function orderRequestFailure(
+  exchangeId: SupportedExchangeId,
+  error: unknown,
+  exchanges: readonly CcxtHttpExchange[]
+): unknown {
+  if (exchanges.length === 0) return error;
+  const originalMessage = error instanceof Error ? error.message : '';
+  const details = exchanges.map((http) => {
+    const outcome = http.status !== null
+      ? `HTTP ${http.status}`
+      : http.sent ? 'no HTTP response' : 'request not sent';
+    const response = http.responseBody === null
+      || originalMessage.includes(http.responseBody)
+      ? ''
+      : `; response: ${exchangeId} ${http.responseBody}`;
+    return `${http.method} ${http.path} query=${http.query || 'none'}: ${outcome}`
+      + `; request body: ${http.requestBody ?? 'none'}${response}`;
+  });
+  const failure = new Error(
+    `${exchangeId} order request failed: ${details.join(' | ')}`,
+    { cause: error }
+  );
+  if (error instanceof Error) failure.name = error.name;
+  return failure;
 }
 
 function supportedExchangeId(exchangeId: string): SupportedExchangeId {
@@ -1443,6 +1477,23 @@ export class CcxtExchangeGateway implements ExchangeGateway {
         { cause: error }
       );
     }
+    const exchanges: CcxtHttpExchange[] = [];
+    try {
+      return await captureCcxtHttp(
+        exchanges,
+        () => this.submitPrepared(request, prepared)
+      );
+    } catch (error) {
+      const failure = orderRequestFailure(this.exchangeId, error, exchanges);
+      if (!this.profile.isDefiniteOrderRejection(error, request)) throw failure;
+      throw new NoOrderSubmittedError('EXCHANGE_REJECTED', { cause: failure });
+    }
+  }
+
+  private async submitPrepared(
+    request: OrderRequest,
+    prepared: PreparedCcxtOrder
+  ): Promise<OrderSubmissionReceipt> {
     const order = await this.exchange.createOrder(
       prepared.market.symbol,
       request.type,

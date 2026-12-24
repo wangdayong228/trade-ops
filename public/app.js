@@ -1574,7 +1574,7 @@ function renderOrderIds(id, orders) {
       }
     }
     if (order.submissionDisposition === 'DEFINITELY_NOT_SUBMITTED') {
-      item.textContent += ' · 确认未提交';
+      item.textContent += ' · 确认交易所未创建订单';
     }
     return item;
   });

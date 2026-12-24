@@ -23,6 +23,7 @@ export type OrderLifecycleEventName =
   | 'order_submit_succeeded'
   | 'order_submit_uncertain'
   | 'order_rejected_before_submit'
+  | 'order_rejected_by_exchange'
   | 'order_status_changed'
   | 'order_terminal';
 

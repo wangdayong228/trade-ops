@@ -59,7 +59,7 @@ const notificationStatus = {
 };
 const progressLabels = {
   SUBMITTING: '提交中',
-  NOT_SUBMITTED: '确定未提交',
+  NOT_SUBMITTED: '确认交易所未创建订单',
   PLANNED: '已规划，尚无提交回执',
   ACCEPTED: '提交已受理，待查回',
   UNCERTAIN: '提交结果不确定，继续查回原单',

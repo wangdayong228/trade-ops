@@ -11,9 +11,25 @@ import {
   accountFieldEvidence,
   accountSettingsEvidence,
   buildCreateOrderParams,
+  exchangeErrorResponse,
   ownDataProperty,
   type ExchangeProfile
 } from '../exchange-profile.js';
+
+// Codes whose documented meaning proves that this order was not created.
+// Duplicate client IDs, timeouts, rate limits and system errors stay uncertain.
+const DEFINITE_REJECTION_CODES: ReadonlySet<unknown> = new Set([
+  '40754', // insufficient balance
+  '40762', // order amount exceeds the available size or balance
+  '43006', // below minimum quantity
+  '43007', // above maximum quantity
+  '43009', // price out of limit
+  '43010', // below minimum amount
+  '43012', // insufficient balance
+  '45110', // below minimum amount
+  '45111', // below minimum quantity
+  '45112' // above maximum quantity
+]);
 
 function finitePositive(value: unknown): string | null {
   if (
@@ -113,6 +129,14 @@ export class BitgetProfile implements ExchangeProfile {
       );
     }
     return formatted;
+  }
+
+  isDefiniteOrderRejection(error: unknown, _request: OrderRequest): boolean {
+    // Bitget rejections carry no clientOid; the thrown error is the only link.
+    const response = exchangeErrorResponse(this.exchangeId, error);
+    return response !== null
+      && DEFINITE_REJECTION_CODES.has(response.code)
+      && (response.data === null || response.data === undefined);
   }
 
   clientOrderLookupParams(
