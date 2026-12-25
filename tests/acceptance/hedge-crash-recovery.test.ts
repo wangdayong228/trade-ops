@@ -39,7 +39,7 @@ function childHarness(path:string,checkpoint:CrashCheckpoint,phase:'crash'|'reco
     let value:unknown;
     if(message.method==='create'){
      value=ledger.create(message.exchangeId,message.request);
-     if(checkpoint==='child-hedged'&&phase==='crash'&&message.request.type==='limit'){
+     if(checkpoint==='child-hedged'&&phase==='crash'&&message.request.timeInForce==='GTC'){
       const snapshot=ledger.find(message.exchangeId,message.request.clientOrderId)!;
       ledger.updateSnapshot({...snapshot,filledBaseQuantity:'0.4',remainingBaseQuantity:'0',status:'closed'} as OrderSnapshot);
      }
@@ -111,7 +111,7 @@ for(const checkpoint of ['authorized','planned','remote-accepted','gtc-partial',
  assert.ok(beforeIds.every(id=>localIds(recovered.snapshot).includes(id)));
  const originalIds=localIds(recovered.snapshot);
  assert.ok(second.queries.every(q=>q.method==='find'?originalIds.includes(q.id):ledger.snapshots().some(s=>s.exchangeOrderId===q.id)));
- const gtc=ledger.snapshots().find(s=>s.type==='limit')!;
+ const gtc=ledger.snapshots().find(s=>s.kind==='swap'&&s.type==='limit')!;
  assert.equal(gtc.requestedBaseQuantity,'0.4');
  const quantities=(snapshot:HedgeLoopSnapshot,kind:'spot'|'swap')=>snapshot.batches[0]!.orders.filter(o=>o.request.kind===kind).reduce((sum,o)=>sum.plus(o.snapshot!.filledBaseQuantity),new Decimal(0)).toFixed();
  if(checkpoint!=='child-hedged'){

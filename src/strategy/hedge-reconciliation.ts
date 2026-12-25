@@ -1153,8 +1153,6 @@ export class HedgeReconciliation implements ReconciliationRunner {
         amounts.preGtcResidual,
         baseStep
       );
-      const wholeContracts = target.kind === 'spot'
-        || exactModuloIsZero(amounts.preGtcResidual, rules.contractSize);
       const withinBaseRange = amounts.preGtcResidual.gte(
         rules.minBaseAmount
       ) && (
@@ -1170,7 +1168,6 @@ export class HedgeReconciliation implements ReconciliationRunner {
         || notional.lte(rules.maxQuoteNotional)
       );
       tradable = stepAligned
-        && wholeContracts
         && withinBaseRange
         && withinNotionalRange;
     } catch (error) {

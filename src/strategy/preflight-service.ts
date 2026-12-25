@@ -1,5 +1,7 @@
 import { Decimal } from 'decimal.js';
+import { DEFAULT_BITGET_SPOT_PROTECTION_PERCENT } from '../config/spot-protection-config.js';
 import { decimal } from '../domain/decimal.js';
+import { spotProtectionMultiplier } from '../domain/protected-spot-order.js';
 import type { ErrorEvidence } from '../errors/error-evidence.js';
 import {
   QuantityNormalizationError,
@@ -27,7 +29,8 @@ import type {
   LoadedMarketSnapshot,
   MarketIdentity,
   MarketNotionalRules,
-  MarketQuantityRules
+  MarketQuantityRules,
+  ReferencePrices
 } from '../exchanges/exchange-gateway.js';
 import type { ExchangeRegistry } from '../exchanges/exchange-registry.js';
 
@@ -624,15 +627,15 @@ function effectiveQuantity(
   }
 }
 
-async function readPrice(
+async function readPrices(
   snapshot: LoadedMarketSnapshot,
   exchangeId: string,
   symbol: string,
   kind: MarketKind
-): Promise<Decimal> {
-  let value: string;
+): Promise<{ last: Decimal; buy: Decimal }> {
+  let prices: ReferencePrices;
   try {
-    value = await snapshot.fetchLastPrice();
+    prices = await snapshot.fetchReferencePrices();
   } catch (error) {
     const known = trustedFailure(error);
     if (known !== undefined) {
@@ -646,16 +649,19 @@ async function readPrice(
       { cause: error }
     );
   }
-  const parsed = parsedDecimal(value);
-  if (parsed === undefined || parsed.lte(0)) {
-    throw failure(
-      'PRICE_INVALID',
-      marketSubject(exchangeId, symbol, kind, 'price'),
-      'finite decimal greater than zero',
-      decimalActual(value)
-    );
-  }
-  return parsed;
+  const positive = (value: string): Decimal => {
+    const parsed = parsedDecimal(value);
+    if (parsed === undefined || parsed.lte(0)) {
+      throw failure(
+        'PRICE_INVALID',
+        marketSubject(exchangeId, symbol, kind, 'price'),
+        'finite decimal greater than zero',
+        decimalActual(value)
+      );
+    }
+    return parsed;
+  };
+  return { last: positive(prices.last), buy: positive(prices.buy) };
 }
 
 function readNotionalRules(
@@ -880,7 +886,8 @@ function completeMarket(
 export class PreflightService {
   constructor(
     private readonly registry: ExchangeRegistry,
-    private readonly clock: () => Date = () => new Date()
+    private readonly clock: () => Date = () => new Date(),
+    private readonly bitgetSpotProtectionPercent: string = DEFAULT_BITGET_SPOT_PROTECTION_PERCENT
   ) {}
 
   async run(
@@ -973,7 +980,7 @@ export class PreflightService {
     );
     const quantity = decimal(effectiveBaseQuantity);
 
-    const spotReferencePrice = await readPrice(
+    const { last: spotReferencePrice, buy: spotBuyPrice } = await readPrices(
       spotSnapshot,
       request.spotExchangeId,
       request.symbol,
@@ -994,7 +1001,7 @@ export class PreflightService {
       'spot'
     );
 
-    const contractReferencePrice = await readPrice(
+    const { last: contractReferencePrice } = await readPrices(
       contractSnapshot,
       request.contractExchangeId,
       request.symbol,
@@ -1021,9 +1028,16 @@ export class PreflightService {
       request.symbol,
       'spot'
     );
+    // A protected Bitget buy can lock funds up to its highest acceptable price.
+    // CONTRACT_FIRST has no such order: its spot leg is a GTC hedge.
     assertSufficientBalance(
       spotFreeUsdt,
-      spotQuoteNotional,
+      request.spotExchangeId === 'bitget' && request.mode !== 'CONTRACT_FIRST'
+        ? exactProduct(
+            exactProduct(quantity, spotBuyPrice),
+            decimal(spotProtectionMultiplier(this.bitgetSpotProtectionPercent))
+          )
+        : spotQuoteNotional,
       request.spotExchangeId,
       request.symbol
     );

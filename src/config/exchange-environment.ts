@@ -51,6 +51,7 @@ function canonicalPath(path: string, depth = 0): string {
 const DEMO_FIELDS = [
   'TRADING_ENVIRONMENT', 'TRADING_DATABASE_PATH', 'PORT', 'HOST', 'TRADING_EXCHANGES',
   'TRADING_POSITION_RISK_ENABLED', 'TRADING_POSITION_RISK_CONFIG_PATH',
+  'TRADING_BITGET_SPOT_PROTECTION_PERCENT',
   ...['BITGET', 'OKX'].flatMap(id => ['API_KEY', 'SECRET', 'PASSWORD', 'ACCOUNT_ALIAS'].map(field => `TRADING_DEMO_${id}_${field}`))
 ] as const;
 

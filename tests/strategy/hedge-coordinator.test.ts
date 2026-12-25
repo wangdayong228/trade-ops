@@ -18,7 +18,7 @@ import type {
   StrategyState
 } from '../../src/domain/types.js';
 import { ExchangeRegistry } from '../../src/exchanges/exchange-registry.js';
-import { NoOrderSubmittedError } from '../../src/exchanges/exchange-gateway.js';
+import { NoOrderSubmittedError, type NoOrderSubmittedReason } from '../../src/exchanges/exchange-gateway.js';
 import type {
   OperationalFields,
   OperationalLog
@@ -307,7 +307,7 @@ class ReasonedPreSubmissionGateway extends TrackingGateway {
   constructor(
     exchangeId: string,
     private readonly rejectedType: OrderRequest['type'],
-    private readonly reason: 'UNCLASSIFIED' | 'UNTRADABLE_REQUEST'
+    private readonly reason: NoOrderSubmittedReason
   ) {
     super(exchangeId);
   }
@@ -974,7 +974,7 @@ test('waits for both submissions and retains the operation lock after one reject
 interface NoSubmitCase {
   readonly name: string;
   readonly authorization: 'market' | 'gtc';
-  readonly reason: 'UNCLASSIFIED' | 'UNTRADABLE_REQUEST';
+  readonly reason: NoOrderSubmittedReason;
   readonly expectedFailureCode: OrderSubmissionFailureCode;
 }
 
@@ -1002,6 +1002,18 @@ const NO_SUBMIT_CASES: readonly NoSubmitCase[] = [
     authorization: 'gtc',
     reason: 'UNTRADABLE_REQUEST',
     expectedFailureCode: 'HEDGE_RESIDUAL_NOT_TRADABLE'
+  },
+  {
+    name: 'exchange-rejected initial market order',
+    authorization: 'market',
+    reason: 'EXCHANGE_REJECTED',
+    expectedFailureCode: 'ORDER_SUBMISSION_FAILED'
+  },
+  {
+    name: 'exchange-rejected residual GTC',
+    authorization: 'gtc',
+    reason: 'EXCHANGE_REJECTED',
+    expectedFailureCode: 'ORDER_SUBMISSION_FAILED'
   }
 ];
 

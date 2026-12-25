@@ -30,8 +30,8 @@ const steps = {
   RECOVERING: '恢复核实中'
 };
 const roles = {
-  SPOT_MARKET: '现货市价',
-  CONTRACT_MARKET: '合约市价',
+  SPOT_MARKET: '现货首单',
+  CONTRACT_MARKET: '合约首单',
   SPOT_HEDGE_GTC: '现货 GTC',
   CONTRACT_HEDGE_GTC: '合约 GTC'
 };
@@ -59,7 +59,7 @@ const notificationStatus = {
 };
 const progressLabels = {
   SUBMITTING: '提交中',
-  NOT_SUBMITTED: '确定未提交',
+  NOT_SUBMITTED: '确认交易所未创建订单',
   PLANNED: '已规划，尚无提交回执',
   ACCEPTED: '提交已受理，待查回',
   UNCERTAIN: '提交结果不确定，继续查回原单',
@@ -499,7 +499,7 @@ function orderCard(o, unit) {
     node('h4', `${roles[o.role]} · ${state}`),
     node(
       'p',
-      `基础币目标 ${o.request.baseQuantity}${o.request.quoteBudget === undefined ? '' : `；USDT 预算 ${o.request.quoteBudget}`}`
+      `基础币目标 ${o.request.baseQuantity}${o.request.quoteBudget === undefined ? '' : `；USDT 预算 ${o.request.quoteBudget}`}${o.request.price === undefined ? '' : `；${o.request.timeInForce} 限价 ${o.request.price} USDT`}`
     )
   );
   if (snap) {

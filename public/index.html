@@ -75,9 +75,9 @@
               </div>
               <label class="wide">执行模式<select id="mode" name="mode" required>
                 <option value="" selected disabled>请选择执行模式</option>
-                <option value="CONCURRENT">并发：两边同时市价下单</option>
-                <option value="CONTRACT_FIRST">合约优先：合约市价后挂现货 GTC</option>
-                <option value="SPOT_FIRST">现货优先：现货市价后挂合约 GTC</option>
+                <option value="CONCURRENT">并发：两边同时下首单</option>
+                <option value="CONTRACT_FIRST">合约优先：合约首单成交后挂现货 GTC</option>
+                <option value="SPOT_FIRST">现货优先：现货首单成交后挂合约 GTC</option>
               </select></label>
             </div>
             <div class="form-footer"><button id="preflight-button" type="submit"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>预检</button><p>数量以基础币计，不是 USDT 金额。</p></div>

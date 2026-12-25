@@ -1,6 +1,10 @@
 import { readRuntimeIdentity } from '../config/exchange-environment.js';
 import { configureCcxtEnvironment } from './ccxt-environment.js';
-import { controlledCcxtFetch } from './ccxt-request-control.js';
+import {
+  captureCcxtHttp,
+  controlledCcxtFetch,
+  type CcxtHttpExchange
+} from './ccxt-request-control.js';
 import { diagnosticValue } from '../errors/error-evidence.js';
 import { isProxy } from 'node:util/types';
 import { Decimal } from 'decimal.js';
@@ -13,7 +17,9 @@ import {
 import {
   loadExchangeCredentials
 } from '../config/exchange-credentials.js';
+import { bitgetSpotProtectionPercent } from '../config/spot-protection-config.js';
 import { decimal } from '../domain/decimal.js';
+import { protectedSpotPrice } from '../domain/protected-spot-order.js';
 import type {
   AccountSettings,
   MarketKind,
@@ -117,7 +123,6 @@ export interface CcxtExchangeLike {
   loadMarkets(reload?: boolean): Promise<Record<string, CcxtMarket>>;
   amountToPrecision(symbol: string, amount: number): string;
   priceToPrecision(symbol: string, price: number): string;
-  costToPrecision?(symbol: string, cost: number): string;
   fetchBalance(
     params?: Record<string, unknown>
   ): Promise<Record<string, unknown>>;
@@ -200,6 +205,36 @@ class UntradableOrderRequestError extends Error {
   constructor(check: string) {
     super(check);
   }
+}
+
+/**
+ * Adds the HTTP request and response of an order submission to its failure. The
+ * original error stays the cause; without any HTTP exchange it is returned as is.
+ */
+function orderRequestFailure(
+  exchangeId: SupportedExchangeId,
+  error: unknown,
+  exchanges: readonly CcxtHttpExchange[]
+): unknown {
+  if (exchanges.length === 0) return error;
+  const originalMessage = error instanceof Error ? error.message : '';
+  const details = exchanges.map((http) => {
+    const outcome = http.status !== null
+      ? `HTTP ${http.status}`
+      : http.sent ? 'no HTTP response' : 'request not sent';
+    const response = http.responseBody === null
+      || originalMessage.includes(http.responseBody)
+      ? ''
+      : `; response: ${exchangeId} ${http.responseBody}`;
+    return `${http.method} ${http.path} query=${http.query || 'none'}: ${outcome}`
+      + `; request body: ${http.requestBody ?? 'none'}${response}`;
+  });
+  const failure = new Error(
+    `${exchangeId} order request failed: ${details.join(' | ')}`,
+    { cause: error }
+  );
+  if (error instanceof Error) failure.name = error.name;
+  return failure;
 }
 
 function supportedExchangeId(exchangeId: string): SupportedExchangeId {
@@ -772,6 +807,13 @@ function positiveTickerValue(value: unknown): string | undefined {
   }
 }
 
+/** Shared by preflight and order preparation so both price the same buy. */
+function buyReferencePrice(
+  ticker: Readonly<{ ask?: unknown; last?: unknown }>
+): string | undefined {
+  return positiveTickerValue(ticker.ask) ?? positiveTickerValue(ticker.last);
+}
+
 function baseToCcxtAmount(
   baseQuantity: string,
   contractSize: string
@@ -806,6 +848,7 @@ export class CcxtExchangeGateway implements ExchangeGateway {
   readonly exchangeId: SupportedExchangeId;
   private readonly exchange: CcxtExchangeLike;
   private readonly profile: ExchangeProfile;
+  private readonly spotProtectionPercent: string;
 
   constructor(
     exchangeId: string,
@@ -821,6 +864,7 @@ export class CcxtExchangeGateway implements ExchangeGateway {
       );
     }
     this.profile = profileFor(this.exchangeId);
+    this.spotProtectionPercent = bitgetSpotProtectionPercent(env);
   }
 
   private async captureMarket(
@@ -1271,7 +1315,7 @@ export class CcxtExchangeGateway implements ExchangeGateway {
         captured.exchangeSymbol,
         captured.identity.marketId
       ),
-      fetchLastPrice: async () => {
+      fetchReferencePrices: async () => {
         const ticker = await this.exchange.fetchTicker(captured.exchangeSymbol);
         const value = ticker.last;
         if (value === undefined || value === null || String(value).trim() === '') {
@@ -1286,7 +1330,8 @@ export class CcxtExchangeGateway implements ExchangeGateway {
           );
         }
         try {
-          return decimalString(value, 'ticker reference price');
+          const last = decimalString(value, 'ticker reference price');
+          return { last, buy: buyReferencePrice(ticker) ?? last };
         } catch {
           throw marketError(
             'PRICE_INVALID',
@@ -1397,38 +1442,38 @@ export class CcxtExchangeGateway implements ExchangeGateway {
     return decimalString(ticker.last, 'last price');
   }
 
-  private isQuoteBuy(request: Pick<OrderRequest, 'kind' | 'type' | 'side'>): boolean {
+  /** Bitget sizes spot market buys in USDT, so they cannot target a base quantity. */
+  private isBitgetSpotMarketBuy(request: Pick<OrderRequest, 'kind' | 'type' | 'side'>): boolean {
     return this.exchangeId === 'bitget' && request.kind === 'spot'
       && request.type === 'market' && request.side === 'buy';
   }
 
-  private validateQuoteBudget(budget: string, rules: MarketRules): void {
-    if (rules.minQuoteNotional !== undefined && decimal(budget).lt(rules.minQuoteNotional)) {
-      throw new UntradableOrderRequestError(`quote budget below minimum: expected at least ${rules.minQuoteNotional}; actual ${budget}`);
-    }
-    if (rules.maxQuoteNotional !== undefined && decimal(budget).gt(rules.maxQuoteNotional)) {
-      throw new UntradableOrderRequestError(`quote budget above maximum: expected at most ${rules.maxQuoteNotional}; actual ${budget}`);
-    }
-  }
-
+  /** Turns a Bitget spot market buy into a FOK limit order at a protected price. */
   async prepareOrder(request: OrderRequest): Promise<OrderRequest> {
-    if (!this.isQuoteBuy(request)) {
-      if (request.quoteBudget !== undefined) throw new Error('quoteBudget requires a Bitget spot market buy');
-      return { ...request };
+    if (request.quoteBudget !== undefined) {
+      throw new Error(`new orders cannot carry a quote budget; actual ${request.quoteBudget}`);
     }
+    if (!this.isBitgetSpotMarketBuy(request)) return { ...request };
     const { market, rules } = await this.resolveMarket(request.symbol, request.kind);
     validateBaseAmount(decimalString(request.baseQuantity, 'base quantity'), rules);
-    if (this.exchange.costToPrecision === undefined) throw new Error('Bitget quote preparation requires costToPrecision');
-    const price = request.quoteBudget === undefined
-      ? await this.profile.prepareSubmissionPrice(request, this.exchange, market.symbol, undefined)
-      : undefined;
-    const unformatted = request.quoteBudget === undefined
-      ? exactProduct(request.baseQuantity, decimalString(price, 'quote conversion price'), 'quote budget')
-      : decimalString(request.quoteBudget, 'quote budget');
-    const budget = decimalString(this.exchange.costToPrecision(market.symbol, unformatted as unknown as number), 'formatted quote budget');
-    if (decimal(budget).gt(unformatted)) throw new Error(`quote budget precision increased amount: expected at most ${unformatted}; actual ${budget}`);
-    this.validateQuoteBudget(budget, rules);
-    return { ...request, quoteBudget: budget };
+    const ticker = await this.exchange.fetchTicker(market.symbol);
+    const reference = buyReferencePrice(ticker);
+    if (reference === undefined) {
+      throw new Error(
+        `Bitget spot buy requires a finite positive ticker ask or last; actual ask=${diagnosticValue(ticker.ask)}, last=${diagnosticValue(ticker.last)}`
+      );
+    }
+    const price = protectedSpotPrice(reference, this.spotProtectionPercent, rules.priceStep);
+    this.assertExactPrice(market.symbol, price);
+    validateQuoteNotional(request.baseQuantity, price, rules);
+    return { ...request, type: 'limit', price, timeInForce: 'FOK' };
+  }
+
+  private assertExactPrice(symbol: string, price: string): void {
+    const formatted = this.exchange.priceToPrecision(symbol, price as unknown as number);
+    if (!decimal(decimalString(formatted, 'formatted price')).eq(price)) {
+      throw new UntradableOrderRequestError(`formatted price mismatch: expected ${price}; actual ${formatted}`);
+    }
   }
 
   async createOrder(request: OrderRequest): Promise<OrderSubmissionReceipt> {
@@ -1443,6 +1488,23 @@ export class CcxtExchangeGateway implements ExchangeGateway {
         { cause: error }
       );
     }
+    const exchanges: CcxtHttpExchange[] = [];
+    try {
+      return await captureCcxtHttp(
+        exchanges,
+        () => this.submitPrepared(request, prepared)
+      );
+    } catch (error) {
+      const failure = orderRequestFailure(this.exchangeId, error, exchanges);
+      if (!this.profile.isDefiniteOrderRejection(error, request)) throw failure;
+      throw new NoOrderSubmittedError('EXCHANGE_REJECTED', { cause: failure });
+    }
+  }
+
+  private async submitPrepared(
+    request: OrderRequest,
+    prepared: PreparedCcxtOrder
+  ): Promise<OrderSubmissionReceipt> {
     const order = await this.exchange.createOrder(
       prepared.market.symbol,
       request.type,
@@ -1460,46 +1522,15 @@ export class CcxtExchangeGateway implements ExchangeGateway {
     for (const field of ['type', 'side'] as const) {
       if (order[field] !== undefined && order[field] !== request[field]) throw new Error(`malformed order receipt: ${field} mismatch; expected ${request[field]}; actual ${order[field]}`);
     }
-    if (!this.isQuoteBuy(request) && order.amount !== undefined) {
+    if (order.amount !== undefined) {
       const expected = request.kind === 'swap'
         ? baseToCcxtAmount(request.baseQuantity, prepared.rules.contractSize)
         : decimalString(request.baseQuantity, 'requested base quantity');
       const actual = decimalString(order.amount, 'receipt order amount');
       if (!decimal(actual).eq(expected)) throw new Error(`malformed order receipt: requested quantity mismatch; expected ${expected}; actual ${actual}`);
     }
-    if (!this.isQuoteBuy(request) && order.amount !== undefined && order.filled !== undefined && order.remaining !== undefined) {
+    if (order.amount !== undefined && order.filled !== undefined && order.remaining !== undefined) {
       this.normalizeOrder(order, prepared.market, prepared.rules, { request });
-    }
-    if (this.isQuoteBuy(request) && order.info !== undefined) {
-      if (typeof order.info !== 'object' || order.info === null
-        || Array.isArray(order.info) || isProxy(order.info)) {
-        throw new Error('malformed quote order receipt: expected raw info object');
-      }
-      const rawField = (key: string): unknown | undefined => {
-        const descriptor = Object.getOwnPropertyDescriptor(order.info, key);
-        if (descriptor === undefined) return undefined;
-        if (!('value' in descriptor)) {
-          throw new Error(`malformed quote order receipt: raw ${key} is unreadable`);
-        }
-        return descriptor.value;
-      };
-      for (const [key, expected] of [
-        ['symbol', prepared.market.id],
-        ['orderId', order.id],
-        ['clientOid', clientOrderId],
-        ['orderType', request.type],
-        ['side', request.side]
-      ] as const) {
-        const actual = rawField(key);
-        if (actual !== undefined && actual !== expected) {
-          throw new Error(`malformed quote order receipt: ${key} mismatch; expected ${expected}; actual ${diagnosticValue(actual)}`);
-        }
-      }
-      const size = rawField('size');
-      if (size !== undefined) {
-        const actual = decimalString(size, 'receipt quote budget');
-        if (!decimal(actual).eq(request.quoteBudget!)) throw new Error(`receipt quote budget mismatch: expected ${request.quoteBudget}; actual ${actual}`);
-      }
     }
     return { exchangeId: this.exchangeId, exchangeOrderId: order.id, clientOrderId, symbol: request.symbol, kind: request.kind, type: request.type, side: request.side };
   }
@@ -1507,6 +1538,9 @@ export class CcxtExchangeGateway implements ExchangeGateway {
   private async prepareCreateOrder(
     request: OrderRequest
   ): Promise<PreparedCcxtOrder> {
+    if (request.quoteBudget !== undefined || this.isBitgetSpotMarketBuy(request)) {
+      throw new Error(`Bitget spot buy requires a protected FOK limit order; actual type=${request.type}, quoteBudget=${diagnosticValue(request.quoteBudget)}`);
+    }
     if (
       request.kind === 'swap'
       && request.marginMode !== 'isolated'
@@ -1556,21 +1590,12 @@ export class CcxtExchangeGateway implements ExchangeGateway {
         ),
         'formatted price'
       );
+      if (request.timeInForce === 'FOK') this.assertExactPrice(market.symbol, price);
     }
-    if (request.quoteBudget !== undefined && !this.isQuoteBuy(request)) throw new Error('quoteBudget requires a Bitget spot market buy');
-    if (this.isQuoteBuy(request)) {
-      const budget = decimalString(request.quoteBudget, 'persisted quote budget');
-      if (this.exchange.costToPrecision === undefined) throw new Error('Bitget submission requires costToPrecision');
-      const formatted = decimalString(this.exchange.costToPrecision(market.symbol, budget as unknown as number), 'formatted quote budget');
-      if (!decimal(formatted).eq(budget)) throw new UntradableOrderRequestError(`quote budget precision mismatch: expected ${budget}; actual ${formatted}`);
-      this.validateQuoteBudget(budget, rules);
-      return { market, rules, formattedAmount: budget, submissionPrice: undefined, params: { ...this.profile.buildCreateOrderParams(request), createMarketBuyOrderRequiresPrice: false } };
-    }
-    const submissionPrice = await this.profile.prepareSubmissionPrice(request, this.exchange, market.symbol, formattedPrice);
     const hasQuoteNotionalLimit = rules.minQuoteNotional !== undefined
       || rules.maxQuoteNotional !== undefined;
     if (hasQuoteNotionalLimit) {
-      let referencePrice = submissionPrice;
+      let referencePrice = formattedPrice;
       if (referencePrice === undefined) {
         const ticker = await this.exchange.fetchTicker(market.symbol);
         const preferredValue = request.side === 'buy'
@@ -1592,7 +1617,7 @@ export class CcxtExchangeGateway implements ExchangeGateway {
       market,
       rules,
       formattedAmount: validFormattedAmount,
-      submissionPrice,
+      submissionPrice: formattedPrice,
       params: this.profile.buildCreateOrderParams(request)
     };
   }
@@ -1721,7 +1746,7 @@ export class CcxtExchangeGateway implements ExchangeGateway {
       }
     }
 
-    if (this.isQuoteBuy({ kind: rules.kind, type, side })) {
+    if (this.isBitgetSpotMarketBuy({ kind: rules.kind, type, side })) {
       return this.normalizeQuoteOrder(order, market, rules, clientOrderId);
     }
 

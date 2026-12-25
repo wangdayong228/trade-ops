@@ -2193,9 +2193,14 @@ test('returns waiting_gtc without a WAITING_HEDGE self-transition', async (t) =>
 const TRADABILITY_CASES = [
   ['below step', '0.002', { amountStep: '1', contractSize: '0.003' }],
   [
-    'not a whole contract',
-    '0.0045',
-    { amountStep: '0.5', contractSize: '0.003' }
+    'between steps of a one-coin contract',
+    '0.0105',
+    { amountStep: '0.001', contractSize: '1' }
+  ],
+  [
+    'between fractional contract steps',
+    '0.01505',
+    { amountStep: '0.01', contractSize: '0.01' }
   ],
   ['below minimum', '0.004', { minBaseAmount: '0.005' }],
   ['above maximum', '1.1', { maxBaseAmount: '1' }],
@@ -2234,6 +2239,10 @@ for (const [name, residual, overrides, referencePrice = '60000']
 
 const TRADABILITY_BOUNDARIES = [
   ['step', '0.003', { amountStep: '1', contractSize: '0.003' }, '60000'],
+  ['half-contract step', '0.0045', { amountStep: '0.5', contractSize: '0.003' }, '60000'],
+  ['one-coin contract step', '0.01', { amountStep: '0.001', contractSize: '1' }, '60000'],
+  ['one-coin contract partial residual step', '0.006', { amountStep: '0.001', contractSize: '1' }, '60000'],
+  ['fractional contract step', '0.015', { amountStep: '0.01', contractSize: '0.01' }, '60000'],
   ['minimum', '0.005', { minBaseAmount: '0.005' }, '60000'],
   ['maximum', '1', { maxBaseAmount: '1' }, '60000'],
   ['minimum notional', '0.01', { minQuoteNotional: '10' }, '1000'],

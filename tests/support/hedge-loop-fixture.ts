@@ -72,17 +72,7 @@ export function installLoopOrderLedger(fixture: ReturnType<typeof loopGateways>)
   for (const gateway of [fixture.spot, fixture.contract]) {
     gateway.createOrder = async request => {
       gateway.createdRequests.push(request);
-      let snapshot: OrderSnapshot = controls.snapshot(request, gateway.exchangeId);
-      if (gateway.exchangeId === 'bitget' && request.kind === 'spot' && request.type === 'market') {
-        const budget = request.quoteBudget;
-        if (budget === undefined) throw new Error(`synthetic Bitget quote buy has no prepared budget: clientOrderId=${request.clientOrderId}`);
-        if (snapshot.averagePrice === null) throw new Error(`synthetic quote fill has no execution price: clientOrderId=${request.clientOrderId}`);
-        const spent = new Decimal(snapshot.filledBaseQuantity).mul(snapshot.averagePrice);
-        if (spent.gt(budget)) throw new Error(`synthetic quote fill exceeds budget: expected at most ${budget}; actual ${spent.toFixed()}`);
-        snapshot = { ...snapshot, quantityBasis: 'quote', requestedBaseQuantity: null,
-          remainingBaseQuantity: null, requestedQuoteQuantity: budget,
-          filledQuoteQuantity: spent.toFixed(), remainingQuoteQuantity: new Decimal(budget).minus(spent).toFixed() };
-      }
+      const snapshot: OrderSnapshot = controls.snapshot(request, gateway.exchangeId);
       orders.set(request.clientOrderId, snapshot);
       if (controls.loseCreateResponse) throw new Error('synthetic submission response lost');
       const { exchangeId, exchangeOrderId, clientOrderId, symbol, kind, type, side } = snapshot;

@@ -171,7 +171,7 @@ class OrderedReadGateway extends FakeExchangeGateway {
         return snapshot.notionalRules();
       },
       fetchAccountSettings: () => snapshot.fetchAccountSettings(),
-      fetchLastPrice: () => snapshot.fetchLastPrice()
+      fetchReferencePrices: () => snapshot.fetchReferencePrices()
     };
   }
 
@@ -1110,7 +1110,7 @@ test('accepts only the three execution modes', async () => {
     'CONTRACT_FIRST',
     'SPOT_FIRST'
   ] satisfies ExecutionMode[]) {
-    await setup().service.run(input({ mode }));
+    await setup({ spotFreeUsdt: '100.5' }).service.run(input({ mode }));
   }
 
   await assert.rejects(
@@ -1209,15 +1209,21 @@ test('fails closed when leverage is missing, non-finite, zero, or negative', asy
 });
 
 test('checks spot balance just below, exactly at, and just above required quote', async () => {
-  await assert.rejects(
-    setup({ spotFreeUsdt: '99.999999999999999999' }).service.run(input()),
-    isTradeOpsFailure('BALANCE_INSUFFICIENT', {
-      subjectType: 'account',
-      field: 'balance'
-    })
-  );
-  await setup({ spotFreeUsdt: '100' }).service.run(input());
-  await setup({ spotFreeUsdt: '100.000000000000000001' }).service.run(input());
+  for (const [mode, below, exact, above] of [
+    ['CONTRACT_FIRST', '99.999999999999999999', '100', '100.000000000000000001'],
+    ['SPOT_FIRST', '100.499999999999999999', '100.5', '100.500000000000000001'],
+    ['CONCURRENT', '100.499999999999999999', '100.5', '100.500000000000000001']
+  ] as const) {
+    await assert.rejects(
+      setup({ spotFreeUsdt: below }).service.run(input({ mode })),
+      isTradeOpsFailure('BALANCE_INSUFFICIENT', {
+        subjectType: 'account',
+        field: 'balance'
+      })
+    );
+    await setup({ spotFreeUsdt: exact }).service.run(input({ mode }));
+    await setup({ spotFreeUsdt: above }).service.run(input({ mode }));
+  }
 });
 
 test('checks contract balance just below, exactly at, and just above leveraged requirement', async () => {

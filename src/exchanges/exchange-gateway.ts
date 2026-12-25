@@ -32,12 +32,19 @@ export type MarketQuantityRules = Pick<MarketRules,
 export type MarketNotionalRules = Pick<MarketRules,
   'minQuoteNotional' | 'maxQuoteNotional'>;
 
+/** Prices taken from one ticker read. */
+export interface ReferencePrices {
+  readonly last: string;
+  /** What a protected first spot order starts from: the ask, or last without a usable ask. */
+  readonly buy: string;
+}
+
 export interface LoadedMarketSnapshot {
   readonly identity: Readonly<MarketIdentity>;
   quantityRules(): Readonly<MarketQuantityRules>;
   notionalRules(): Readonly<MarketNotionalRules>;
   fetchAccountSettings(): Promise<AccountSettings>;
-  fetchLastPrice(): Promise<string>;
+  fetchReferencePrices(): Promise<ReferencePrices>;
 }
 
 export interface ExchangeGateway {
@@ -72,13 +79,23 @@ export interface ExchangeGateway {
 
 export type NoOrderSubmittedReason =
   | 'UNCLASSIFIED'
-  | 'UNTRADABLE_REQUEST';
+  | 'UNTRADABLE_REQUEST'
+  | 'EXCHANGE_REJECTED';
 
+/**
+ * Proves that the exchange holds no order for this request: either nothing was
+ * sent, or the exchange answered with a definite rejection (EXCHANGE_REJECTED).
+ */
 export class NoOrderSubmittedError extends Error {
   readonly code = 'NO_ORDER_SUBMITTED';
 
   constructor(readonly reason: NoOrderSubmittedReason = 'UNCLASSIFIED', options?: ErrorOptions) {
-    super('order was not submitted', options);
+    super(
+      reason === 'EXCHANGE_REJECTED'
+        ? 'order was rejected by the exchange'
+        : 'order was not submitted',
+      options
+    );
     this.name = 'NoOrderSubmittedError';
   }
 }

@@ -47,7 +47,7 @@ npm run test:demo -- --config /absolute/demo-test.json --execute
 env -i PATH=/absolute/node-v20.19.4/bin:/usr/bin:/bin /bin/zsh -f
 ```
 
-通过自己的受控秘密注入方式设置以下六项，不把值写进命令历史、报告或配置 JSON，也不交给代理：
+通过自己的受控秘密注入方式设置以下六项，不把值写进命令历史、报告、配置 JSON 或与代理的对话。需要代理运行模拟盘测试时，由你自己把它们写入仓库外、权限为 `600` 的 `~/.trade-ops/demo.env`；代理只把该文件加载到模拟盘进程，不查看内容，条件见 [AGENTS.md](../../AGENTS.md)：
 
 ```text
 TRADING_DEMO_BITGET_API_KEY / TRADING_DEMO_BITGET_SECRET / TRADING_DEMO_BITGET_PASSWORD
@@ -77,7 +77,7 @@ export TRADING_DEMO_OKX_ACCOUNT_ALIAS=demo-okx-acceptance-01
 | `port` | 独立端口，不能为 3000；不要同时启动其他服务占用它 |
 | `outputDirectory` | 报告与新库的绝对目录；不要填业务数据目录 |
 
-市价预计预算不是成交金额硬上限；Bitget 现货按报价币预算买入时，实际基础币可能超过请求量。循环按实际成交累计，实际不足或超过规定轮数会判未通过。
+市价预计金额不是成交金额硬上限。Bitget 现货首单是 FOK 限价单，按基础币数量成交，最高买价受 `TRADING_BITGET_SPOT_PROTECTION_PERCENT` 限制；未能全部成交时为零成交，`SPOT_FIRST` 用例会失败，`CONCURRENT` 用例会等待现货 GTC。循环按实际成交累计，实际不足或超过规定轮数会判未通过。
 
 </details>
 

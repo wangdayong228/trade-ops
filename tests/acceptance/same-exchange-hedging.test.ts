@@ -128,15 +128,13 @@ function assertReconciled(f: Fixture, id: string, expectedBase = '1') {
   assert.equal(f.other.marketLoadRequests.length, 0);
 }
 
-function assertQuoteEvidence(f: Fixture, orders: readonly StrategyOrderRecord[]) {
+function assertSpotEvidence(f: Fixture, orders: readonly StrategyOrderRecord[]) {
   if (f.gateway.exchangeId !== 'bitget') return;
-  for (const order of orders.filter(order => order.request.kind === 'spot' && order.request.type === 'market')) {
-    assert.equal(order.request.quoteBudget, '100');
-    const snapshot = order.snapshot;
-    assert.equal(snapshot?.quantityBasis, 'quote');
-    if (snapshot?.quantityBasis !== 'quote') assert.fail('Bitget spot market evidence must use quote units');
-    assert.deepEqual([snapshot.requestedBaseQuantity, snapshot.remainingBaseQuantity], [null, null]);
-    assert.deepEqual([snapshot.requestedQuoteQuantity, snapshot.filledQuoteQuantity, snapshot.remainingQuoteQuantity], ['100', '100', '0']);
+  for (const { request, snapshot } of orders.filter(order => order.role === 'SPOT_MARKET')) {
+    assert.deepEqual([request.type, request.timeInForce, request.price, request.baseQuantity, request.quoteBudget],
+      ['limit', 'FOK', '100.5', '1', undefined]);
+    assert.notEqual(snapshot?.quantityBasis, 'quote');
+    assert.deepEqual([snapshot?.requestedBaseQuantity, snapshot?.remainingBaseQuantity], ['1', '0']);
   }
 }
 
@@ -147,7 +145,7 @@ for (const exchangeId of EXCHANGES) for (const mode of MODES) {
     assert.deepEqual(f.gateway.balanceRequests.map(request => request.kind), ['spot', 'swap']);
     await f.executeSingle(id);
     assertReconciled(f, id);
-    assertQuoteEvidence(f, f.current.repository.listOrders(id));
+    assertSpotEvidence(f, f.current.repository.listOrders(id));
     assert.equal(f.gateway.createdRequests.length, 2);
     assert.deepEqual(f.gateway.createdRequests.map(request => request.kind),
       mode === 'CONTRACT_FIRST' ? ['swap', 'spot'] : ['spot', 'swap']);
@@ -173,7 +171,7 @@ for (const exchangeId of EXCHANGES) for (const mode of MODES) {
     assert.deepEqual(snapshot.batches.map(batch => batch.batchNumber), [1, 2]);
     for (const batch of snapshot.batches) {
       assertReconciled(f, batch.strategy.id);
-      assertQuoteEvidence(f, batch.orders);
+      assertSpotEvidence(f, batch.orders);
       assert.equal(f.current.repository.getLoopIdForStrategy(batch.strategy.id), id);
     }
     assert.equal(f.gateway.createdRequests.length, 4);
@@ -195,12 +193,12 @@ for (const exchangeId of EXCHANGES) for (const deficitKind of ['spot', 'swap'] a
   test(`${exchangeId}/${exchangeId} concurrent 0.4 BTC deficit creates GTC only on ${deficitKind}`, async t => {
     const f = await fixture(t, exchangeId);
     const make = f.controls.snapshot;
-    f.controls.snapshot = (request, id) => request.type === 'market' && request.kind === deficitKind
+    f.controls.snapshot = (request, id) => request.timeInForce !== 'GTC' && request.kind === deficitKind
       ? partialLoopFill(make(request, id), '0.6') : make(request, id);
     const id = await f.createSingle();
     await f.executeSingle(id);
     assertReconciled(f, id);
-    const [gtc] = f.gateway.createdRequests.filter(request => request.type === 'limit');
+    const [gtc] = f.gateway.createdRequests.filter(request => request.timeInForce === 'GTC');
     assert.ok(gtc);
     assert.deepEqual([gtc.kind, gtc.side, gtc.baseQuantity, gtc.timeInForce],
       [deficitKind, deficitKind === 'spot' ? 'buy' : 'sell', '0.4', 'GTC']);
@@ -314,7 +312,7 @@ test('OKX same-exchange later loop preflight stops before appending when shared 
 for (const exchangeId of EXCHANGES) test(`${exchangeId}/${exchangeId} open deficit GTC blocks the next loop round`, async t => {
   const f = await fixture(t, exchangeId);
   const make = f.controls.snapshot;
-  f.controls.snapshot = (request, id) => request.type === 'limit'
+  f.controls.snapshot = (request, id) => request.timeInForce === 'GTC'
     ? partialLoopFill(make(request, id), '0', 'open')
     : request.kind === 'swap' ? partialLoopFill(make(request, id), '0.6') : make(request, id);
   const id = await f.createLoop();

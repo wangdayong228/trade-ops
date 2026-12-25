@@ -1,6 +1,5 @@
 import type {
   AccountSettings,
-  BaseOrderSnapshot,
   MarketKind,
   MarketRules,
   OrderRequest,
@@ -8,9 +7,11 @@ import type {
   OrderSubmissionReceipt
 } from '../../src/domain/types.js';
 import { decimal } from '../../src/domain/decimal.js';
+import { protectedSpotPrice } from '../../src/domain/protected-spot-order.js';
 import {
   NoOrderSubmittedError,
-  type ExchangeGateway
+  type ExchangeGateway,
+  type ReferencePrices
 } from '../../src/exchanges/exchange-gateway.js';
 
 export interface FakeMarketLoadOptions {
@@ -35,7 +36,7 @@ export interface FakeLoadedMarketSnapshot {
   notionalRules(): Readonly<Pick<MarketRules,
     'minQuoteNotional' | 'maxQuoteNotional'>>;
   fetchAccountSettings(): Promise<AccountSettings>;
-  fetchLastPrice(): Promise<string>;
+  fetchReferencePrices(): Promise<ReferencePrices>;
 }
 
 function marketKey(symbol: string, kind: MarketKind): string {
@@ -71,51 +72,16 @@ function validateCreateMarginMode(request: OrderRequest): void {
   }
 }
 
-function isQuoteBuy(exchangeId: string, request: OrderRequest): boolean {
+function isBitgetSpotMarketBuy(exchangeId: string, request: OrderRequest): boolean {
   return exchangeId === 'bitget'
     && request.kind === 'spot'
     && request.type === 'market'
     && request.side === 'buy';
 }
 
-function quoteSnapshot(
-  request: OrderRequest,
-  snapshot: OrderSnapshot
-): OrderSnapshot {
-  if (snapshot.quantityBasis === 'quote') return snapshot;
-  const budget = request.quoteBudget;
-  if (budget === undefined) {
-    throw new Error('Bitget quote buy requires a prepared quote budget');
-  }
-  const filled = decimal(snapshot.filledBaseQuantity);
-  const spent = filled.isZero()
-    ? decimal('0')
-    : snapshot.averagePrice === null
-      ? (() => { throw new Error('configured quote snapshot requires average price for a positive base fill'); })()
-      : filled.mul(decimal(snapshot.averagePrice));
-  const total = decimal(budget);
-  if (spent.gt(total)) {
-    throw new Error(`configured quote snapshot exceeds quote budget: expected at most ${budget}, received ${spent.toFixed()}`);
-  }
-  return {
-    exchangeId: snapshot.exchangeId,
-    exchangeOrderId: snapshot.exchangeOrderId,
-    clientOrderId: snapshot.clientOrderId,
-    symbol: snapshot.symbol,
-    kind: snapshot.kind,
-    type: snapshot.type,
-    side: snapshot.side,
-    quantityBasis: 'quote',
-    requestedBaseQuantity: null,
-    remainingBaseQuantity: null,
-    filledBaseQuantity: snapshot.filledBaseQuantity,
-    requestedQuoteQuantity: total.toFixed(),
-    filledQuoteQuantity: spent.toFixed(),
-    remainingQuoteQuantity: total.minus(spent).toFixed(),
-    averagePrice: snapshot.averagePrice,
-    status: snapshot.status,
-    updatedAt: snapshot.updatedAt
-  };
+/** Fixtures describe first spot fills as market orders; Bitget reports them as FOK limits. */
+function asSubmitted(request: OrderRequest | undefined, snapshot: OrderSnapshot): OrderSnapshot {
+  return request?.timeInForce === 'FOK' ? { ...snapshot, type: request.type } : snapshot;
 }
 
 function validateIdentityField(
@@ -177,6 +143,8 @@ function validateFetchSnapshot(
 export class FakeExchangeGateway implements ExchangeGateway {
   readonly markets = new Map<string, MarketRules>();
   readonly lastPrices = new Map<string, string>();
+  /** Bitget-style asks; a missing entry falls back to the last price. */
+  readonly askPrices = new Map<string, string>();
   readonly quantizedPrices = new Map<string, string>();
   readonly balanceRequests: Array<{
     asset: 'USDT';
@@ -279,7 +247,10 @@ export class FakeExchangeGateway implements ExchangeGateway {
           : { maxQuoteNotional: captured.maxQuoteNotional })
       }),
       fetchAccountSettings: () => this.fetchAccountSettings(captured.symbol),
-      fetchLastPrice: () => this.fetchLastPrice(captured.symbol, captured.kind)
+      fetchReferencePrices: async () => {
+        const last = await this.fetchLastPrice(captured.symbol, captured.kind);
+        return { last, buy: this.askPrices.get(marketKey(captured.symbol, captured.kind)) ?? last };
+      }
     };
   }
 
@@ -312,26 +283,25 @@ export class FakeExchangeGateway implements ExchangeGateway {
   }
 
   async prepareOrder(request: OrderRequest): Promise<OrderRequest> {
-    if (isQuoteBuy(this.exchangeId, request)) {
-      const price = await this.fetchLastPrice(request.symbol, request.kind);
-      const budget = decimal(request.baseQuantity).mul(decimal(price));
-      if (!budget.isFinite() || budget.lte(0)) {
-        throw new Error(`invalid fake quote budget: expected finite positive base and price; actual base=${request.baseQuantity}, price=${price}`);
-      }
-      return { ...request, quoteBudget: budget.toFixed() };
-    }
     if (request.quoteBudget !== undefined) {
-      throw new Error('quoteBudget requires a Bitget spot market buy');
+      throw new Error('new orders cannot carry a quote budget');
     }
-    return { ...request };
+    if (!isBitgetSpotMarketBuy(this.exchangeId, request)) return { ...request };
+    const last = await this.fetchLastPrice(request.symbol, request.kind);
+    const reference = this.askPrices.get(marketKey(request.symbol, request.kind)) ?? last;
+    const priceStep = this.markets.get(marketKey(request.symbol, request.kind))?.priceStep ?? '0.01';
+    return {
+      ...request, type: 'limit', timeInForce: 'FOK',
+      price: protectedSpotPrice(reference, '0.5', priceStep)
+    };
   }
 
   async createOrder(request: OrderRequest): Promise<OrderSubmissionReceipt> {
     try {
       validateCreateQuantity(request.baseQuantity);
       validateCreateMarginMode(request);
-      if (isQuoteBuy(this.exchangeId, request) && request.quoteBudget === undefined) {
-        throw new Error('Bitget quote buy requires a prepared quote budget');
+      if (request.quoteBudget !== undefined || isBitgetSpotMarketBuy(this.exchangeId, request)) {
+        throw new Error('Bitget spot buy requires a protected FOK limit order');
       }
     } catch {
       throw new NoOrderSubmittedError();
@@ -341,9 +311,7 @@ export class FakeExchangeGateway implements ExchangeGateway {
     if (configured === undefined) {
       throw new Error(`missing create result for client order ${request.clientOrderId}`);
     }
-    const observed = isQuoteBuy(this.exchangeId, request)
-      ? quoteSnapshot(request, configured)
-      : configured;
+    const observed = asSubmitted(request, configured);
     validateCreateSnapshot(this.exchangeId, request, observed);
     this.#requestsByExchangeOrderId.set(observed.exchangeOrderId, request);
     this.seedObservedOrder(observed);
@@ -365,10 +333,7 @@ export class FakeExchangeGateway implements ExchangeGateway {
     if (configured === undefined) {
       throw new Error(`missing fetch result for exchange order ${exchangeOrderId}`);
     }
-    const request = this.#requestsByExchangeOrderId.get(exchangeOrderId);
-    const observed = request !== undefined && isQuoteBuy(this.exchangeId, request)
-      ? quoteSnapshot(request, configured)
-      : configured;
+    const observed = asSubmitted(this.#requestsByExchangeOrderId.get(exchangeOrderId), configured);
     validateFetchSnapshot(
       this.exchangeId,
       exchangeOrderId,

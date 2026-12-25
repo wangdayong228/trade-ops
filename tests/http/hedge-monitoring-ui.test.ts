@@ -177,6 +177,7 @@ test('task scanning separates the symbol, full identity and exchanges while keep
   assert.match(page.text('hedge-residual-value'), /0\.3 BTC/);
   assert.doesNotMatch(page.text('hedge-integrity'), /完整性已验证/);
   assert.match(page.text('hedge-legs'), /0\.7 BTC/);
+  assert.match(page.text('hedge-legs'), /GTC 限价 60000 USDT/u);
   assert.match(page.text('hedge-legs'), /client ID/);
   assert.match(page.text('hedge-legs'), /exchange ID/);
   assert.ok(page.elements.get('hedge-legs')!.children.every(leg => leg.children.some(child => child.tagName === 'details')));

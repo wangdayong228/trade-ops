@@ -1885,8 +1885,8 @@ test('allows fresh prices and balances only after the real ordered preflight pas
 test('enforces exact spot and leveraged contract balance boundaries on confirmation', async (t) => {
   const { ConfirmationService } = await loadConfirmationModule();
   const cases = [
-    { name: 'spot exact', spot: '100', contract: '1000', passes: true },
-    { name: 'spot below', spot: '99.9999', contract: '1000', passes: false },
+    { name: 'spot exact', spot: '100.5', contract: '1000', passes: true },
+    { name: 'spot below', spot: '100.4999', contract: '1000', passes: false },
     { name: 'contract exact', spot: '1000', contract: '60', passes: true },
     { name: 'contract below', spot: '1000', contract: '59.9999', passes: false }
   ] as const;

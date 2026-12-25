@@ -201,12 +201,8 @@ function normalizedSecrets(secrets: readonly string[] | undefined): readonly str
   return [...new Set(values)].sort((left, right) => right.length - left.length);
 }
 
-export function redactEvidenceText(
-  value: string,
-  secrets: readonly string[] = []
-): string {
-  const configuredSecrets = normalizedSecrets(secrets);
-  const marker = redactionMarker(configuredSecrets);
+/** Guesses credentials from their surrounding keywords, configured or not. */
+function redactGuessedCredentials(value: string, marker: string): string {
   let safe = value;
   safe = safe.replace(
     /-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY)-----[\s\S]*?-----END \1-----/giu,
@@ -223,6 +219,39 @@ export function redactEvidenceText(
     new RegExp(`(^|[\\s;&])(${SENSITIVE_KEY}\\s*[:=]\\s*)[^\\s,;&]+`, 'giu'),
     `$1$2${marker}`
   );
+  return safe;
+}
+
+/**
+ * CCXT reports exchange failures as `<exchange id> <response body>`. A complete
+ * JSON body is diagnostic evidence, so keyword guessing must not damage it.
+ */
+function redactOutsideExchangeBodies(value: string, marker: string): string {
+  let safe = '';
+  let start = 0;
+  for (const match of value.matchAll(/(?<!\S)(?:bitget|okx) (?=\{)/gu)) {
+    const bodyStart = match.index + match[0].length;
+    if (match.index < start) continue;
+    const bodyEnd = jsonValueEnd(value, bodyStart);
+    try {
+      JSON.parse(value.slice(bodyStart, bodyEnd));
+    } catch {
+      continue;
+    }
+    safe += redactGuessedCredentials(value.slice(start, match.index), marker)
+      + value.slice(match.index, bodyEnd);
+    start = bodyEnd;
+  }
+  return safe + redactGuessedCredentials(value.slice(start), marker);
+}
+
+export function redactEvidenceText(
+  value: string,
+  secrets: readonly string[] = []
+): string {
+  const configuredSecrets = normalizedSecrets(secrets);
+  const marker = redactionMarker(configuredSecrets);
+  let safe = redactOutsideExchangeBodies(value, marker);
   for (const secret of configuredSecrets) {
     const jsonEncoded = JSON.stringify(secret).slice(1, -1);
     if (jsonEncoded !== secret) safe = safe.replaceAll(jsonEncoded, marker);

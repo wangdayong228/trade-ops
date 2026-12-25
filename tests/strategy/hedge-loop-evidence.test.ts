@@ -8,6 +8,7 @@ import { TradeOpsError } from '../../src/errors/trade-ops-error.js';
 import type { PreflightResult } from '../../src/strategy/preflight-service.js';
 import { SqliteStrategyRepository } from '../../src/storage/sqlite-strategy-repository.js';
 import type { StrategyOrderRecord, StrategyRecord } from '../../src/storage/strategy-repository.js';
+import { planLegacySpotOrder, protectedSpotRequest } from '../support/legacy-quote-order.js';
 
 const MODULE = '../../src/strategy/hedge-loop-evidence.js';
 async function evidence(): Promise<(strategy: Readonly<StrategyRecord>, orders: readonly StrategyOrderRecord[]) => string> {
@@ -42,31 +43,35 @@ interface Seed {
   readonly orders: readonly StrategyOrderRecord[];
 }
 // Valid evidence uses only public repository writes into an in-memory database.
-function legalSeed(t: TestContext, mode: ExecutionMode = 'CONCURRENT', spotFill = '1', contractFill = '1', gtcStatus: 'closed' | 'canceled' = 'closed', quoteBuy = false, quantity = '1'): Seed {
+function legalSeed(t: TestContext, mode: ExecutionMode = 'CONCURRENT', spotFill = '1', contractFill = '1', gtcStatus: 'closed' | 'canceled' = 'closed', bitgetSpot: false | 'legacy' | 'protected' = false, quantity = '1'): Seed {
   const database = new Database(':memory:');
   t.after(() => database.close());
   const repository = new SqliteStrategyRepository(database, () => new Date(AT));
-  const preview = preflight(mode, quantity, quoteBuy);
+  const preview = preflight(mode, quantity, bitgetSpot !== false);
   const strategy = repository.createPending(preview);
   assert.equal(repository.claimForExecution(strategy.id), true);
   const plan = (role: OrderRole, amount: string, fill: string, status: 'closed' | 'canceled') => {
     const spot = role.startsWith('SPOT_');
     const market = role.endsWith('_MARKET');
-    const request: OrderRequest = {
+    const quoteBuy = spot && market && bitgetSpot === 'legacy';
+    const base: OrderRequest = {
       symbol: 'BTC/USDT', kind: spot ? 'spot' : 'swap', type: market ? 'market' : 'limit',
       side: spot ? 'buy' : 'sell', baseQuantity: amount,
       clientOrderId: makeClientOrderId(strategy.id, role),
       ...(!spot ? { marginMode: 'cross' as const, positionSide: 'SHORT' as const } : {}),
       ...(!market ? { price: '100', timeInForce: 'GTC' as const } : {}),
-      ...(spot && market && quoteBuy ? { quoteBudget: '100' } : {})
+      ...(quoteBuy ? { quoteBudget: '100' } : {})
     };
-    const order = repository.planOrder(strategy.id, role, request);
+    const request = spot && market && bitgetSpot === 'protected' ? protectedSpotRequest(base, '100.5') : base;
+    const order = quoteBuy
+      ? planLegacySpotOrder(database, repository, strategy.id, request)
+      : repository.planOrder(strategy.id, role, request);
     const common = {
       exchangeId: order.exchangeId, exchangeOrderId: `${role}-remote`, clientOrderId: order.clientOrderId,
       symbol: request.symbol, kind: request.kind, type: request.type, side: request.side,
       filledBaseQuantity: fill, averagePrice: '100', status, updatedAt: AT
     };
-    const snapshot: OrderSnapshot = spot && market && quoteBuy
+    const snapshot: OrderSnapshot = quoteBuy
       ? { ...common, quantityBasis: 'quote', requestedBaseQuantity: null, remainingBaseQuantity: null,
         requestedQuoteQuantity: '100', filledQuoteQuantity: '80', remainingQuoteQuantity: '20' }
       : { ...common, requestedBaseQuantity: amount, remainingBaseQuantity: new Exact(amount).minus(fill).toString() };
@@ -101,9 +106,16 @@ test('accepts a fully filled canceled hedge GTC after residual conservation', as
 });
 test('uses base fills rather than the Bitget quote budget or contract units', async (t) => {
   const read = await evidence();
-  const seed = legalSeed(t, 'CONCURRENT', '0.8', '0.8', 'closed', true);
+  const seed = legalSeed(t, 'CONCURRENT', '0.8', '0.8', 'closed', 'legacy');
   assert.equal(read(seed.strategy, seed.orders), '0.8');
   assert.equal(seed.orders[0]?.snapshot?.quantityBasis, 'quote');
+});
+test('accepts the protected Bitget FOK order and rejects a GTC order in its place', async (t) => {
+  const read = await evidence();
+  const seed = legalSeed(t, 'SPOT_FIRST', '1', '1', 'closed', 'protected');
+  assert.equal(read(seed.strategy, seed.orders), '1');
+  const [spot, ...others] = seed.orders;
+  rejected(read, { ...seed, orders: [{ ...spot!, request: { ...spot!.request, timeInForce: 'GTC' } }, ...others] }, /role\.type/u);
 });
 test('reconciles a tiny GTC residual and more than 40 significant base digits exactly', async (t) => {
   const read = await evidence();

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { Writable } from 'node:stream';
 import test, { type TestContext } from 'node:test';
 import { makeClientOrderId } from '../../src/domain/client-order-id.js';
-import type { OrderSnapshot } from '../../src/domain/types.js';
+import type { OrderRequest, OrderSnapshot } from '../../src/domain/types.js';
 import { createTradeOpsError, parseErrorDetail, type ErrorCode } from '../../src/errors/trade-ops-error.js';
 import { buildServer } from '../../src/http/server.js';
 import { createAppLogger } from '../../src/logging/logger.js';
@@ -11,6 +11,7 @@ import { HedgeCoordinator } from '../../src/strategy/hedge-coordinator.js';
 import { HedgeLoopService } from '../../src/strategy/hedge-loop-service.js';
 import { HedgeReconciliation } from '../../src/strategy/hedge-reconciliation.js';
 import { deferred, hedgeLoopFixture, installLoopOrderLedger, LOOP_INPUT, partialLoopFill } from '../support/hedge-loop-fixture.js';
+import { planLegacySpotOrder } from '../support/legacy-quote-order.js';
 
 const HEADERS = { host: 'localhost:80', origin: 'http://localhost:80' } as const;
 
@@ -264,7 +265,7 @@ test('loop detail preserves unknown base quantities in a persisted quote order',
   const request = { symbol: child.symbol, baseQuantity: '1', quoteBudget: '100',
     clientOrderId: makeClientOrderId(child.id, 'SPOT_MARKET'),
     kind: 'spot' as const, type: 'market' as const, side: 'buy' as const };
-  const order = f.repository.planOrder(child.id, 'SPOT_MARKET', request);
+  const order = planLegacySpotOrder(f.database, f.repository, child.id, request);
   f.repository.attachOrderSnapshot(order.id, { exchangeId: 'bitget', exchangeOrderId: 'synthetic-quote-order',
     clientOrderId: request.clientOrderId, symbol: child.symbol, kind: 'spot', type: 'market', side: 'buy',
     quantityBasis: 'quote', requestedBaseQuantity: null, remainingBaseQuantity: null,
@@ -302,7 +303,7 @@ test('loop progress preserves a decimal tail beyond Number precision', async t =
   assert.equal(calls(), 0);
 });
 
-test('loop GET reports actual excess after quote market fill and balancing GTC', async t => {
+test('loop GET reports actual excess after recovering a legacy quote fill and its balancing GTC', async t => {
   const f = fixture(t);
   const initial = await f.service.create(LOOP_INPUT);
   const preview = initial.loop.initialPreflight;
@@ -311,10 +312,8 @@ test('loop GET reports actual excess after quote market fill and balancing GTC',
   f.contract.lastPrices.set(`spot:${LOOP_INPUT.symbol}`, '100');
   f.spot.lastPrices.set(`swap:${LOOP_INPUT.symbol}`, '120');
   const remote = new Map<string, OrderSnapshot>();
-  for (const gateway of [f.spot, f.contract]) {
-    gateway.createOrder = async request => {
-      gateway.createdRequests.push(request);
-      const common = { exchangeId: gateway.exchangeId, exchangeOrderId: `quote-excess-${request.clientOrderId}`,
+  const fill = (exchangeId: string, request: OrderRequest) => {
+      const common = { exchangeId, exchangeOrderId: `quote-excess-${request.clientOrderId}`,
         clientOrderId: request.clientOrderId, symbol: request.symbol, kind: request.kind,
         type: request.type, side: request.side, status: 'closed' as const, updatedAt: preview.createdAt };
       const snapshot: OrderSnapshot = request.quoteBudget === undefined
@@ -324,6 +323,11 @@ test('loop GET reports actual excess after quote market fill and balancing GTC',
             filledBaseQuantity: '1.25', requestedQuoteQuantity: '100', filledQuoteQuantity: '100', remainingQuoteQuantity: '0', averagePrice: '80' };
       remote.set(request.clientOrderId, snapshot);
       return snapshot;
+  };
+  for (const gateway of [f.spot, f.contract]) {
+    gateway.createOrder = async request => {
+      gateway.createdRequests.push(request);
+      return fill(gateway.exchangeId, request);
     };
     gateway.findOrderByClientId = async clientId => remote.get(clientId) ?? null;
     gateway.fetchOrder = async id => {
@@ -334,10 +338,22 @@ test('loop GET reports actual excess after quote market fill and balancing GTC',
   }
   const snapshot = await f.service.create({ ...LOOP_INPUT, spotExchangeId: 'bitget', contractExchangeId: 'okx', totalBaseQuantity: '1' });
   await f.service.confirm(snapshot.loop.id);
+  const child = f.repository.getLoop(snapshot.loop.id).batches[0]!.strategy;
+  const spotRequest: OrderRequest = { symbol: child.symbol, kind: 'spot', type: 'market', side: 'buy', baseQuantity: '1',
+    quoteBudget: '100', clientOrderId: makeClientOrderId(child.id, 'SPOT_MARKET') };
+  const { marginMode } = child.preflight.accountSettings;
+  assert.ok(marginMode !== 'unknown');
+  const contractRequest: OrderRequest = { symbol: child.symbol, kind: 'swap', type: 'market', side: 'sell', baseQuantity: '1',
+    positionSide: 'SHORT', marginMode, clientOrderId: makeClientOrderId(child.id, 'CONTRACT_MARKET') };
+  planLegacySpotOrder(f.database, f.repository, child.id, spotRequest);
+  f.repository.planOrder(child.id, 'CONTRACT_MARKET', contractRequest);
+  fill('bitget', spotRequest);
+  fill('okx', contractRequest);
   await f.service.advance(snapshot.loop.id);
   const stored = f.repository.getLoop(snapshot.loop.id);
   assert.equal(stored.batches[0]!.strategy.state, 'HEDGED');
-  assert.equal(f.spot.createdRequests.find(request => request.type === 'limit')!.baseQuantity, '0.25');
+  assert.deepEqual([...f.spot.createdRequests, ...f.contract.createdRequests].map(request => [request.kind, request.type, request.baseQuantity]),
+    [['swap', 'limit', '0.25']], 'saved legacy orders are looked up, never resent');
   const calls = forbidGateways(f);
   const response = await f.server.inject({ url: `/api/hedge-loops/${snapshot.loop.id}`, headers: HEADERS });
   assert.equal(response.statusCode, 200);

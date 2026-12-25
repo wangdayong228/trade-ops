@@ -22,7 +22,7 @@ export function makeDurableDemoExchange(directory: string) {
     const endpoint = new URL(String(input)).pathname, marketId = raw.symbol ?? raw.instId!;
     const kind = id === 'bitget' ? endpoint.includes('/spot/') ? 'spot' : 'swap' : marketId.endsWith('-SWAP') ? 'swap' : 'spot';
     const quantity = new Decimal(raw.size ?? raw.sz!);
-    const base = id === 'okx' && kind === 'swap' ? quantity.mul('0.001') : id === 'bitget' && kind === 'spot' && raw.orderType === 'market' ? quantity.div(100) : quantity;
+    const base = id === 'okx' && kind === 'swap' ? quantity.mul('0.001') : quantity;
     const accepted: Accepted = { id: String(entries().length + 1), exchangeId: id, kind, clientId: raw.clientOid ?? raw.clOrdId!, marketId, base: base.toString(), quote: base.mul(100).toString(), side: raw.side as 'buy' | 'sell', type: (raw.orderType ?? raw.ordType) as 'market' | 'limit', utc: new Date().toISOString() };
     if (entries().some(e => e.exchangeId === id && e.clientId === accepted.clientId)) throw new Error(`independent exchange duplicate create: ${accepted.clientId}`);
     appendDurable(path, accepted);
@@ -30,7 +30,6 @@ export function makeDurableDemoExchange(directory: string) {
   })])) as Record<ExchangeId, typeof fetch>;
   function snapshot(entry: Accepted, request?: OrderRequest): OrderSnapshot {
     const shared = { exchangeId: entry.exchangeId, exchangeOrderId: entry.id, clientOrderId: entry.clientId, symbol: 'ETH/USDT', kind: entry.kind, type: entry.type, side: entry.side, filledBaseQuantity: entry.base, averagePrice: '100', status: 'closed' as const, updatedAt: entry.utc };
-    if (entry.exchangeId === 'bitget' && entry.kind === 'spot' && entry.type === 'market') return { ...shared, quantityBasis: 'quote', requestedBaseQuantity: null, remainingBaseQuantity: null, requestedQuoteQuantity: entry.quote, filledQuoteQuantity: entry.quote, remainingQuoteQuantity: '0' };
     return { ...shared, requestedBaseQuantity: request?.baseQuantity ?? entry.base, remainingBaseQuantity: '0' };
   }
   const gateways = Object.fromEntries((['bitget', 'okx'] as const).map(id => {
@@ -38,7 +37,7 @@ export function makeDurableDemoExchange(directory: string) {
     for (const kind of ['spot', 'swap'] as const) { gateway.markets.set(`${kind}:ETH/USDT`, rules(id, kind)); gateway.lastPrices.set(`${kind}:ETH/USDT`, '100'); }
     gateway.createOrder = async request => {
       const market = rules(id, request.kind);
-      const raw = id === 'bitget' ? { symbol: market.marketId, clientOid: request.clientOrderId, side: request.side, orderType: request.type, size: request.quoteBudget ?? request.baseQuantity, ...(request.kind === 'swap' ? { tradeSide: 'open' } : {}), ...(request.price === undefined ? {} : { price: request.price }) } : { instId: market.marketId, clOrdId: request.clientOrderId, side: request.side, ordType: request.type, sz: request.kind === 'swap' ? new Decimal(request.baseQuantity).div('0.001').toString() : request.baseQuantity, ...(request.kind === 'swap' ? { posSide: 'short' } : {}), ...(request.price === undefined ? {} : { px: request.price }) };
+      const raw = id === 'bitget' ? { symbol: market.marketId, clientOid: request.clientOrderId, side: request.side, orderType: request.type, size: request.baseQuantity, ...(request.kind === 'swap' ? { tradeSide: 'open' } : {}), ...(request.price === undefined ? {} : { price: request.price }) } : { instId: market.marketId, clOrdId: request.clientOrderId, side: request.side, ordType: request.type, sz: request.kind === 'swap' ? new Decimal(request.baseQuantity).div('0.001').toString() : request.baseQuantity, ...(request.kind === 'swap' ? { posSide: 'short' } : {}), ...(request.price === undefined ? {} : { px: request.price }) };
       const response = await transports[id](`https://synthetic.invalid${id === 'okx' ? '/api/v5/trade/order' : request.kind === 'spot' ? '/api/v2/spot/trade/place-order' : '/api/v2/mix/order/place-order'}`, { method: 'POST', body: JSON.stringify(raw) });
       const result = await response.json() as { id: string };
       return { exchangeId: id, exchangeOrderId: result.id, clientOrderId: request.clientOrderId, symbol: request.symbol, kind: request.kind, type: request.type, side: request.side };

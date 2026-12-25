@@ -228,7 +228,6 @@ class CcxtDouble implements CcxtExchangeLike {
   readonly closedOrderCalls: string[] = [];
   amountPrecisionResult: string | undefined;
   pricePrecisionResult: string | undefined;
-  costPrecisionResult: string | undefined;
   ticker: {
     ask?: number | string;
     bid?: number | string;
@@ -299,12 +298,6 @@ class CcxtDouble implements CcxtExchangeLike {
     const value = String(price);
     this.events.push(`priceToPrecision:${symbol}:${value}`);
     return this.pricePrecisionResult ?? value;
-  }
-
-  costToPrecision(symbol: string, cost: number): string {
-    const value = String(cost);
-    this.events.push(`costToPrecision:${symbol}:${value}`);
-    return this.costPrecisionResult ?? value;
   }
 
   async fetchBalance(
@@ -457,7 +450,7 @@ interface SnapshotLike {
     maxQuoteNotional?: string;
   }>;
   fetchAccountSettings(): Promise<AccountSettings>;
-  fetchLastPrice(): Promise<string>;
+  fetchReferencePrices(): Promise<{ last: string; buy: string }>;
 }
 
 interface SnapshotGatewayLike {
@@ -1356,7 +1349,7 @@ test('captures staged market rules and bound readers from one reload', async () 
     minQuoteNotional: '10',
     maxQuoteNotional: '1000'
   });
-  assert.equal(await snapshot.fetchLastPrice(), '60000');
+  assert.equal((await snapshot.fetchReferencePrices()).last, '60000');
   assert.deepEqual(await snapshot.fetchAccountSettings(), {
     marginMode: 'isolated',
     positionMode: 'hedged',
@@ -1440,7 +1433,7 @@ test('bound snapshot readers do not parse malformed later-stage rules', async ()
     leverage: null
   });
   assert.match(evidence?.message ?? '', /hedged=boolean false/);
-  assert.equal(await snapshot.fetchLastPrice(), '60000');
+  assert.equal((await snapshot.fetchReferencePrices()).last, '60000');
   assert.throws(() => snapshot.quantityRules());
   assert.throws(() => snapshot.notionalRules());
   assert.equal(
@@ -2832,7 +2825,7 @@ test('uses the formatted limit price to block a sub-minimum quote notional', asy
   assert.equal(ccxt.createCalls.length, 0);
 });
 
-test('blocks a Bitget spot market buy below quote minimum using its conversion ask', async () => {
+test('blocks a Bitget spot market buy below quote minimum using its protected ask', async () => {
   const constrained = market({
     limits: {
       amount: { min: 0.000001, max: 1000 },
@@ -2845,7 +2838,7 @@ test('blocks a Bitget spot market buy below quote minimum using its conversion a
 
   await assert.rejects(
     gateway.prepareOrder(spotMarketRequest()),
-    /quote budget below minimum/u
+    /quote notional below minimum: expected at least 700; actual 603/u
   );
   assert.equal(ccxt.createCalls.length, 0);
 });
@@ -2954,12 +2947,12 @@ test('blocks a constrained market order when no usable quote is available', asyn
   assert.equal(ccxt.createCalls.length, 0);
 });
 
-test('Bitget spot market buy prepares its quote budget then submits that exact budget', async () => {
+test('Bitget spot market buy prepares a protected FOK limit then submits that exact price', async () => {
   const { gateway, ccxt } = makeGateway('bitget');
   ccxt.ticker = { ask: '60001.19', last: '60000' };
   ccxt.createResult = ccxtOrder({
     symbol: 'BTC/USDT',
-    type: 'market',
+    type: 'limit',
     side: 'buy',
     amount: 0.01,
     filled: 0,
@@ -2978,31 +2971,25 @@ test('Bitget spot market buy prepares its quote budget then submits that exact b
   });
   const receipt = await gateway.createOrder(prepared);
 
-  assert.equal(prepared.quoteBudget, '600.0119');
+  // 60001.19 * 1.005 = 60301.19595, rounded down to the 0.1 price step.
+  assert.deepEqual([prepared.type, prepared.timeInForce, prepared.price, prepared.baseQuantity, prepared.quoteBudget],
+    ['limit', 'FOK', '60301.1', '0.01', undefined]);
   assert.deepEqual(receipt, {
     exchangeId: 'bitget',
     exchangeOrderId: 'exchange-order-1',
     clientOrderId: 'clientorderid0000000000000000001',
-    symbol: 'BTC/USDT', kind: 'spot', type: 'market', side: 'buy'
+    symbol: 'BTC/USDT', kind: 'spot', type: 'limit', side: 'buy'
   });
-  assert.equal(ccxt.createCalls[0]?.amount, '600.0119');
-  assert.equal(ccxt.createCalls[0]?.price, undefined);
-  assert.equal(
-    ccxt.createCalls[0]?.params.createMarketBuyOrderRequiresPrice,
-    false
-  );
+  const [call] = ccxt.createCalls;
+  assert.deepEqual([call?.type, Number(call?.amount), Number(call?.price), call?.params.timeInForce],
+    ['limit', 0.01, 60301.1, 'FOK']);
   assert(ccxt.events.includes('fetchTicker:BTC/USDT'));
-  assert(ccxt.events.includes('costToPrecision:BTC/USDT:600.0119'));
 });
 
 test('Bitget spot market buy falls back to last when ask is unavailable', async () => {
   const { gateway, ccxt } = makeGateway('bitget');
   ccxt.ticker = { last: 59999 };
-  ccxt.createResult = ccxtOrder({
-    type: 'market',
-    amount: 0.01,
-    remaining: 0.01
-  });
+  ccxt.createResult = ccxtOrder();
 
   const prepared = await gateway.prepareOrder({
     symbol: 'BTC/USDT',
@@ -3014,9 +3001,9 @@ test('Bitget spot market buy falls back to last when ask is unavailable', async 
   });
   await gateway.createOrder(prepared);
 
-  assert.equal(prepared.quoteBudget, '599.99');
-  assert.equal(ccxt.createCalls[0]?.amount, '599.99');
-  assert.equal(ccxt.createCalls[0]?.price, undefined);
+  // 59999 * 1.005 = 60298.995, rounded down to the 0.1 price step.
+  assert.equal(prepared.price, '60298.9');
+  assert.equal(Number(ccxt.createCalls[0]?.price), 60298.9);
 });
 
 test('Bitget reports both rejected ticker candidates before create', async () => {
@@ -3266,20 +3253,15 @@ test('reports exact create snapshot evidence without a second submission', async
   }
 });
 
-test('rejects a conflicting Bitget raw receipt identity without treating it as a snapshot', async () => {
+test('rejects a conflicting Bitget FOK receipt identity without treating it as a snapshot', async () => {
   const { gateway, ccxt } = makeGateway('bitget');
-  const request = await gateway.prepareOrder({
-    ...spotMarketRequest(),
-    quoteBudget: '600'
-  });
-  ccxt.createResult = bitgetQuoteOrder({}, {
-    clientOid: 'unexpected-client-order-id'
-  });
+  const request = await gateway.prepareOrder(spotMarketRequest());
+  ccxt.createResult = ccxtOrder({ clientOrderId: 'unexpected-client-order-id' });
 
   await assert.rejects(
     gateway.createOrder(request),
     hasVisibleOrderEvidence(
-      /clientOid/iu,
+      /client/iu,
       request.clientOrderId,
       'unexpected-client-order-id',
       { submitted: true }

@@ -915,23 +915,25 @@ function validatedOrderRequest(
     'baseQuantity',
     'clientOrderId'
   ];
-  if (semantics.hedge) {
+  const bitgetSpotFirst = (
+    !semantics.hedge
+    && semantics.exchangeId === 'bitget'
+    && semantics.kind === 'spot'
+    && semantics.side === 'buy'
+  );
+  // 旧版本的 Bitget 现货首单是带 USDT 预算的市价单，新订单是带保护价的 FOK 限价单。
+  const protectedSpot = bitgetSpotFirst && isRecord(value) && value.type === 'limit';
+  const priced = semantics.hedge || protectedSpot;
+  if (priced) {
     requiredKeys.push('price', 'timeInForce');
   }
   if (semantics.contract) {
     requiredKeys.push('positionSide', 'marginMode');
   }
-  const quoteBudgetAllowed = (
-    !semantics.hedge
-    && semantics.exchangeId === 'bitget'
-    && semantics.kind === 'spot'
-    && semantics.type === 'market'
-    && semantics.side === 'buy'
-  );
   const request = exactObject(
     value,
     requiredKeys,
-    quoteBudgetAllowed ? ['quoteBudget'] : [],
+    bitgetSpotFirst && !protectedSpot ? ['quoteBudget'] : [],
     field
   );
   const baseQuantity = positiveDecimalString(request.baseQuantity, 10_000, `${field}.baseQuantity`);
@@ -944,14 +946,14 @@ function validatedOrderRequest(
   const result = {
     symbol: matchingString(request.symbol, strategy.symbol, 64, `${field}.symbol`),
     kind: matchingString(request.kind, semantics.kind, 16, `${field}.kind`),
-    type: matchingString(request.type, semantics.type, 16, `${field}.type`),
+    type: matchingString(request.type, protectedSpot ? 'limit' : semantics.type, 16, `${field}.type`),
     side: matchingString(request.side, semantics.side, 16, `${field}.side`),
     baseQuantity,
     clientOrderId: matchingString(request.clientOrderId, clientOrderId, 32, `${field}.clientOrderId`)
   };
-  if (semantics.hedge) {
+  if (priced) {
     result.price = positiveDecimalString(request.price, 10_000, `${field}.price`);
-    result.timeInForce = matchingString(request.timeInForce, 'GTC', 16, `${field}.timeInForce`);
+    result.timeInForce = matchingString(request.timeInForce, protectedSpot ? 'FOK' : 'GTC', 16, `${field}.timeInForce`);
   }
   if (semantics.contract) {
     result.positionSide = matchingString(request.positionSide, 'SHORT', 16, `${field}.positionSide`);
@@ -1573,8 +1575,11 @@ function renderOrderIds(id, orders) {
           + ` · 未花费 ${quoteSnapshot.remainingQuoteQuantity} USDT`;
       }
     }
+    if (order.request.timeInForce === 'FOK') {
+      item.textContent += ` · FOK 限价 ${order.request.price} USDT`;
+    }
     if (order.submissionDisposition === 'DEFINITELY_NOT_SUBMITTED') {
-      item.textContent += ' · 确认未提交';
+      item.textContent += ' · 确认交易所未创建订单';
     }
     return item;
   });

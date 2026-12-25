@@ -59,6 +59,7 @@ npm start
 | --- | --- | --- |
 | `TRADING_EXCHANGES` | 无 | 必填；本期集合必须恰好是 `bitget,okx`。逗号两侧空白会被去除；空项、重复项、未知交易所或只配置一家都会拒绝启动。 |
 | `FUNDING_RATE_SYNC_INTERVAL_MS` | `3600000` | 资金费率市场发现、增量和失败重试的调度周期，单位为毫秒。只接受规范十进制整数 `60000` 到 `86400000`；不接受空白、符号、前导零、小数或指数。 |
+| `TRADING_BITGET_SPOT_PROTECTION_PERCENT` | `0.5` | Bitget 现货首单的保护幅度，单位为百分数：最高买价不超过参考价加此幅度。只接受 `0` 到 `5`、最多两位小数的规范十进制数；非法值拒绝启动。启动时读取一次，修改后须重启；当前值见启动日志。 |
 | `TRADING_DATABASE_PATH` | `./data/trade-ops.sqlite` | 本地 SQLite 文件路径。拒绝 `:memory:` 和 `file:` URI；相对路径以启动进程的当前工作目录为基准，父目录会自动创建。 |
 | `HOST` | `127.0.0.1` | 只接受数字形式 `127.0.0.1` 或 `::1`。不接受 `localhost`、主机名、空白、`0.0.0.0`、`::` 或任何外部地址。 |
 | `PORT` | `3000` | 只接受规范十进制整数 `1` 到 `65535`；不接受空白、前导零、小数、指数或符号。 |
@@ -82,6 +83,8 @@ npm start
 ## 对冲进度、对账与报警
 
 首页「对冲工作台」默认展示监控；点击「新建对冲」展开开仓与预检，收起后保留草稿。任务在执行中也显示状态、各腿提交/查回动作、每单成交和剩余量、事实阶段、对账逐项结果及时间线。确认受理后同页选中原任务；确认响应丢失时只读核对原任务，不自动重复确认。旧 `/hedges.html?id=<任务 ID>` 链接会跳到工作台并保留任务定位。监控 GET 仅读本地数据库，不触发交易所查询或下单。
+
+Bitget 现货首单是带保护价的 FOK 限价单：要么按目标基础币数量全部成交，要么零成交；最高买价为最新卖价（缺失时用最新成交价）加保护幅度，再按价格步长向下取整。`SPOT_FIRST` 和 `CONCURRENT` 的预检用同一取价规则和幅度计算所需现货 USDT；`CONTRACT_FIRST` 的现货腿是 GTC，不加保护幅度。零成交时，`SPOT_FIRST` 以 `FAILED / NO_FILL` 结束，不提交合约单，循环停止；`CONCURRENT` 若合约已成交，会按合约成交均价挂等量现货 GTC，**该单成交前合约敞口一直存在**。OKX 现货首单与两家合约首单仍为市价单。
 
 `WAITING_HEDGE` 显示“对冲中 · 等待 GTC 成交”。例如现货 `1 BTC`、合约市价 `0.6 BTC` 加 GTC 成交 `0.1 BTC`，展示残差 `0.3 BTC` 和成交匹配率 `70.00%`；匹配率不是任务完成率。只有 `HEDGED` 和适用的完整报告共同成立，才显示“完整性已验证”。页面在请求结束后 5 秒刷新，隐藏时暂停；10 秒超时或响应失效时保留最后快照并撤下当前健康展示。
 
@@ -144,15 +147,18 @@ npm start
 - `order_submit_started`
 - `order_submit_succeeded`
 - `order_submit_uncertain`
-- `order_rejected_before_submit`
+- `order_rejected_before_submit`：请求发出前失败
+- `order_rejected_by_exchange`：交易所明确拒单，`evidence` 含错误码和响应原文
 - `order_status_changed`
 - `order_terminal`
+
+下单失败（拒单或结果不确定）的 `evidence` 还包含请求的 method、path、query、请求 body、HTTP 状态码和交易所响应，便于还原实际发出的参数；没有收到响应时会写明。请求头不记录，因为其中有 API key、签名和密码。CCXT 错误中完整的交易所 JSON 响应只遮盖已配置的真实凭证值，不按 `sign`、`token` 等关键词猜测。
 
 交易事件只允许输出对冲任务/订单关联 ID、执行模式与状态、交易所、symbol、订单角色/类型/方向、委托量/成交量/剩余量、限价/成交均价、GTC、仓位方向、保证金模式、订单状态，以及失败码、失败检查、期望/实际值与脱敏后的错误证据。相同的轮询快照不会重复记录；`closed`、`canceled`、`rejected` 等可靠终态会额外记录 `order_terminal`。
 
 每个完成的 HTTP 请求只记录一条 `request completed`：状态码低于 `400` 时为 `info`，且不带失败请求快照；`4xx` 为 `warn`，`5xx` 为 `error`。失败日志带 `httpError`，以及 `httpRequest` 快照（`method`、包含 query 的 `url`、`body`、`truncated`、`originalByteLength`）。Host/Origin 会在任何 body 观察或 parser 运行前检查；该边界早拒绝的 `403` 不读取或缓存攻击 payload，日志 body 为 `null`。路由解析前发现畸形 URL 时返回结构化 `400`，保留安全响应头与一条完成日志，不读取 body，日志 URL 使用 `[Unavailable]`。
 
-全局 Fastify body 解析上限显式为 `1 MiB`，原始 body 观察另有固定 `1 MiB` 安全预算；路由显式配置更大的解析上限也不会扩大观察预算。无法安全结构化的原始正文（例如畸形 JSON）一律记录为 `[Unavailable]`，不输出原文或前缀。解析后的 body 会递归隐藏 API key、secret、password、passphrase、signature、authorization、cookie 等凭证字段，以及 credentials/auth 容器；query 中对应的字段也会在解码键名后隐藏，普通诊断字段保留。当前已配置的敏感值仍先被完整替换，再将最终 body 按 UTF-8 最多 `8192` 字节截断；`1 MiB` 是原始观察安全预算，`8192` 是最终日志输出上限。请求 headers、服务的完整 HTTP 响应 body、原始 CCXT 请求/响应对象、完整环境变量和任意错误属性不进入日志。错误诊断通过白名单保留脱敏后的具体消息、错误码、实际可读取的远端状态与错误正文，以及 cause / AggregateError 原因链；同次失败日志还保留安全 stack。错误证据和界面消息不因显示长度截断，以上 `8192` 字节限制仅适用于请求 body 快照。凭证错误实际值仍仅为 `missing` 或 `present-but-invalid`。
+全局 Fastify body 解析上限显式为 `1 MiB`，原始 body 观察另有固定 `1 MiB` 安全预算；路由显式配置更大的解析上限也不会扩大观察预算。无法安全结构化的原始正文（例如畸形 JSON）一律记录为 `[Unavailable]`，不输出原文或前缀。解析后的 body 会递归隐藏 API key、secret、password、passphrase、signature、authorization、cookie 等凭证字段，以及 credentials/auth 容器；query 中对应的字段也会在解码键名后隐藏，普通诊断字段保留。当前已配置的敏感值仍先被完整替换，再将最终 body 按 UTF-8 最多 `8192` 字节截断；`1 MiB` 是原始观察安全预算，`8192` 是最终日志输出上限。请求 headers、服务的完整 HTTP 响应 body、原始 CCXT 请求/响应对象（下单失败时按上文单独记录请求和响应正文）、完整环境变量和任意错误属性不进入日志。错误诊断通过白名单保留脱敏后的具体消息、错误码、实际可读取的远端状态与错误正文，以及 cause / AggregateError 原因链；同次失败日志还保留安全 stack。错误证据和界面消息不因显示长度截断，以上 `8192` 字节限制仅适用于请求 body 快照。凭证错误实际值仍仅为 `missing` 或 `present-but-invalid`。
 
 HTTP 错误体统一为 `{ "requestId", "error": { "code", "phase", "subject", "expected", "actual", "message", "occurredAt" } }`。中文说明与对象、期望和实际值对应；有底层原因时，`error` 还包含可选的 `evidence`，展示脱敏后的错误链和远端失败证据。HTTP 证据不含堆栈，完整安全堆栈保留在同次失败日志中；确认失效证据在脱敏后写入 SQLite，重启后仍可查看。凭证错误只显示具体字段及 `missing` / `present-but-invalid`。完整响应示例与处理步骤见 [操作员使用说明](docs/usage/operator-guide.md#界面错误与日志)。
 
@@ -170,7 +176,7 @@ HTTP 错误体统一为 `{ "requestId", "error": { "code", "phase", "subject", "
 
 同一页面可选择「串行循环对冲」，填写总基础币数量与每轮上限。**一次确认授权整个循环**；后台每 5 秒扫描，只在当前轮完全对账并可靠 `HEDGED` 后创建下一轮，每轮按 `min(每轮上限, 剩余量)` 重新预检和确认复检。交易所、交易对、模式以及首次确认的市场与账户约束固定；余额和价格可以变化，但仍须满足当轮检查。页面每 5 秒只读刷新，关闭页面不撤销授权，服务重启后从同一数据库继续。
 
-循环只累计各可靠完成轮的实际基础币配平量，实际成交可能少于目标，也可能因报价币市价买入超过目标；超额如实显示。不可交易尾差或可靠失败轮使循环 `STOPPED`，尾差不算完成。未决订单继续查原 client ID，不自动重发或生成替代轮；停止和完成的循环均不能重新激活。本期没有暂停/继续或撤单入口。保存循环 ID，异常时先加载原循环与最新子任务核对，操作步骤见 [操作员使用说明 · 串行循环对冲](docs/usage/operator-guide.md#串行循环对冲)。
+循环只累计各可靠完成轮的实际基础币配平量，实际成交可能少于目标；旧版本按 USDT 预算提交的 Bitget 现货订单还可能超过目标，超额如实显示。不可交易尾差或可靠失败轮使循环 `STOPPED`，尾差不算完成。未决订单继续查原 client ID，不自动重发或生成替代轮；停止和完成的循环均不能重新激活。本期没有暂停/继续或撤单入口。保存循环 ID，异常时先加载原循环与最新子任务核对，操作步骤见 [操作员使用说明 · 串行循环对冲](docs/usage/operator-guide.md#串行循环对冲)。
 
 循环接口为 `POST /api/hedge-loops/preflight`（创建预览，`201`）、`POST /api/hedge-loops/:id/confirm`（提交整个循环授权，`202`）及 `GET /api/hedge-loops/:id`（本地进度与最新一轮快照）。确认请求体仍须为 `{ "riskAcknowledged": true }`；`202` 只表示受理。读取不查交易所、不推进交易，原 `/api/hedges` 独立单次流程继续可用；循环子任务须由父循环授权。
 

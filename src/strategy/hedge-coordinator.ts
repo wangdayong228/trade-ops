@@ -496,7 +496,9 @@ export class HedgeCoordinator {
             ? 'HEDGE_RESIDUAL_NOT_TRADABLE'
             : 'ORDER_SUBMISSION_FAILED';
         this.recordSubmissionFailure(
-          'order_rejected_before_submit',
+          error.reason === 'EXCHANGE_REJECTED'
+            ? 'order_rejected_by_exchange'
+            : 'order_rejected_before_submit',
           prepared,
           failureCode,
           error
@@ -567,7 +569,9 @@ export class HedgeCoordinator {
   }
 
   private recordSubmissionFailure(
-    name: 'order_rejected_before_submit' | 'order_submit_uncertain',
+    name: 'order_rejected_before_submit'
+      | 'order_rejected_by_exchange'
+      | 'order_submit_uncertain',
     prepared: Readonly<PreparedOrder>,
     failureCode: StrategyFailureCode,
     error: unknown
