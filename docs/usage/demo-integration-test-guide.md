@@ -47,7 +47,7 @@ npm run test:demo -- --config /absolute/demo-test.json --execute
 env -i PATH=/absolute/node-v20.19.4/bin:/usr/bin:/bin /bin/zsh -f
 ```
 
-通过自己的受控秘密注入方式设置以下六项，不把值写进命令历史、报告或配置 JSON，也不交给代理：
+通过自己的受控秘密注入方式设置以下六项，不把值写进命令历史、报告、配置 JSON 或与代理的对话。需要代理运行模拟盘测试时，由你自己把它们写入仓库外、权限为 `600` 的 `~/.trade-ops/demo.env`；代理只把该文件加载到模拟盘进程，不查看内容，条件见 [AGENTS.md](../../AGENTS.md)：
 
 ```text
 TRADING_DEMO_BITGET_API_KEY / TRADING_DEMO_BITGET_SECRET / TRADING_DEMO_BITGET_PASSWORD
